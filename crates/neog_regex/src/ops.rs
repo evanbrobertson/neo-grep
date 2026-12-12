@@ -60,6 +60,35 @@ pub trait EngineOps {
     fn find_captures(&self, haystack: &[u8], at: usize, scratch: &mut SearchScratch) -> bool;
 }
 
+/// A boxed engine runs as the engine it holds, so a large engine can sit behind a pointer.
+impl<E: EngineOps> EngineOps for Box<E> {
+    fn begin_window(&self, haystack: &[u8], scratch: &mut SearchScratch) {
+        (**self).begin_window(haystack, scratch);
+    }
+
+    fn find_next_match(
+        &self,
+        haystack: &[u8],
+        at: usize,
+        scratch: &mut SearchScratch,
+    ) -> Option<MatchRange> {
+        (**self).find_next_match(haystack, at, scratch)
+    }
+
+    fn find_line_hit(
+        &self,
+        haystack: &[u8],
+        at: usize,
+        scratch: &mut SearchScratch,
+    ) -> Option<MatchRange> {
+        (**self).find_line_hit(haystack, at, scratch)
+    }
+
+    fn find_captures(&self, haystack: &[u8], at: usize, scratch: &mut SearchScratch) -> bool {
+        (**self).find_captures(haystack, at, scratch)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -123,7 +123,7 @@ pub struct IgnoreNode {
     pub(crate) parent: Option<Arc<IgnoreNode>>,
     pub(crate) anchor: Anchor,
     /// `.rgignore`, `.ignore`, `.gitignore`, `.git/info/exclude`, in that order.
-    pub(crate) local: [Option<RuleSet>; 4],
+    pub(crate) local: [Option<Box<RuleSet>>; 4],
     pub(crate) has_git: bool,
     pub(crate) any_git: bool,
     pub(crate) has_path_rules: bool,
@@ -332,10 +332,10 @@ impl IgnoreNode {
         for (slot, name) in names.iter().enumerate() {
             if wanted.read[slot] {
                 let rules = read_rules(&dir.join(name), case_insensitive, false, warnings);
-                local[slot] = rules;
+                local[slot] = rules.map(Box::new);
             }
         }
-        let local_paths = local.iter().flatten().any(RuleSet::has_path_rules);
+        let local_paths = local.iter().flatten().any(|set| set.has_path_rules());
         assert!(local.iter().flatten().all(|set| !set.is_empty()));
         let mut ends = self.ends;
         for set in local.iter().flatten() {
@@ -398,6 +398,8 @@ impl IgnoreNode {
         self.make_child(dir, anchor, &wanted, warnings)
     }
 }
+
+const _: () = assert!(std::mem::size_of::<IgnoreNode>() <= 256);
 
 #[cfg(test)]
 mod tests {
