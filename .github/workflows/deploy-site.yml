@@ -1,0 +1,36 @@
+name: Deploy Neon Systems Site
+
+# Prepared for launch at https://neon.oxabl.org — manual dispatch only until ready to go live.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to neon.oxabl.org
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - name: Verify static site assets
+        run: |
+          test -f site/index.html
+          test -f site/styles.css
+          test -f site/data.js
+          test -f site/app.js
+          test -f site/404.html
+          node --check site/data.js
+          node --check site/app.js
+      - name: Deploy static assets to Cloudflare
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4.160.1"
+          command: deploy

@@ -1,0 +1,16 @@
+{
+  "$schema": "https://unpkg.com/wrangler/config-schema.json",
+  // Static assets only: Cloudflare Workers Static Assets serves ./site at neon.oxabl.org.
+  "name": "neon-oxabl",
+  "compatibility_date": "2026-12-12",
+  "routes": [
+    {
+      "pattern": "neon.oxabl.org",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "directory": "./site",
+    "not_found_handling": "404-page"
+  }
+}
