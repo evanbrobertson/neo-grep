@@ -138,6 +138,9 @@ impl TypeMatcher {
     /// Compiles the selections in `config`. Globs of types that nobody selects are never
     /// compiled, so a bad glob in an unused type is harmless.
     pub fn new(config: &TypeConfig) -> Result<Self, IgnoreError> {
+        if config.select.is_empty() && config.negate.is_empty() && config.edits.is_empty() {
+            return Ok(Self::default());
+        }
         let table = TypeTable::from_config(config)?;
         let mut builder = RuleSetBuilder::new();
         for (names, negated) in [(&config.select, false), (&config.negate, true)] {
