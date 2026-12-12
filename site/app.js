@@ -236,6 +236,14 @@
     return card;
   }
 
+  // The parity note of the first row where bgrep differs from rg, e.g. "+1,234 binary lines".
+  function bgrepDiffText(tab) {
+    var row = tab.rows.filter(function (r) { return r.bgrepParityNote; })[0];
+    var note = row ? row.bgrepParityNote : '';
+    var inner = note.indexOf('(') >= 0 ? note.slice(note.indexOf('(') + 1, note.lastIndexOf(')')) : note;
+    return 'neog 100% exact · bgrep ' + (inner || 'differs');
+  }
+
   function renderSummary(tab) {
     var container = document.getElementById('bench-summary');
     if (!container) return;
@@ -264,7 +272,7 @@
           'PARITY STATUS',
           s.diffCount ? '1 DIFF (bgrep)' : '100% EXACT',
           s.diffCount
-            ? 'neog 100% exact · bgrep +6,005 binary lines'
+            ? bgrepDiffText(tab)
             : 'All ' + s.caseCount + ' cases verified against rg 16.0.0'
         )
       );
@@ -307,7 +315,7 @@
       verdictSub = fmtMs(s.pgoTotal) + ' vs ' + fmtMs(s.bgrepTotal) + ' · 100% parity (' + s.caseCount + '/' + s.caseCount + ')';
     } else if (s.diffCount > 0) {
       verdictVal = '1 PARITY DIFF';
-      verdictSub = 'neog 100% exact · bgrep +6,005 binary lines';
+      verdictSub = bgrepDiffText(tab);
     } else if (s.pgoWinsHead === s.caseCount) {
       verdictVal = 'neog ' + s.pgoWinsHead + '/' + s.caseCount + ' SWEEP';
       verdictSub = 'Beats both rg & bgrep on every case · 100% parity';
