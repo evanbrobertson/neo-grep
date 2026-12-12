@@ -401,12 +401,13 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
     /// not for a literal search on a file below `LITERAL_MIN_FILE_BYTES`, otherwise when the
     /// probe of `first` finds the search slow.
     fn worth_splitting(&mut self, first: &[u8], len: u64, env: SplitEnv<'_>) -> bool {
-        let literal = matches!(
-            env.compiled.engine(),
+        let literal = match env.compiled.engine() {
             SearchEngine::SingleLiteral(_)
-                | SearchEngine::AsciiCaseInsensitiveLiteral(_)
-                | SearchEngine::MultiLiteral(_)
-        );
+            | SearchEngine::AsciiCaseInsensitiveLiteral(_)
+            | SearchEngine::MultiLiteral(_) => true,
+            SearchEngine::RegexAutomata(engine) => engine.is_word_literal(),
+            _ => false,
+        };
         if literal && len < LITERAL_MIN_FILE_BYTES {
             return false;
         }
