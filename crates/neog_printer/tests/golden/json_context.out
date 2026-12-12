@@ -1,0 +1,7 @@
+{"type":"begin","data":{"path":{"text":"ctx.txt"}}}
+{"type":"match","data":{"path":{"text":"ctx.txt"},"lines":{"text":"2 foo\n"},"line_number":2,"absolute_offset":4,"submatches":[{"match":{"text":"foo"},"start":2,"end":5}]}}
+{"type":"context","data":{"path":{"text":"ctx.txt"},"lines":{"text":"3 b\n"},"line_number":3,"absolute_offset":10,"submatches":[]}}
+{"type":"match","data":{"path":{"text":"ctx.txt"},"lines":{"text":"7 foo\n"},"line_number":7,"absolute_offset":26,"submatches":[{"match":{"text":"foo"},"start":2,"end":5}]}}
+{"type":"context","data":{"path":{"text":"ctx.txt"},"lines":{"text":"8 f\n"},"line_number":8,"absolute_offset":32,"submatches":[]}}
+{"type":"end","data":{"path":{"text":"ctx.txt"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":11201,"human":"0.000011s"},"searches":1,"searches_with_match":1,"bytes_searched":36,"bytes_printed":663,"matched_lines":2,"matches":2}}}
+{"data":{"elapsed_total":{"human":"0.000565s","nanos":565440,"secs":0},"stats":{"bytes_printed":663,"bytes_searched":36,"elapsed":{"human":"0.000011s","nanos":11201,"secs":0},"matched_lines":2,"matches":2,"searches":1,"searches_with_match":1}},"type":"summary"}

@@ -1,0 +1,6 @@
+{"type":"begin","data":{"path":{"text":"crlf.txt"}}}
+{"type":"match","data":{"path":{"text":"crlf.txt"},"lines":{"text":"foo\r\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+{"type":"match","data":{"path":{"text":"crlf.txt"},"lines":{"text":"bar foo\r\n"},"line_number":2,"absolute_offset":5,"submatches":[{"match":{"text":"foo"},"start":4,"end":7}]}}
+{"type":"match","data":{"path":{"text":"crlf.txt"},"lines":{"text":"last foo"},"line_number":3,"absolute_offset":14,"submatches":[{"match":{"text":"foo"},"start":5,"end":8}]}}
+{"type":"end","data":{"path":{"text":"crlf.txt"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":13796,"human":"0.000014s"},"searches":1,"searches_with_match":1,"bytes_searched":22,"bytes_printed":581,"matched_lines":3,"matches":3}}}
+{"data":{"elapsed_total":{"human":"0.000593s","nanos":592958,"secs":0},"stats":{"bytes_printed":581,"bytes_searched":22,"elapsed":{"human":"0.000014s","nanos":13796,"secs":0},"matched_lines":3,"matches":3,"searches":1,"searches_with_match":1}},"type":"summary"}

@@ -1,0 +1,4 @@
+{"type":"begin","data":{"path":{"text":"<stdin>"}}}
+{"type":"match","data":{"path":{"text":"<stdin>"},"lines":{"text":"hi\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"hi"},"start":0,"end":2}]}}
+{"type":"end","data":{"path":{"text":"<stdin>"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":15456,"human":"0.000015s"},"searches":1,"searches_with_match":1,"bytes_searched":3,"bytes_printed":221,"matched_lines":1,"matches":1}}}
+{"data":{"elapsed_total":{"human":"0.000572s","nanos":571728,"secs":0},"stats":{"bytes_printed":221,"bytes_searched":3,"elapsed":{"human":"0.000015s","nanos":15456,"secs":0},"matched_lines":1,"matches":1,"searches":1,"searches_with_match":1}},"type":"summary"}

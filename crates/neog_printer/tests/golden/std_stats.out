@@ -1,0 +1,13 @@
+a.txt:foo bar
+a.txt:baz foo foo
+a.txt:foo end
+b.txt:foo two
+
+5 matches
+4 matched lines
+2 files contained matches
+2 files searched
+60 bytes printed
+44 bytes searched
+0.000008 seconds spent searching
+0.000596 seconds total

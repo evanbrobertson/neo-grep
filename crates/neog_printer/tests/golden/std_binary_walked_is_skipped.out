@@ -1,0 +1,3 @@
+dir2/a.txt:foo bar
+dir2/a.txt:baz foo foo
+dir2/a.txt:foo end

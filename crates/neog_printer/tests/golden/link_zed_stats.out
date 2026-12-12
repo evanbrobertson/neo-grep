@@ -1,0 +1,13 @@
+]8;;zed://file@ROOT@/tests/fixtures/a.txt:1:1\[0m[35mtests/fixtures/a.txt[0m:[0m[32m1[0m]8;;\:[0m[1m[31mfoo[0m bar
+]8;;zed://file@ROOT@/tests/fixtures/a.txt:2:5\[0m[35mtests/fixtures/a.txt[0m:[0m[32m2[0m]8;;\:baz [0m[1m[31mfoo[0m [0m[1m[31mfoo[0m
+]8;;zed://file@ROOT@/tests/fixtures/a.txt:4:1\[0m[35mtests/fixtures/a.txt[0m:[0m[32m4[0m]8;;\:[0m[1m[31mfoo[0m end
+]8;;zed://file@ROOT@/tests/fixtures/b.txt:2:1\[0m[35mtests/fixtures/b.txt[0m:[0m[32m2[0m]8;;\:[0m[1m[31mfoo[0m two
+
+5 matches
+4 matched lines
+2 files contained matches
+2 files searched
+128 bytes printed
+44 bytes searched
+0.000023 seconds spent searching
+0.000613 seconds total

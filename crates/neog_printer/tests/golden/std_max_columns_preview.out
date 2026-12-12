@@ -1,0 +1,4 @@
+short foo
+this is a very long  [... omitted end of long line]
+   indented foo
+	foo tab

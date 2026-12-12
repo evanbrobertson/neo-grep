@@ -1,0 +1,4 @@
+1:7:short foo
+2:31:this is a very long line with foo and foo again and again foo
+3:13:indented foo
+4:2:foo tab

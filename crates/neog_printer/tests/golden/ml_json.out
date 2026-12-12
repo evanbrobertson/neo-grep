@@ -1,0 +1,5 @@
+{"type":"begin","data":{"path":{"text":"ml.txt"}}}
+{"type":"match","data":{"path":{"text":"ml.txt"},"lines":{"text":"foo\nbar\n"},"line_number":2,"absolute_offset":3,"submatches":[{"match":{"text":"foo\nbar"},"start":0,"end":7}]}}
+{"type":"match","data":{"path":{"text":"ml.txt"},"lines":{"text":"foo\nbar baz\n"},"line_number":5,"absolute_offset":14,"submatches":[{"match":{"text":"foo\nbar"},"start":0,"end":7}]}}
+{"type":"end","data":{"path":{"text":"ml.txt"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":9032,"human":"0.000009s"},"searches":1,"searches_with_match":1,"bytes_searched":30,"bytes_printed":416,"matched_lines":4,"matches":2}}}
+{"data":{"elapsed_total":{"human":"0.000556s","nanos":556146,"secs":0},"stats":{"bytes_printed":416,"bytes_searched":30,"elapsed":{"human":"0.000009s","nanos":9032,"secs":0},"matched_lines":4,"matches":2,"searches":1,"searches_with_match":1}},"type":"summary"}

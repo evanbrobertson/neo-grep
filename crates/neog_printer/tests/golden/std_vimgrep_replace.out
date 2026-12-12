@@ -1,0 +1,4 @@
+a.txt:1:1:X bar
+a.txt:2:5:baz X X
+a.txt:2:7:baz X X
+a.txt:4:1:X end

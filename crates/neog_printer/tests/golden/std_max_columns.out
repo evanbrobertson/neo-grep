@@ -1,0 +1,4 @@
+short foo
+[Omitted long matching line]
+   indented foo
+	foo tab

@@ -1,0 +1,6 @@
+{"type":"begin","data":{"path":{"text":"a.txt"}}}
+{"type":"match","data":{"path":{"text":"a.txt"},"lines":{"text":"foo bar\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"foo"},"replacement":{"text":"<oo>"},"start":0,"end":3}]}}
+{"type":"match","data":{"path":{"text":"a.txt"},"lines":{"text":"baz foo foo\n"},"line_number":2,"absolute_offset":8,"submatches":[{"match":{"text":"foo"},"replacement":{"text":"<oo>"},"start":4,"end":7},{"match":{"text":"foo"},"replacement":{"text":"<oo>"},"start":8,"end":11}]}}
+{"type":"match","data":{"path":{"text":"a.txt"},"lines":{"text":"foo end\n"},"line_number":4,"absolute_offset":24,"submatches":[{"match":{"text":"foo"},"replacement":{"text":"<oo>"},"start":0,"end":3}]}}
+{"type":"end","data":{"path":{"text":"a.txt"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":24463,"human":"0.000024s"},"searches":1,"searches_with_match":1,"bytes_searched":32,"bytes_printed":738,"matched_lines":3,"matches":4}}}
+{"data":{"elapsed_total":{"human":"0.000654s","nanos":654425,"secs":0},"stats":{"bytes_printed":738,"bytes_searched":32,"elapsed":{"human":"0.000024s","nanos":24463,"secs":0},"matched_lines":3,"matches":4,"searches":1,"searches_with_match":1}},"type":"summary"}

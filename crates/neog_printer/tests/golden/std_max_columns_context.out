@@ -1,0 +1,4 @@
+1:short foo
+2:[Omitted long matching line]
+3:[Omitted long matching line]
+4:	foo tab

@@ -1,0 +1,12 @@
+a.txt
+foo bar
+baz foo foo
+qux
+foo end
+
+ctx.txt
+2 foo
+3 b
+--
+7 foo
+8 f
