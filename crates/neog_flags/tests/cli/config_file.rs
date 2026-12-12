@@ -44,9 +44,13 @@ fn comments_blanks_and_padding_are_ignored() {
 }
 
 #[test]
-fn a_leading_bom_is_stripped() {
+fn a_leading_bom_stays_in_the_first_argument() {
     let parsed = parse_with_config(b"\xEF\xBB\xBF--hidden\n", &["x", "src"]);
-    assert!(parsed.walk.hidden);
+    assert!(
+        !parsed.walk.hidden,
+        "rg does not strip it, so the line is a pattern"
+    );
+    assert_eq!(parsed.search.patterns, ["\u{feff}--hidden"]);
 }
 
 #[test]
@@ -99,7 +103,7 @@ fn an_unreadable_file_warns_and_the_run_goes_on() {
     assert_eq!(parsed.search.patterns, ["x"]);
     let text = capture.text();
     assert!(text.contains("RIPGREP_CONFIG_PATH"), "{text}");
-    assert!(text.contains("neog-flags-test.conf"), "{text}");
+    assert!(text.contains("No such file or directory"), "{text}");
     assert!(!sink.has_error(), "a warning never sets the exit status");
 }
 

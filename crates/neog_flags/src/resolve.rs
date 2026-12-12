@@ -29,6 +29,7 @@ fn special_args(low: &LowArgs, mode: RunMode) -> ParsedArgs {
         printer: PrinterConfig::default(),
         debug: low.debug,
         trace: low.trace,
+        files_without_match: false,
     }
 }
 
@@ -243,6 +244,10 @@ fn build_walk(low: &mut LowArgs, inputs: &Inputs, threads: usize) -> WalkConfig 
     walk.files_only = low.mode == Mode::Files;
     walk.preopen_files = low.search.pre_command.is_none() && !walk.files_only;
     walk.globs = build_globs(low);
+    if low.no_ignore_vcs {
+        walk.ignore_flags.exclude = false;
+        walk.ignore_flags.global = false;
+    }
     assert!(walk.unrestricted_level <= 3);
     assert!(walk.threads >= 1 && walk.threads <= MAX_WORKERS);
     assert!(!walk.files_only || !walk.preopen_files);
@@ -347,6 +352,7 @@ pub(crate) fn resolve(mut low: LowArgs, env: &CliEnv) -> Result<ParsedArgs, Pars
         printer,
         debug: low.debug,
         trace: low.trace,
+        files_without_match: search_mode == SearchMode::FilesWithoutMatch,
     })
 }
 
@@ -377,5 +383,6 @@ fn resolve_listing(
         printer,
         debug: low.debug,
         trace: low.trace,
+        files_without_match: false,
     })
 }

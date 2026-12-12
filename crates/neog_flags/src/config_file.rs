@@ -1,19 +1,18 @@
 //! `RIPGREP_CONFIG_PATH`: a file of arguments, one per line, that go before the command line.
 
 use std::ffi::{OsStr, OsString};
+use std::io::Read;
 
 use neog_common::{Diagnostic, ErrorSink, Severity};
 
 use crate::values::os_from_bytes;
 
-const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";
-
 /// The arguments in a config file's bytes.
 ///
-/// A leading UTF-8 BOM is dropped. Each line is trimmed of ASCII whitespace, and an empty
+/// Each line is trimmed of ASCII whitespace, and an empty
 /// line or one starting with `#` is skipped. Every other line is one literal argument.
 pub(crate) fn parse_config_bytes(contents: &[u8]) -> Vec<OsString> {
-    let body = contents.strip_prefix(UTF8_BOM).unwrap_or(contents);
+    let body = contents;
     let args: Vec<OsString> = body
         .split(|byte| *byte == b'\n')
         .map(<[u8]>::trim_ascii)
@@ -33,13 +32,11 @@ pub(crate) fn parse_config_bytes(contents: &[u8]) -> Vec<OsString> {
 pub(crate) fn read_config_args(path: &OsStr, error_sink: &ErrorSink) -> Vec<OsString> {
     assert!(!path.is_empty(), "an empty path means no config file");
     assert!(!error_sink.has_fatal_error(), "parsing has not failed yet");
-    match std::fs::read(path) {
+    match read_file(path) {
         Ok(contents) => parse_config_bytes(&contents),
-        Err(error) => {
-            let message = format!(
-                "failed to read the file specified in RIPGREP_CONFIG_PATH: {}: {error}",
-                path.to_string_lossy()
-            );
+        Err(detail) => {
+            let message =
+                format!("failed to read the file specified in RIPGREP_CONFIG_PATH: {detail}");
             error_sink.report(&Diagnostic::new(Severity::Warning, message));
             assert!(
                 !error_sink.has_error(),
@@ -48,6 +45,17 @@ pub(crate) fn read_config_args(path: &OsStr, error_sink: &ErrorSink) -> Vec<OsSt
             Vec::new()
         }
     }
+}
+
+/// Reads `path`. `rg` names the file when it cannot be opened and says nothing of it when
+/// the read fails, as it does for a directory.
+fn read_file(path: &OsStr) -> Result<Vec<u8>, String> {
+    let mut file = std::fs::File::open(path)
+        .map_err(|error| format!("{}: {error}", path.to_string_lossy()))?;
+    let mut contents = Vec::new();
+    file.read_to_end(&mut contents)
+        .map_err(|error| error.to_string())?;
+    Ok(contents)
 }
 
 #[cfg(test)]
@@ -68,8 +76,8 @@ mod tests {
     }
 
     #[test]
-    fn a_leading_bom_is_stripped_once() {
-        assert_eq!(lines(b"\xEF\xBB\xBF-c\n"), ["-c"]);
+    fn a_leading_bom_stays_in_the_first_argument_as_it_does_in_rg() {
+        assert_eq!(lines(b"\xEF\xBB\xBF-c\n"), ["\u{feff}-c"]);
         assert_eq!(lines(b"-c\n\xEF\xBB\xBF-n\n").len(), 2);
     }
 

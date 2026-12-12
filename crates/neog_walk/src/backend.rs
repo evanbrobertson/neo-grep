@@ -4,7 +4,7 @@
 //! lists with `getdents64` and works relative to the directory descriptor.
 
 use std::ffi::CStr;
-use std::fs::{File, Metadata, ReadDir};
+use std::fs::{File, Metadata};
 use std::io;
 use std::path::Path;
 
@@ -49,7 +49,8 @@ pub(crate) trait Backend {
     -> io::Result<File>;
 }
 
-/// The portable backend.
+/// The portable backend. Linux walks with the faster one, and keeps this one for tests.
+#[cfg(any(test, not(target_os = "linux")))]
 pub(crate) struct StdBackend;
 
 fn kind_of(file_type: std::fs::FileType) -> FileKind {
@@ -97,17 +98,18 @@ pub(crate) fn stat_from_metadata(metadata: &Metadata) -> EntryStat {
     }
 }
 
+#[cfg(any(test, not(target_os = "linux")))]
 impl Backend for StdBackend {
-    type Dir = ReadDir;
+    type Dir = std::fs::ReadDir;
 
     const NEEDS_PATH: bool = true;
 
-    fn open_dir(path: &Path) -> io::Result<ReadDir> {
+    fn open_dir(path: &Path) -> io::Result<std::fs::ReadDir> {
         std::fs::read_dir(path)
     }
 
     fn read_entries(
-        dir: &mut ReadDir,
+        dir: &mut std::fs::ReadDir,
         _buffer: &mut Vec<u8>,
         entries: &mut DirEntries,
     ) -> io::Result<()> {
@@ -122,7 +124,12 @@ impl Backend for StdBackend {
         Ok(())
     }
 
-    fn stat(_dir: &ReadDir, _name: &CStr, path: &Path, follow: bool) -> io::Result<EntryStat> {
+    fn stat(
+        _dir: &std::fs::ReadDir,
+        _name: &CStr,
+        path: &Path,
+        follow: bool,
+    ) -> io::Result<EntryStat> {
         assert!(
             path.file_name().is_some(),
             "the path ends in the entry name"
@@ -140,7 +147,7 @@ impl Backend for StdBackend {
     }
 
     fn open_file(
-        _dir: &ReadDir,
+        _dir: &std::fs::ReadDir,
         _name: &CStr,
         path: &Path,
         _noatime: &mut bool,
@@ -153,3 +160,10 @@ impl Backend for StdBackend {
         File::open(path)
     }
 }
+
+/// The backend the walks use: the fast one on Linux and the portable one elsewhere.
+#[cfg(target_os = "linux")]
+pub(crate) type DefaultBackend = crate::backend_linux::RustixBackend;
+/// The backend the walks use: the fast one on Linux and the portable one elsewhere.
+#[cfg(not(target_os = "linux"))]
+pub(crate) type DefaultBackend = StdBackend;

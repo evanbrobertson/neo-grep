@@ -163,6 +163,9 @@ pub(crate) struct LowArgs {
     pub debug: bool,
     pub trace: bool,
     pub stats: bool,
+    /// `--no-ignore-vcs` is the latest word on VCS ignores. `rg` also turns off `.git/info/exclude`
+    /// and the global gitignore then, whatever `--ignore-exclude` or `--ignore-global` said.
+    pub no_ignore_vcs: bool,
     pub patterns: Vec<PatternSource>,
     pub positional: Vec<OsString>,
     pub walk: WalkConfig,
@@ -201,6 +204,7 @@ impl LowArgs {
             debug: false,
             trace: false,
             stats: false,
+            no_ignore_vcs: false,
             patterns: Vec::new(),
             positional: Vec::new(),
             walk,
@@ -323,6 +327,7 @@ impl LowArgs {
         flags.dot = honour;
         flags.rgignore = honour;
         flags.exclude = honour;
+        self.no_ignore_vcs = !honour;
         assert_eq!(flags.vcs, honour);
         assert_eq!(flags.dot && flags.rgignore, honour);
     }

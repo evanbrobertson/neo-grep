@@ -168,7 +168,10 @@ fn in_lists_follow_positional_paths_and_set_the_filename_default() {
 #[test]
 fn stdin_has_one_reader() {
     assert!(error_of(&["--in", "-", "--in0", "-", "x"]).contains("already been consumed"));
-    assert!(error_of(&["--in", "-", "x", "-"]).contains("while also searching stdin"));
+    assert_eq!(
+        error_of(&["--in", "-", "x", "-"]),
+        "error: attempted to read from stdin: stdin has already been consumed"
+    );
     assert!(error_of(&["--in0", "-", "--in", "-", "x"]).contains("--in"));
 }
 

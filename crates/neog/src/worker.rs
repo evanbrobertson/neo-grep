@@ -1,0 +1,181 @@
+//! One search worker: the buffers, printer, and sink of a thread, and the code that turns one
+//! walked target into output, statistics, and diagnostics.
+
+use std::path::Path;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use neog_common::{
+    CachePadded, Diagnostic, ErrorSink, FileStats, OutputSink, SearchConfig, SearchStats,
+    SearchTarget, Severity, WalkControl,
+};
+use neog_printer::Printer;
+use neog_search::{ReaderInput, SearchError, SearchRunner, WorkerContext};
+
+use crate::external::{ChildReader, External, Route};
+use crate::observed::Observed;
+use crate::sink::{Output, lock};
+
+/// The run-wide state that every worker reads or updates.
+pub struct Shared<'a> {
+    pub runner: SearchRunner<'a>,
+    pub search: &'a SearchConfig,
+    pub printer_config: &'a neog_common::PrinterConfig,
+    pub errors: &'a ErrorSink,
+    pub external: External,
+    pub output: Output,
+    pub totals: Mutex<SearchStats>,
+    /// Set when the run should end: `-q` found its answer, or stdout closed.
+    pub stop: CachePadded<AtomicBool>,
+    pub broken_pipe: CachePadded<AtomicBool>,
+    pub matched: CachePadded<AtomicBool>,
+    pub quiet: bool,
+    /// `--files-without-match`: a file without a match is the success.
+    pub files_without_match: bool,
+    /// More than one worker searches.
+    pub parallel: bool,
+}
+
+impl Shared<'_> {
+    /// True when the file counts toward the exit status.
+    fn counts(&self, stats: &FileStats) -> bool {
+        stats.has_match() != self.files_without_match
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
+    pub fn is_broken_pipe(&self) -> bool {
+        self.broken_pipe.load(Ordering::Relaxed)
+    }
+
+    /// Stops the run because stdout closed. `rg` buffers a whole file when it runs several
+    /// workers and prints it after the search, so a file whose output cannot be written still
+    /// counts as a match; a single worker prints while it searches, and the file does not.
+    fn stop_for_broken_pipe(&self) {
+        self.broken_pipe.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Relaxed);
+        if self.parallel && !self.files_without_match {
+            self.matched.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// A worker's private state. Dropping it adds its statistics to the run totals.
+pub struct Worker<'a, 'b, O: OutputSink> {
+    shared: &'b Shared<'a>,
+    context: CachePadded<WorkerContext>,
+    printer: Observed,
+    sink: O,
+    stats: SearchStats,
+}
+
+impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
+    pub fn new(shared: &'b Shared<'a>, sink: O) -> Self {
+        let context = WorkerContext::new(shared.search, shared.runner.engine());
+        let mut printer = Printer::new(shared.printer_config, shared.search);
+        // The output writes the separator between files, since it sees every worker's files.
+        printer.take_file_separator();
+        let printer = Observed::new(printer, shared.printer_config);
+        Self {
+            shared,
+            context,
+            printer,
+            sink,
+            stats: SearchStats::default(),
+        }
+    }
+
+    /// Searches one target. Returns `Quit` when the run is over.
+    pub fn visit(&mut self, target: SearchTarget<'_>) -> WalkControl {
+        if self.shared.is_stopped() {
+            return WalkControl::Quit;
+        }
+        let path = target.path;
+        let result = self.search(target);
+        let control = self.settle(result, path);
+        assert!(control == WalkControl::Continue || self.shared.is_stopped());
+        control
+    }
+
+    fn search(&mut self, target: SearchTarget<'_>) -> Result<FileStats, SearchError> {
+        let shared = self.shared;
+        let route = shared.external.route(&target);
+        let (runner, printer, sink) = (&shared.runner, &mut self.printer, &mut self.sink);
+        let program = shared.external.pre_command();
+        let (path, reader) = match (route, target.path, program) {
+            (Route::Pre, Some(path), Some(program)) => (
+                path,
+                ChildReader::preprocess(program, path).map_err(SearchError::Open)?,
+            ),
+            (Route::Zip(tool), Some(path), _) => match ChildReader::decompress(tool, path) {
+                Ok(reader) => (path, reader),
+                Err(_) => return self.context.search_target(runner, target, printer, sink),
+            },
+            _ => return self.context.search_target(runner, target, printer, sink),
+        };
+        assert!(!path.as_os_str().is_empty());
+        let mut reader = reader;
+        let mut input = ReaderInput {
+            target: &target,
+            reader: &mut reader,
+        };
+        self.context
+            .search_reader(runner, &mut input, printer, sink)
+    }
+
+    fn settle(
+        &mut self,
+        result: Result<FileStats, SearchError>,
+        path: Option<&Path>,
+    ) -> WalkControl {
+        match result {
+            Ok(stats) => self.record(&stats),
+            Err(error) => self.fail(&error, path),
+        }
+    }
+
+    fn record(&mut self, stats: &FileStats) -> WalkControl {
+        self.stats.add_file(stats);
+        if !self.shared.counts(stats) || self.printer.count_discarded() {
+            return WalkControl::Continue;
+        }
+        self.shared.matched.store(true, Ordering::Relaxed);
+        if self.shared.quiet {
+            self.shared.stop.store(true, Ordering::Relaxed);
+            return WalkControl::Quit;
+        }
+        WalkControl::Continue
+    }
+
+    fn fail(&mut self, error: &SearchError, path: Option<&Path>) -> WalkControl {
+        let severity = match error {
+            SearchError::BrokenPipe => {
+                self.shared.stop_for_broken_pipe();
+                return WalkControl::Quit;
+            }
+            SearchError::Open(_) | SearchError::Read(_) | SearchError::LineTooLong => {
+                Severity::NonFatal
+            }
+            SearchError::Write(_) | SearchError::UnknownEncoding(_) => Severity::Fatal,
+        };
+        let message = error.to_string();
+        let diagnostic = match path {
+            Some(path) => Diagnostic::with_path(severity, path, message),
+            None => Diagnostic::new(severity, message),
+        };
+        self.shared.errors.report(&diagnostic);
+        if severity == Severity::Fatal {
+            self.shared.stop.store(true, Ordering::Relaxed);
+            return WalkControl::Quit;
+        }
+        WalkControl::Continue
+    }
+}
+
+impl<O: OutputSink> Drop for Worker<'_, '_, O> {
+    fn drop(&mut self) {
+        lock(&self.shared.totals).merge(&self.stats);
+    }
+}

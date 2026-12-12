@@ -11,5 +11,3 @@ workspace = true
 [dependencies]
 neog_common.workspace = true
 memchr.workspace = true
-regex-automata.workspace = true
-regex-syntax.workspace = true

@@ -98,8 +98,12 @@ fn read_pattern_file(path: &Path, stdin: &mut StdinOwner) -> Result<Vec<String>,
     if path == Path::new("-") {
         return read_stdin_patterns(&mut std::io::stdin().lock(), stdin);
     }
-    let contents = std::fs::read(path)
+    let mut file = std::fs::File::open(path)
         .map_err(|error| ParseError::new(format!("{}: {error}", path.display())))?;
+    let mut contents = Vec::new();
+    // `rg` words a failed read without a space after the colon.
+    std::io::Read::read_to_end(&mut file, &mut contents)
+        .map_err(|error| ParseError::new(format!("{}:{error}", path.display())))?;
     let patterns = split_pattern_lines(&contents)
         .map_err(|detail| ParseError::new(format!("{}: {detail}", path.display())))?;
     assert_eq!(
@@ -230,8 +234,7 @@ pub(crate) fn resolve_paths(
         let has_dash = positional.iter().any(|path| path == Path::new("-"));
         if has_dash && stdin.consumed {
             return Err(ParseError::new(
-                "attempted to read patterns or input file paths from stdin while also \
-                 searching stdin",
+                "error: attempted to read from stdin: stdin has already been consumed",
             ));
         }
         let paths: Vec<PathBuf> = positional

@@ -17,8 +17,11 @@ pub(crate) struct Shared<'a> {
     pub(crate) ignore: IgnoreRoot,
     /// `--max-depth`, or `u32::MAX`.
     pub(crate) max_depth: u32,
-    /// Open files while walking.
+    /// Open files while walking. The sequential walk opens them itself, in order.
     pub(crate) preopen: bool,
+    /// One thread walks, in listing or `--sort` order. `rg` words its walk errors differently
+    /// then, because it uses a different walker.
+    pub(crate) sequential: bool,
 }
 
 impl<'a> Shared<'a> {
@@ -27,16 +30,33 @@ impl<'a> Shared<'a> {
             .max_depth
             .map_or(u32::MAX, |depth| u32::try_from(depth).unwrap_or(u32::MAX));
         assert!(max_depth > 0 || cfg.max_depth == Some(0));
+        let sequential = cfg.effective_threads() == 1;
         Self {
             cfg,
             sink,
             ignore,
             max_depth,
-            preopen: cfg.preopen_files && !cfg.files_only,
+            preopen: cfg.preopen_files && !cfg.files_only && !sequential,
+            sequential,
         }
     }
 
+    /// Reports a path the walk could not stat or list. The sequential walk names the operation
+    /// that failed, as `rg` does.
     pub(crate) fn report(&self, path: impl Into<PathBuf>, error: &io::Error) {
+        let path = path.into();
+        let message = if self.sequential {
+            format!("IO error for operation on {}: {error}", path.display())
+        } else {
+            error.to_string()
+        };
+        self.sink
+            .report(&Diagnostic::with_path(Severity::NonFatal, path, message));
+    }
+
+    /// Reports a file that could not be opened. `rg` words that error the same way in every
+    /// walk, since its searcher opens the file.
+    pub(crate) fn report_unreadable_file(&self, path: impl Into<PathBuf>, error: &io::Error) {
         self.sink.report(&Diagnostic::with_path(
             Severity::NonFatal,
             path,

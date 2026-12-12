@@ -356,8 +356,6 @@ version = "0.0.0"
 dependencies = [
  "memchr",
  "neog_common",
- "regex-automata",
- "regex-syntax",
 ]
 
 [[package]]

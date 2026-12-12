@@ -83,13 +83,13 @@ pub fn walk_with_env<W, M, V>(
     }
     let shared = Shared::new(cfg, error_sink, ignore);
     let roots = collect_roots(cfg, error_sink);
-    assert!(cfg.sort.field == SortField::None || cfg.effective_threads() == 1);
-    if cfg.sort.field == SortField::None {
-        let threads = cfg.effective_threads();
-        assert!((1..=MAX_WORKERS).contains(&threads));
-        parallel::run_parallel(&shared, roots, threads, &make_worker, &visit);
-    } else {
+    let threads = cfg.effective_threads();
+    assert!((1..=MAX_WORKERS).contains(&threads));
+    assert!(cfg.sort.field == SortField::None || threads == 1);
+    if threads == 1 {
         sorted::run_sorted(&shared, &roots, &make_worker, &visit);
+    } else {
+        parallel::run_parallel(&shared, roots, threads, &make_worker, &visit);
     }
 }
 

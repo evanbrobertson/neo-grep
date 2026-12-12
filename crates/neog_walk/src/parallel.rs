@@ -15,14 +15,10 @@ use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 use neog_common::limits::{LOCAL_DEQUE_MAX_ITEMS, MAX_WORKERS};
 use neog_common::{CachePadded, SearchTarget, WalkControl};
 
+use crate::backend::DefaultBackend;
 use crate::dir::{DirRun, Emit, open_and_list, run_dir};
 use crate::roots::{Root, RootSpec, resolve_root};
 use crate::shared::{DirTask, Local, Shared};
-
-#[cfg(target_os = "linux")]
-type DefaultBackend = crate::backend_linux::RustixBackend;
-#[cfg(not(target_os = "linux"))]
-type DefaultBackend = crate::backend::StdBackend;
 
 enum Task {
     Root(RootSpec),
