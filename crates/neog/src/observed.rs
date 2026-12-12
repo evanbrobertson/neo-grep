@@ -70,6 +70,14 @@ impl PrinterSink for Observed {
         self.inner.on_binary_detected(offset);
     }
 
+    fn plain_chunk_prefix(&mut self) -> Option<&[u8]> {
+        self.inner.plain_chunk_prefix()
+    }
+
+    fn account_direct_bytes(&mut self, bytes: u64) {
+        self.inner.account_direct_bytes(bytes);
+    }
+
     fn needs_match_spans(&self) -> bool {
         self.inner.needs_match_spans()
     }

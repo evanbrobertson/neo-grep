@@ -62,6 +62,7 @@ mod bit {
     pub const QUIT_ON_FIRST: u16 = 1 << 12;
     pub const AUTO_ENCODING: u16 = 1 << 13;
     pub const SPLIT_PROBE: u16 = 1 << 14;
+    pub const PREFETCH: u16 = 1 << 15;
 }
 
 /// Stands for "no limit" in `max_count` and `max_bytes`.
@@ -205,9 +206,22 @@ impl Plan {
 
     /// True when a large file may be read ahead by helper threads: the scan buffer is then
     /// replaced at a refill, which the line ring of `-B` and `--passthru` cannot follow, and
-    /// `--max-bytes` is counted by the reads of the feed.
+    /// `--max-bytes` is counted by the reads of the feed. A run whose walk already keeps every
+    /// core busy turns it off.
     pub fn can_prefetch(&self) -> bool {
-        !self.multiline() && self.before == 0 && !self.passthru() && self.max_bytes().is_none()
+        self.has(bit::PREFETCH)
+            && !self.multiline()
+            && self.before == 0
+            && !self.passthru()
+            && self.max_bytes().is_none()
+    }
+
+    pub fn set_prefetch(&mut self, on: bool) {
+        if on {
+            self.flags |= bit::PREFETCH;
+        } else {
+            self.flags &= !bit::PREFETCH;
+        }
     }
 
     /// True when a file is split only if a look at its first bytes says the search costs
@@ -364,7 +378,7 @@ impl Plan {
             line_term: cfg.line_terminator(),
             mode,
             file_threads: 1,
-            flags: flags | auto | bit::SPLIT_PROBE,
+            flags: flags | auto | bit::SPLIT_PROBE | bit::PREFETCH,
             before: u32::try_from(cfg.context.before).unwrap_or(u32::MAX),
             after: u32::try_from(cfg.context.after).unwrap_or(u32::MAX),
             max_count: cfg.max_count.unwrap_or(NO_LIMIT),
@@ -374,5 +388,50 @@ impl Plan {
         assert!(plan.mode == Mode::General || !plan.multiline());
         assert!(plan.mode != Mode::InvertBulk || plan.invert());
         Ok(plan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan_for(cfg: &SearchConfig) -> Plan {
+        let engine = neog_regex::compile_engine(cfg).expect("pattern compiles");
+        Plan::new(cfg, &engine).expect("plan")
+    }
+
+    fn config(patterns: &[&str]) -> SearchConfig {
+        SearchConfig {
+            patterns: patterns.iter().map(|&pattern| pattern.to_owned()).collect(),
+            ..SearchConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_plan_reads_ahead_until_told_not_to() {
+        let mut plan = plan_for(&config(&["needle"]));
+        assert!(plan.can_prefetch());
+        plan.set_prefetch(false);
+        assert!(!plan.can_prefetch());
+        plan.set_prefetch(true);
+        assert!(plan.can_prefetch());
+    }
+
+    #[test]
+    fn settings_that_forbid_read_ahead_win_over_the_switch() {
+        let mut cfg = config(&["needle"]);
+        cfg.max_bytes = Some(1 << 20);
+        let plan = plan_for(&cfg);
+        assert!(!plan.can_prefetch());
+    }
+
+    #[test]
+    fn the_switches_do_not_disturb_each_other() {
+        let mut plan = plan_for(&config(&["needle"]));
+        plan.set_prefetch(false);
+        assert!(plan.split_probe());
+        plan.set_split_probe(false);
+        plan.set_prefetch(true);
+        assert!(!plan.split_probe() && plan.can_prefetch());
     }
 }

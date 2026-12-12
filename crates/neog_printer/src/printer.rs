@@ -140,6 +140,19 @@ impl PrinterSink for Printer {
         }
     }
 
+    fn plain_chunk_prefix(&mut self) -> Option<&[u8]> {
+        match self {
+            Self::Standard(printer) => printer.plain_chunk_prefix(),
+            Self::Summary(_) | Self::Json(_) => None,
+        }
+    }
+
+    fn account_direct_bytes(&mut self, bytes: u64) {
+        if let Self::Standard(printer) = self {
+            printer.account_direct_bytes(bytes);
+        }
+    }
+
     fn needs_match_spans(&self) -> bool {
         match self {
             Self::Standard(printer) => printer.needs_match_spans(),

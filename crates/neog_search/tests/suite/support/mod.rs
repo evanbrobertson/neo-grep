@@ -26,9 +26,23 @@ pub struct Shown {
     pub continuation: bool,
 }
 
+/// How a printer that writes plain lines puts one down: `prefix`, the line, and `terminator`
+/// unless the line ends in `term_byte`.
+#[derive(Debug, Clone)]
+pub struct Plain {
+    pub prefix: Vec<u8>,
+    pub term_byte: u8,
+    pub terminator: Vec<u8>,
+}
+
 /// Everything a printer was told.
 #[derive(Debug, Default)]
 pub struct Recorder {
+    /// Set to be a plain-line printer: it offers `plain_chunk_prefix` and writes lines in
+    /// that shape.
+    pub plain: Option<Plain>,
+    /// Bytes the searcher said it wrote for the printer with `account_direct_bytes`.
+    pub accounted: u64,
     pub shown: Vec<Shown>,
     pub binary_detected: Option<u64>,
     pub end: Option<(Option<u64>, FileStats)>,
@@ -54,7 +68,15 @@ impl PrinterSink for Recorder {
         out: &mut Vec<u8>,
     ) {
         self.fused_calls += 1;
-        out.extend_from_slice(view.line);
+        if let Some(plain) = &self.plain {
+            out.extend_from_slice(&plain.prefix);
+            out.extend_from_slice(view.line);
+            if view.line.last() != Some(&plain.term_byte) {
+                out.extend_from_slice(&plain.terminator);
+            }
+        } else {
+            out.extend_from_slice(view.line);
+        }
         let spans: Vec<(u32, u32)> = view
             .spans()
             .map(|s| (s.start_bytes.0, s.end_bytes.0))
@@ -133,6 +155,14 @@ impl PrinterSink for Recorder {
 
     fn on_binary_detected(&mut self, offset: FileOffset) {
         self.binary_detected = Some(offset.0);
+    }
+
+    fn plain_chunk_prefix(&mut self) -> Option<&[u8]> {
+        self.plain.as_ref().map(|plain| &plain.prefix[..])
+    }
+
+    fn account_direct_bytes(&mut self, bytes: u64) {
+        self.accounted += bytes;
     }
 
     fn stop_after_binary_match(&self) -> bool {

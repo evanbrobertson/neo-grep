@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use neog_common::{BinaryMode, SearchConfig, SearchFastPath};
 
-use crate::support::{Recorder, Run, config, run_file_threads, scratch};
+use crate::support::{Plain, Recorder, Run, config, run_file_threads, scratch};
 
 const CHUNK: usize = 256 * 1024;
 const THREADS: usize = 6;
@@ -463,6 +463,248 @@ fn the_probe_never_changes_what_is_printed() {
         assert!(
             printed[0] == printed[1] && printed[1] == printed[2],
             "{pattern}"
+        );
+    }
+}
+
+/// With the probe on, a literal search of a file below 8 MiB runs in place, since it reads at
+/// the speed of the file. The same search with the probe off is split.
+#[test]
+fn a_literal_search_of_a_mid_size_file_is_not_split_by_the_probe() {
+    let path = write("literal-mid", &big());
+    for pattern in ["needle", "NEEDLE-XYZ"] {
+        let mut cfg = config(&[pattern]);
+        if pattern.starts_with("NEEDLE") {
+            cfg.case_mode = neog_common::CaseMode::Insensitive;
+        }
+        let (engine, mut context) = crate::support::worker(&cfg);
+        for (probe, expected) in [(true, 0), (false, 1)] {
+            let mut runner = neog_search::SearchRunner::new(&cfg, &engine).expect("runner");
+            runner.set_file_threads(THREADS);
+            runner.set_split_probe(probe);
+            let mut recorder = Recorder::default();
+            let mut collector = crate::support::Collector::default();
+            let target = neog_common::SearchTarget::explicit(&path);
+            context
+                .search_target(&runner, target, &mut recorder, &mut collector)
+                .expect("search");
+            assert_eq!(runner.split_files(), expected, "{pattern} probe={probe}");
+        }
+    }
+}
+
+/// A printer that writes plain lines, with `prefix` in front.
+fn plain_with(prefix: &str, crlf: bool, term_byte: u8) -> Recorder {
+    let terminator: &[u8] = if crlf { b"\r\n" } else { b"\n" };
+    let terminator = if term_byte == 0 {
+        vec![0]
+    } else {
+        terminator.to_vec()
+    };
+    Recorder {
+        plain: Some(Plain {
+            prefix: prefix.as_bytes().to_vec(),
+            term_byte,
+            terminator,
+        }),
+        ..Recorder::default()
+    }
+}
+
+fn plain_bare() -> Recorder {
+    plain_with("", false, b'\n')
+}
+
+fn plain_named() -> Recorder {
+    plain_with("dir/f.txt:", false, b'\n')
+}
+
+/// Bytes `end_file` of the test printer appends after the lines.
+const END_MARK: usize = 5;
+
+/// Searches `path` with one thread and with `THREADS` and requires the same bytes. When the
+/// workers wrote the lines, the printer must not have been called for them, and must have
+/// been told how many bytes that was. Returns how many files the second run split.
+fn direct_agrees(
+    cfg: &SearchConfig,
+    path: &PathBuf,
+    implicit: bool,
+    recorder: fn() -> Recorder,
+) -> u64 {
+    let one = run_file_threads(cfg, path, implicit, (1, recorder()));
+    let many = run_file_threads(cfg, path, implicit, (THREADS, recorder()));
+    assert_eq!(one.split_files, 0, "one thread never splits");
+    let (x, y) = (&one.collector.written, &many.collector.written);
+    let first = x.iter().zip(y).position(|(p, q)| p != q);
+    assert!(
+        x == y,
+        "{path:?}: output of {} and {} bytes differs at {first:?}",
+        x.len(),
+        y.len()
+    );
+    assert_eq!(
+        outcome(&one).counts[..4],
+        outcome(&many).counts[..4],
+        "{path:?}"
+    );
+    if many.split_files == 1 && many.recorder.plain.is_some() && !cfg.invert_match {
+        assert_eq!(
+            many.recorder.fused_calls, 0,
+            "the printer is not called for lines"
+        );
+        let written = y.len() - END_MARK;
+        assert_eq!(many.recorder.accounted, written as u64, "{path:?}");
+    } else if many.split_files == 0 {
+        assert_eq!(
+            many.recorder.accounted, 0,
+            "a declined search tells nothing"
+        );
+        assert_eq!(many.recorder.fused_calls, one.recorder.fused_calls);
+        assert_eq!(many.recorder.shown, one.recorder.shown);
+    }
+    many.split_files
+}
+
+#[test]
+fn lines_written_by_the_workers_are_the_printers_bytes() {
+    let clean = big();
+    let path = write("direct-lf", &clean);
+    for recorder in [plain_bare, plain_named] {
+        assert_eq!(
+            direct_agrees(&config(&["needle"]), &path, false, recorder),
+            1
+        );
+        let mut inverted = config(&["needle"]);
+        inverted.invert_match = true;
+        inverted.fast_path = SearchFastPath::InvertBulk;
+        assert_eq!(direct_agrees(&inverted, &path, false, recorder), 1);
+        inverted.fast_path = SearchFastPath::General;
+        assert_eq!(direct_agrees(&inverted, &path, false, recorder), 1);
+    }
+    let mut unterminated = clean.clone();
+    unterminated.truncate(unterminated.len() - 1);
+    let path = write("direct-unterminated", &unterminated);
+    assert_eq!(
+        direct_agrees(&config(&["needle"]), &path, false, plain_named),
+        1
+    );
+    assert_eq!(
+        direct_agrees(&config(&["a*"]), &path, false, plain_named),
+        1
+    );
+}
+
+#[test]
+fn crlf_and_null_data_lines_written_by_the_workers_agree() {
+    // Some lines end in CRLF and some in a bare LF, as mixed input does, and the last line
+    // has no terminator: the writer adds `\r\n` only where the printer would.
+    let mut data = Vec::new();
+    for (index, line) in corpus(3 * 1024 * 1024, b"\n")
+        .split_inclusive(|&byte| byte == b'\n')
+        .enumerate()
+    {
+        data.extend_from_slice(&line[..line.len() - 1]);
+        data.extend_from_slice(if index % 7 == 0 { b"\n" } else { b"\r\n" });
+    }
+    data.truncate(data.len() - 1);
+    let path = write("direct-crlf", &data);
+    let mut cfg = config(&["needle"]);
+    cfg.crlf = true;
+    let recorder: fn() -> Recorder = || plain_with("dir/f.txt:", true, b'\n');
+    assert_eq!(direct_agrees(&cfg, &path, false, recorder), 1);
+    let nul_terminated = corpus(3 * 1024 * 1024, b"\0");
+    let path = write("direct-null-data", &nul_terminated);
+    let mut cfg = config(&["needle"]);
+    cfg.null_data = true;
+    assert_eq!(
+        direct_agrees(&cfg, &path, true, || plain_with("", false, 0)),
+        1
+    );
+}
+
+#[test]
+fn a_nul_with_staged_output_sends_the_file_to_the_sequential_loop() {
+    let clean = big();
+    let places = [
+        ("first", 100),
+        ("middle", 4 * CHUNK + 7000),
+        ("edge", 3 * CHUNK),
+        ("last", clean.len() - 2),
+    ];
+    for (name, at) in places {
+        let mut data = clean.clone();
+        data[at] = 0;
+        let path = write(&format!("staged-nul-{name}"), &data);
+        for (mode, implicit) in [(BinaryMode::Quit, true), (BinaryMode::Convert, false)] {
+            let mut cfg = config(&["needle"]);
+            cfg.binary_mode = mode;
+            assert_eq!(
+                direct_agrees(&cfg, &path, implicit, plain_named),
+                0,
+                "{name}"
+            );
+            let stopping = || Recorder {
+                stop_after_binary: true,
+                ..plain_named()
+            };
+            assert_eq!(direct_agrees(&cfg, &path, implicit, stopping), 0, "{name}");
+        }
+        // Under `-a` nothing sniffs for NUL, so the file is split and written whole.
+        let mut text = config(&["needle"]);
+        text.binary_mode = BinaryMode::Text;
+        assert_eq!(direct_agrees(&text, &path, false, plain_named), 1, "{name}");
+    }
+}
+
+/// Output of more than the stager holds, which every line of this file produces. Each line
+/// carries its number, so a line that is lost, repeated, or out of order shows.
+fn chatty() -> Vec<u8> {
+    let pad = "abcdefghij".repeat(9);
+    let mut data = Vec::with_capacity(21 * 1024 * 1024);
+    let mut index = 0_u32;
+    while data.len() < 20 * 1024 * 1024 {
+        data.extend_from_slice(format!("{index:07} {pad}\n").as_bytes());
+        index += 1;
+    }
+    data
+}
+
+#[test]
+fn output_past_the_stager_limit_is_written_once_in_order() {
+    let path = write("overflow-clean", &chatty());
+    let cfg = config(&["abcdefghij"]);
+    assert_eq!(direct_agrees(&cfg, &path, true, plain_named), 1);
+    assert_eq!(direct_agrees(&cfg, &path, true, plain_bare), 1);
+}
+
+#[test]
+fn a_nul_after_the_stager_limit_sends_the_file_to_the_sequential_loop() {
+    let clean = chatty();
+    for (name, at, mode, implicit) in [
+        ("early", 100, BinaryMode::Quit, true),
+        (
+            "past-limit",
+            15 * 1024 * 1024 + 11,
+            BinaryMode::Convert,
+            false,
+        ),
+        (
+            "past-limit-quit",
+            15 * 1024 * 1024 + 11,
+            BinaryMode::Quit,
+            true,
+        ),
+        ("last-chunk", clean.len() - 2, BinaryMode::Quit, true),
+    ] {
+        let mut data = clean.clone();
+        data[at] = 0;
+        let path = write(&format!("overflow-nul-{name}"), &data);
+        let mut cfg = config(&["abcdefghij"]);
+        cfg.binary_mode = mode;
+        assert_eq!(
+            direct_agrees(&cfg, &path, implicit, plain_named),
+            0,
+            "{name}"
         );
     }
 }

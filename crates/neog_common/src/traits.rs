@@ -64,6 +64,24 @@ pub trait PrinterSink {
         false
     }
 
+    /// What the printer writes in front of every matching line of the current file, when each
+    /// such line is just that prefix, the line, and its terminator: no line number, column,
+    /// colour, heading, replacement, or other decoration. The searcher then formats the lines
+    /// itself on its worker threads and tells the printer the byte count with
+    /// `account_direct_bytes`, instead of calling `write_match_line` for each. `None`, the
+    /// default, keeps the calls. Call it after `begin_file`. It may format the path, but it
+    /// leaves the file as the printer found it, so a search that falls back to
+    /// `write_match_line` afterwards prints the same bytes.
+    fn plain_chunk_prefix(&mut self) -> Option<&[u8]> {
+        None
+    }
+
+    /// The searcher wrote `bytes` of matching lines for the current file itself, in the shape
+    /// `plain_chunk_prefix` gave. Count them as the printer's own output.
+    fn account_direct_bytes(&mut self, bytes: u64) {
+        let _ = bytes;
+    }
+
     /// The file is done. `binary_offset` is the NUL offset when the file was binary.
     fn end_file(&mut self, binary_offset: Option<FileOffset>, stats: &FileStats, out: &mut Vec<u8>);
 

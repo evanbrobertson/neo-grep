@@ -187,3 +187,23 @@ fn a_file_that_gets_three_helpers_agrees() {
     cfg.binary_mode = BinaryMode::Convert;
     assert_same(&cfg, &data, "three-helpers", false);
 }
+
+#[test]
+fn a_file_searched_with_read_ahead_off_gives_the_same_output() {
+    let data = corpus(false);
+    let path = write("no-read-ahead", &data);
+    let cfg = config(&["needle"]);
+    let on = run_file(&cfg, &path, false);
+    let (engine, mut context) = crate::support::worker(&cfg);
+    let mut runner = neog_search::SearchRunner::new(&cfg, &engine).expect("runner");
+    runner.set_allow_prefetch(false);
+    let mut recorder = crate::support::Recorder::default();
+    let mut collector = crate::support::Collector::default();
+    let target = neog_common::SearchTarget::explicit(&path);
+    let stats = context
+        .search_target(&runner, target, &mut recorder, &mut collector)
+        .expect("search");
+    assert_eq!(stats.matched_lines, on.stats().matched_lines);
+    assert_eq!(stats.bytes_searched, on.stats().bytes_searched);
+    assert_eq!(recorder.shown, on.recorder.shown);
+}
