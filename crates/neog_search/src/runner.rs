@@ -63,6 +63,12 @@ impl<'a> SearchRunner<'a> {
         self.plan.set_split_probe(on);
     }
 
+    /// Sets whether a large file may be read ahead by helper threads. On by default. A run that
+    /// searches several files at once turns it off, since its threads already use the cores.
+    pub fn set_allow_prefetch(&mut self, on: bool) {
+        self.plan.set_prefetch(on);
+    }
+
     /// How many files the runner has searched in chunks on several threads. A file that was
     /// offered and declined does not count.
     pub fn split_files(&self) -> u64 {

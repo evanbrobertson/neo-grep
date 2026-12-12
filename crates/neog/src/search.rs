@@ -59,6 +59,13 @@ fn file_threads(walk: &WalkConfig) -> usize {
     }
 }
 
+/// True when helper threads that read a large file ahead have idle cores to run on: one file,
+/// or a run of a single thread. A walk or a `--sort` run of several files keeps every core
+/// busy with files already, and the helpers only compete with them.
+fn prefetch_pays(walk: &WalkConfig) -> bool {
+    walk.requested_threads <= 1 || sorted_par::names_one_file(walk)
+}
+
 /// [`run`] with the stdout to write.
 pub fn run_with(
     mut parsed: ParsedArgs,
@@ -82,6 +89,7 @@ pub fn run_with(
         Err(error) => return fatal(errors, error.to_string()),
     };
     runner.set_file_threads(file_threads(&parsed.walk));
+    runner.set_allow_prefetch(prefetch_pays(&parsed.walk));
     let external = match External::new(&parsed.search) {
         Ok(external) => external,
         Err(error) => return fatal(errors, error.to_string()),
@@ -254,5 +262,23 @@ mod tests {
         assert_eq!(file_threads(&walk(&["src"], 12)), 1);
         assert_eq!(file_threads(&walk(&["Cargo.toml", "Cargo.toml"], 12)), 1);
         assert_eq!(file_threads(&walk(&[], 12)), 1);
+    }
+
+    #[test]
+    fn read_ahead_helpers_run_only_where_cores_are_idle() {
+        assert!(prefetch_pays(&walk(&["Cargo.toml"], 12)), "one file");
+        assert!(
+            prefetch_pays(&walk(&["src"], 1)),
+            "-j 1 walks on one thread"
+        );
+        assert!(
+            !prefetch_pays(&walk(&["src"], 12)),
+            "a walk uses every core"
+        );
+        assert!(!prefetch_pays(&walk(&[], 12)));
+        assert!(
+            !prefetch_pays(&walk(&["Cargo.toml", "Cargo.toml"], 12)),
+            "several files at once"
+        );
     }
 }
