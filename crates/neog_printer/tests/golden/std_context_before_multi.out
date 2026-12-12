@@ -1,0 +1,10 @@
+a.txt:1:foo bar
+a.txt:2:baz foo foo
+a.txt-3-qux
+a.txt:4:foo end
+--
+ctx.txt-1-1 a
+ctx.txt:2:2 foo
+--
+ctx.txt-6-6 e
+ctx.txt:7:7 foo

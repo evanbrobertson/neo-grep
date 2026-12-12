@@ -1,0 +1,5 @@
+{"type":"begin","data":{"path":{"text":"b.txt"}}}
+{"type":"match","data":{"path":{"text":"b.txt"},"lines":{"text":"one\n"},"line_number":1,"absolute_offset":0,"submatches":[]}}
+{"type":"context","data":{"path":{"text":"b.txt"},"lines":{"text":"foo two\n"},"line_number":2,"absolute_offset":4,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+{"type":"end","data":{"path":{"text":"b.txt"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":7946,"human":"0.000008s"},"searches":1,"searches_with_match":1,"bytes_searched":12,"bytes_printed":352,"matched_lines":1,"matches":0}}}
+{"data":{"elapsed_total":{"human":"0.000552s","nanos":551834,"secs":0},"stats":{"bytes_printed":352,"bytes_searched":12,"elapsed":{"human":"0.000008s","nanos":7946,"secs":0},"matched_lines":1,"matches":0,"searches":1,"searches_with_match":1}},"type":"summary"}

@@ -1,0 +1,6 @@
+{"type":"begin","data":{"path":{"text":"dir2/a.txt"}}}
+{"type":"match","data":{"path":{"text":"dir2/a.txt"},"lines":{"text":"foo bar\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+{"type":"match","data":{"path":{"text":"dir2/a.txt"},"lines":{"text":"baz foo foo\n"},"line_number":2,"absolute_offset":8,"submatches":[{"match":{"text":"foo"},"start":4,"end":7},{"match":{"text":"foo"},"start":8,"end":11}]}}
+{"type":"match","data":{"path":{"text":"dir2/a.txt"},"lines":{"text":"foo end\n"},"line_number":4,"absolute_offset":24,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+{"type":"end","data":{"path":{"text":"dir2/a.txt"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":13720,"human":"0.000014s"},"searches":1,"searches_with_match":1,"bytes_searched":32,"bytes_printed":638,"matched_lines":3,"matches":4}}}
+{"data":{"elapsed_total":{"human":"0.000770s","nanos":770372,"secs":0},"stats":{"bytes_printed":638,"bytes_searched":32,"elapsed":{"human":"0.000015s","nanos":14997,"secs":0},"matched_lines":3,"matches":4,"searches":2,"searches_with_match":1}},"type":"summary"}

@@ -1,0 +1,4 @@
+a.txt:1:1:foo bar
+a.txt:2:5:baz foo foo
+a.txt:2:9:baz foo foo
+a.txt:4:1:foo end

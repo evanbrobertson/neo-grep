@@ -1,0 +1,9 @@
+{"type":"begin","data":{"path":{"text":"a.txt"}}}
+{"type":"match","data":{"path":{"text":"a.txt"},"lines":{"text":"foo bar\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+{"type":"match","data":{"path":{"text":"a.txt"},"lines":{"text":"baz foo foo\n"},"line_number":2,"absolute_offset":8,"submatches":[{"match":{"text":"foo"},"start":4,"end":7},{"match":{"text":"foo"},"start":8,"end":11}]}}
+{"type":"match","data":{"path":{"text":"a.txt"},"lines":{"text":"foo end\n"},"line_number":4,"absolute_offset":24,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+{"type":"end","data":{"path":{"text":"a.txt"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":14558,"human":"0.000015s"},"searches":1,"searches_with_match":1,"bytes_searched":32,"bytes_printed":618,"matched_lines":3,"matches":4}}}
+{"type":"begin","data":{"path":{"text":"b.txt"}}}
+{"type":"match","data":{"path":{"text":"b.txt"},"lines":{"text":"foo two\n"},"line_number":2,"absolute_offset":4,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+{"type":"end","data":{"path":{"text":"b.txt"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":3809,"human":"0.000004s"},"searches":1,"searches_with_match":1,"bytes_searched":12,"bytes_printed":223,"matched_lines":1,"matches":1}}}
+{"data":{"elapsed_total":{"human":"0.000668s","nanos":667742,"secs":0},"stats":{"bytes_printed":841,"bytes_searched":44,"elapsed":{"human":"0.000018s","nanos":18367,"secs":0},"matched_lines":4,"matches":5,"searches":2,"searches_with_match":2}},"type":"summary"}

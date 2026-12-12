@@ -1,0 +1,6 @@
+{"type":"begin","data":{"path":{"text":"nul.txt"}}}
+{"type":"match","data":{"path":{"text":"nul.txt"},"lines":{"text":"foo\u0000"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"foo"},"start":0,"end":3}]}}
+{"type":"match","data":{"path":{"text":"nul.txt"},"lines":{"text":"bar foo\u0000"},"line_number":2,"absolute_offset":4,"submatches":[{"match":{"text":"foo"},"start":4,"end":7}]}}
+{"type":"match","data":{"path":{"text":"nul.txt"},"lines":{"text":"last foo"},"line_number":3,"absolute_offset":12,"submatches":[{"match":{"text":"foo"},"start":5,"end":8}]}}
+{"type":"end","data":{"path":{"text":"nul.txt"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":14050,"human":"0.000014s"},"searches":1,"searches_with_match":1,"bytes_searched":20,"bytes_printed":581,"matched_lines":3,"matches":3}}}
+{"data":{"elapsed_total":{"human":"0.000578s","nanos":578268,"secs":0},"stats":{"bytes_printed":581,"bytes_searched":20,"elapsed":{"human":"0.000014s","nanos":14050,"secs":0},"matched_lines":3,"matches":3,"searches":1,"searches_with_match":1}},"type":"summary"}

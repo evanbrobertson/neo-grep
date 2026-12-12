@@ -1,0 +1,4 @@
+{"type":"begin","data":{"path":{"text":"inv.txt"}}}
+{"type":"match","data":{"path":{"text":"inv.txt"},"lines":{"bytes":"YWL/Y2QgZm9vCg=="},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"foo"},"start":6,"end":9}]}}
+{"type":"end","data":{"path":{"text":"inv.txt"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":10326,"human":"0.000010s"},"searches":1,"searches_with_match":1,"bytes_searched":10,"bytes_printed":235,"matched_lines":1,"matches":1}}}
+{"data":{"elapsed_total":{"human":"0.000589s","nanos":589245,"secs":0},"stats":{"bytes_printed":235,"bytes_searched":10,"elapsed":{"human":"0.000010s","nanos":10326,"secs":0},"matched_lines":1,"matches":1,"searches":1,"searches_with_match":1}},"type":"summary"}

@@ -1,0 +1,403 @@
+//! The standard printer: `path:line:column:text` lines, headings, context, and colour.
+//!
+//! It keeps the output of `rg 16.0.0` byte for byte. The file path is copied by `begin_file`
+//! and formatted on the first line that prints, so a file with no match costs nothing.
+
+use std::io::Write;
+use std::time::Instant;
+
+use neog_common::limits::MATCH_SPAN_SLAB_CAPACITY;
+use neog_common::{
+    BinaryMode, CaptureSlots, ContextConfig, FileOffset, FileStats, LINE_FLAG_CONTINUATION,
+    LINE_FLAG_FINAL, LineKind, MatchBatchView, MatchLineView, PrinterConfig, PrinterSink,
+    SearchStats, SearchTarget,
+};
+
+use crate::item::{Item, Pending, Prelude, ReplScratch};
+use crate::lineno::LineNumberFormatter;
+use crate::path::{PathState, write_link_close};
+use crate::report::{escape_len, push_u64, write_stats_text};
+use crate::settings::Settings;
+use crate::text::{SpanList, widen};
+
+/// What one file has printed so far.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FileState {
+    /// The binary mode that applies to this file.
+    pub mode: BinaryMode,
+    /// The heading or first line of the file is out.
+    pub written: bool,
+    /// Offset of the first NUL, once the searcher reports it under `BinaryMode::Convert`.
+    pub binary: Option<u64>,
+    /// A match was found after the NUL and left unprinted.
+    pub suppressed: bool,
+    /// Bytes this printer appended to the output for this file.
+    pub bytes: u64,
+    /// Whether the path can be a hyperlink, once known.
+    pub link_ok: Option<bool>,
+}
+
+impl FileState {
+    fn new(mode: BinaryMode) -> Self {
+        Self {
+            mode,
+            written: false,
+            binary: None,
+            suppressed: false,
+            bytes: 0,
+            link_ok: None,
+        }
+    }
+}
+
+/// The standard printer.
+#[derive(Debug)]
+pub struct StandardPrinter {
+    pub(crate) cfg: Settings,
+    pub(crate) path: PathState,
+    pub(crate) lineno: LineNumberFormatter,
+    pub(crate) repl: ReplScratch,
+    pub(crate) pending: Pending,
+    pub(crate) file: FileState,
+    ever_written: bool,
+    bytes_printed: u64,
+    started: Instant,
+}
+
+/// True when `view` is the last chunk of its line. A call that sets neither flag is a whole
+/// line unless it is full, in which case the searcher must still send a continuation.
+pub fn chunk_is_last(flags: u8, span_count: usize) -> bool {
+    flags & LINE_FLAG_FINAL != 0
+        || (flags & LINE_FLAG_CONTINUATION == 0 && span_count < MATCH_SPAN_SLAB_CAPACITY)
+}
+
+impl StandardPrinter {
+    /// Builds a printer. `context` says whether `-A`, `-B`, or `-C` is active, which adds the
+    /// separator between files.
+    pub fn new(config: &PrinterConfig, context: &ContextConfig) -> Self {
+        let cfg = Settings::new(config, context);
+        let replace = cfg.replacement.is_some();
+        let chunked = !(cfg.only_matching || cfg.per_match);
+        let repl = if replace {
+            ReplScratch::with_capacity()
+        } else {
+            ReplScratch::default()
+        };
+        Self {
+            pending: Pending::new(replace, chunked),
+            repl,
+            path: PathState::new(),
+            lineno: LineNumberFormatter::new(),
+            file: FileState::new(config.binary_mode),
+            cfg,
+            ever_written: false,
+            bytes_printed: 0,
+            started: Instant::now(),
+        }
+    }
+
+    /// Sets the instant that `--stats` measures "seconds total" from.
+    pub fn set_run_start(&mut self, started: Instant) {
+        self.started = started;
+    }
+
+    /// Bytes this printer has written over all files.
+    pub fn bytes_printed(&self) -> u64 {
+        self.bytes_printed
+    }
+
+    /// Adds what was appended to `out` since `before` to the bytes of this file. Colour and
+    /// hyperlink escapes do not count, so `--stats` agrees with `rg`.
+    fn account(&mut self, out: &[u8], before: usize) {
+        assert!(before <= out.len());
+        let mut written = out.len() - before;
+        if self.cfg.color && self.cfg.stats {
+            written -= escape_len(&out[before..]);
+        }
+        self.file.bytes += widen(written);
+    }
+
+    /// Formats the path and decides whether it can be a hyperlink. Idempotent per file.
+    pub(crate) fn ensure_path_ready(&mut self) {
+        if !self.path.is_present() {
+            return;
+        }
+        let style = self.cfg.color.then_some(&self.cfg.palette.path);
+        self.path.format_display(style);
+        if self.cfg.link.is_some() && self.file.link_ok.is_none() {
+            self.file.link_ok = Some(self.path.ensure_link_path());
+        }
+    }
+
+    /// Writes what must come before the first line of a file: the separator between files and
+    /// the heading.
+    pub(crate) fn begin_output(&mut self, out: &mut Vec<u8>) {
+        if self.file.written {
+            return;
+        }
+        self.file.written = true;
+        self.ensure_path_ready();
+        if let Some(separator) = &self.cfg.file_separator {
+            if self.ever_written {
+                out.extend_from_slice(separator);
+                out.extend_from_slice(self.cfg.term.bytes);
+            }
+        }
+        if self.cfg.heading && self.path.is_present() {
+            self.write_path_link(out);
+            match self.cfg.path_terminator {
+                Some(byte) => out.push(byte),
+                None => out.extend_from_slice(self.cfg.term.bytes),
+            }
+        }
+        self.ever_written = true;
+    }
+
+    /// Appends the path, inside a hyperlink when it can be one.
+    pub(crate) fn write_path_link(&self, out: &mut Vec<u8>) {
+        let linked = self.link_active();
+        if linked {
+            self.write_link_open(out, (None, None));
+        }
+        out.extend_from_slice(self.path.formatted());
+        if linked {
+            write_link_close(out);
+        }
+    }
+
+    fn link_active(&self) -> bool {
+        self.file.link_ok == Some(true)
+    }
+
+    fn write_link_open(&self, out: &mut Vec<u8>, position: (Option<u64>, Option<u64>)) {
+        if let Some(config) = &self.cfg.link {
+            self.path.write_link_open(config, position, out);
+        }
+    }
+
+    /// Writes the path, line number, column, and byte offset in front of a line.
+    pub(crate) fn write_prelude(&mut self, out: &mut Vec<u8>, at: &Prelude) {
+        let per_line_link = self.link_active()
+            && self
+                .cfg
+                .link
+                .as_ref()
+                .is_some_and(|link| link.is_line_dependent() || !self.cfg.heading);
+        if per_line_link {
+            self.write_link_open(out, (at.number, at.column));
+        }
+        let mut pending = Separator::None;
+        if self.path.is_present() && !self.cfg.heading {
+            out.extend_from_slice(self.path.formatted());
+            pending = if self.cfg.path_terminator.is_some() {
+                Separator::PathEnd
+            } else {
+                Separator::Field
+            };
+        }
+        let field: &[u8] = if at.context {
+            &self.cfg.field_context
+        } else {
+            &self.cfg.field_match
+        };
+        let end = self.cfg.path_terminator;
+        if let (true, Some(number)) = (self.cfg.line_number, at.number) {
+            pending.flush(out, field, end);
+            let digits = self.lineno.format(number);
+            styled(out, self.cfg.color, &self.cfg.palette.line, digits);
+            pending = Separator::Field;
+        }
+        if let (true, Some(column)) = (self.cfg.column, at.column) {
+            pending.flush(out, field, end);
+            styled_number(out, self.cfg.color, &self.cfg.palette.column, column);
+            pending = Separator::Field;
+        }
+        if self.cfg.byte_offset {
+            pending.flush(out, field, end);
+            styled_number(out, self.cfg.color, &self.cfg.palette.column, at.offset);
+            pending = Separator::Field;
+        }
+        if per_line_link {
+            write_link_close(out);
+        }
+        pending.flush(out, field, end);
+    }
+
+    /// Writes one context separator line.
+    fn write_context_separator(&self, out: &mut Vec<u8>) {
+        if let Some(separator) = &self.cfg.context_separator {
+            out.extend_from_slice(separator);
+            out.extend_from_slice(self.cfg.term.bytes);
+        }
+    }
+
+    /// Writes `binary file matches` or the `WARNING` for a file that stopped at a NUL.
+    #[cold]
+    #[inline(never)]
+    fn write_binary_message(&mut self, out: &mut Vec<u8>, offset: u64) {
+        self.ensure_path_ready();
+        if self.path.is_present() {
+            self.write_path_link(out);
+            out.extend_from_slice(b": ");
+        }
+        let lead = if self.file.mode == BinaryMode::Quit {
+            "WARNING: stopped searching binary file after match"
+        } else {
+            "binary file matches"
+        };
+        let written = writeln!(out, "{lead} (found \"\\0\" byte around offset {offset})");
+        assert!(written.is_ok(), "writing to a Vec cannot fail");
+    }
+
+    fn match_line(&mut self, view: &MatchLineView<'_>, caps: &CaptureSlots, out: &mut Vec<u8>) {
+        let item = Item {
+            context: false,
+            line: view.line,
+            number: view.line_number.map(|number| number.0),
+            offset: view.absolute_offset_bytes.0,
+            spans: SpanList::new(view.first_span, view.extra_spans),
+            caps_base: 0,
+            multi: false,
+        };
+        let continuation = view.is_continuation();
+        let last = chunk_is_last(view.flags, view.span_count());
+        if !self.cfg.granular {
+            if !continuation {
+                self.emit(&item, caps, out);
+            }
+        } else if (!continuation && last) || self.cfg.only_matching || self.cfg.per_match {
+            self.emit(&item, caps, out);
+        } else {
+            self.accumulate(&item, caps, last, out);
+        }
+    }
+
+    fn batch(&mut self, batch: &MatchBatchView<'_>, out: &mut Vec<u8>) {
+        for record in batch.records {
+            if record.kind == LineKind::Separator {
+                if self.file.binary.is_none() {
+                    self.write_context_separator(out);
+                }
+                continue;
+            }
+            let (Some(line), Some(spans)) =
+                (record.line_of(batch.chunk), record.spans_of(batch.spans))
+            else {
+                continue;
+            };
+            let context = record.kind == LineKind::Context;
+            let body = &line[..self.cfg.term.content_len(line)];
+            let item = Item {
+                context,
+                line,
+                number: (record.line_number.0 != 0).then_some(record.line_number.0),
+                offset: record.absolute_offset_bytes.0,
+                spans: SpanList::from_slice(spans),
+                caps_base: usize::try_from(record.submatch_start_index).unwrap_or(0),
+                multi: !context && body.contains(&self.cfg.term.byte),
+            };
+            self.emit(&item, batch.captures, out);
+        }
+    }
+}
+
+/// The separator owed before the next field of a prelude.
+#[derive(Debug, Clone, Copy)]
+enum Separator {
+    None,
+    Field,
+    PathEnd,
+}
+
+impl Separator {
+    fn flush(self, out: &mut Vec<u8>, field: &[u8], path_end: Option<u8>) {
+        match self {
+            Self::None => {}
+            Self::Field => out.extend_from_slice(field),
+            Self::PathEnd => out.extend(path_end),
+        }
+    }
+}
+
+/// Appends `text`, inside `style` when colour is on.
+fn styled(out: &mut Vec<u8>, color: bool, style: &crate::style::Style, text: &[u8]) {
+    if color {
+        style.write(out, text);
+    } else {
+        out.extend_from_slice(text);
+    }
+}
+
+/// Appends a decimal number, inside `style` when colour is on.
+fn styled_number(out: &mut Vec<u8>, color: bool, style: &crate::style::Style, value: u64) {
+    if color {
+        out.extend_from_slice(style.open());
+        push_u64(out, value);
+        out.extend_from_slice(crate::style::RESET);
+    } else {
+        push_u64(out, value);
+    }
+}
+
+impl PrinterSink for StandardPrinter {
+    fn begin_file(&mut self, target: &SearchTarget<'_>, _out: &mut Vec<u8>) {
+        self.file = FileState::new(target.binary_mode(self.cfg.binary_mode));
+        self.path
+            .begin(target, self.cfg.path_separator, self.cfg.with_filename);
+        self.lineno.reset();
+        self.pending.active = false;
+    }
+
+    fn write_match_line(
+        &mut self,
+        view: &MatchLineView<'_>,
+        captures: &CaptureSlots,
+        out: &mut Vec<u8>,
+    ) {
+        let before = out.len();
+        self.match_line(view, captures, out);
+        self.account(out, before);
+    }
+
+    fn write_batch(&mut self, batch: &MatchBatchView<'_>, out: &mut Vec<u8>) {
+        let before = out.len();
+        self.batch(batch, out);
+        self.account(out, before);
+    }
+
+    fn on_binary_detected(&mut self, offset: FileOffset) {
+        self.file.binary = Some(offset.0);
+    }
+
+    fn stop_after_binary_match(&self) -> bool {
+        true
+    }
+
+    fn end_file(
+        &mut self,
+        binary_offset: Option<FileOffset>,
+        stats: &FileStats,
+        out: &mut Vec<u8>,
+    ) {
+        let before = out.len();
+        self.pending.active = false;
+        let offset = binary_offset.map(|offset| offset.0).or(self.file.binary);
+        if let Some(offset) = offset {
+            let matched =
+                stats.matched_lines > 0 || stats.searches_with_match > 0 || self.file.suppressed;
+            if matched && self.file.mode != BinaryMode::Text {
+                self.write_binary_message(out, offset);
+            }
+        }
+        self.account(out, before);
+        self.bytes_printed = self.bytes_printed.saturating_add(self.file.bytes);
+        self.ever_written |= self.file.bytes > 0;
+    }
+
+    fn finish(&mut self, total: &SearchStats, out: &mut Vec<u8>) {
+        if self.cfg.stats {
+            let printed = total.bytes_printed.max(self.bytes_printed);
+            write_stats_text(out, total, printed, self.started.elapsed());
+        }
+    }
+}

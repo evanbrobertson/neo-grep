@@ -1,0 +1,3 @@
+dir@a.txt:foo bar
+dir@a.txt:baz foo foo
+dir@a.txt:foo end

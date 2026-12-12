@@ -1,0 +1,163 @@
+//! The summary printer: `-c`, `--count-matches`, `-l`, `--files-without-match`, and `-q`.
+//!
+//! It never sees a line. It reads the counters the searcher keeps and writes one entry per
+//! file in `end_file`.
+
+use std::time::Instant;
+
+use neog_common::{
+    BinaryMode, CaptureSlots, ContextConfig, FileOffset, FileStats, MatchBatchView, MatchLineView,
+    PrinterConfig, PrinterSink, SearchStats, SearchTarget, SummaryKind,
+};
+
+use crate::path::{PathState, write_link_close};
+use crate::report::{push_u64, write_stats_text};
+use crate::settings::Settings;
+
+/// The summary printer.
+#[derive(Debug)]
+pub struct SummaryPrinter {
+    cfg: Settings,
+    kind: SummaryKind,
+    path: PathState,
+    mode: BinaryMode,
+    link_ok: Option<bool>,
+    started: Instant,
+}
+
+impl SummaryPrinter {
+    /// A printer for `kind`.
+    pub fn new(config: &PrinterConfig, kind: SummaryKind) -> Self {
+        Self {
+            cfg: Settings::new(config, &ContextConfig::default()),
+            kind,
+            path: PathState::new(),
+            mode: config.binary_mode,
+            link_ok: None,
+            started: Instant::now(),
+        }
+    }
+
+    /// Sets the instant that `--stats` measures "seconds total" from.
+    pub fn set_run_start(&mut self, started: Instant) {
+        self.started = started;
+    }
+
+    /// True for the kinds that print a path whether or not `-H` is set.
+    fn requires_path(&self) -> bool {
+        matches!(
+            self.kind,
+            SummaryKind::FilesWithMatches | SummaryKind::FilesWithoutMatch
+        )
+    }
+
+    /// Formats the path and decides whether it can be a hyperlink.
+    fn ensure_path_ready(&mut self) {
+        if !self.path.is_present() {
+            return;
+        }
+        let style = self.cfg.color.then_some(&self.cfg.palette.path);
+        self.path.format_display(style);
+        if self.cfg.link.is_some() && self.link_ok.is_none() {
+            self.link_ok = Some(self.path.ensure_link_path());
+        }
+    }
+
+    /// Appends the path, inside a hyperlink when it can be one.
+    fn write_path(&self, out: &mut Vec<u8>) {
+        let linked = self.link_ok == Some(true);
+        if linked {
+            if let Some(config) = &self.cfg.link {
+                self.path.write_link_open(config, (None, None), out);
+            }
+        }
+        out.extend_from_slice(self.path.formatted());
+        if linked {
+            write_link_close(out);
+        }
+    }
+
+    /// `path`, then its terminator or the field separator, when the file has a path.
+    fn write_path_field(&self, out: &mut Vec<u8>) {
+        if !self.path.is_present() {
+            return;
+        }
+        self.write_path(out);
+        match self.cfg.path_terminator {
+            Some(byte) => out.push(byte),
+            None => out.extend_from_slice(&self.cfg.field_match),
+        }
+    }
+
+    /// `path`, then its terminator or the line terminator.
+    fn write_path_line(&self, out: &mut Vec<u8>) {
+        if !self.path.is_present() {
+            return;
+        }
+        self.write_path(out);
+        match self.cfg.path_terminator {
+            Some(byte) => out.push(byte),
+            None => out.extend_from_slice(self.cfg.term.bytes),
+        }
+    }
+
+    /// `count`, after the path field.
+    fn write_count(&self, out: &mut Vec<u8>, count: u64) {
+        if count == 0 && !self.cfg.include_zero {
+            return;
+        }
+        self.write_path_field(out);
+        push_u64(out, count);
+        out.extend_from_slice(self.cfg.term.bytes);
+    }
+}
+
+impl PrinterSink for SummaryPrinter {
+    fn begin_file(&mut self, target: &SearchTarget<'_>, _out: &mut Vec<u8>) {
+        self.mode = target.binary_mode(self.cfg.binary_mode);
+        self.link_ok = None;
+        let wanted = self.cfg.with_filename || self.requires_path();
+        self.path.begin(target, self.cfg.path_separator, wanted);
+    }
+
+    fn write_match_line(
+        &mut self,
+        _view: &MatchLineView<'_>,
+        _captures: &CaptureSlots,
+        _out: &mut Vec<u8>,
+    ) {
+    }
+
+    fn write_batch(&mut self, _batch: &MatchBatchView<'_>, _out: &mut Vec<u8>) {}
+
+    fn on_binary_detected(&mut self, _offset: FileOffset) {}
+
+    fn end_file(
+        &mut self,
+        binary_offset: Option<FileOffset>,
+        stats: &FileStats,
+        out: &mut Vec<u8>,
+    ) {
+        // A file that quit at a NUL prints nothing, even with a match before the NUL.
+        if binary_offset.is_some() && self.mode == BinaryMode::Quit {
+            return;
+        }
+        let matched = stats.matched_lines > 0 || stats.searches_with_match > 0;
+        self.ensure_path_ready();
+        match self.kind {
+            SummaryKind::Count => self.write_count(out, stats.matched_lines),
+            SummaryKind::CountMatches => self.write_count(out, stats.matches),
+            SummaryKind::FilesWithMatches if matched => self.write_path_line(out),
+            SummaryKind::FilesWithoutMatch if !matched => self.write_path_line(out),
+            SummaryKind::FilesWithMatches | SummaryKind::FilesWithoutMatch | SummaryKind::Quiet => {
+            }
+        }
+    }
+
+    fn finish(&mut self, total: &SearchStats, out: &mut Vec<u8>) {
+        if self.cfg.stats {
+            // `rg` counts the bytes printed before it writes the count, so the figure is 0.
+            write_stats_text(out, total, 0, self.started.elapsed());
+        }
+    }
+}
