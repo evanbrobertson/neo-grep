@@ -7,24 +7,40 @@
 //! Lowering follows `rg 16.0.0` (`grep-regex`): patterns join as `(?:p1)|(?:p2)`, smart
 //! case reads the pattern's literals, a line-oriented pattern may not match the line
 //! terminator, `\A` and `\z` become line anchors, and `-w` and `-x` wrap the HIR.
+//!
+//! Selection order, first exact fit wins: one literal (`memmem`), one ASCII literal ignoring
+//! case, a literal set (Aho-Corasick), a fixed-length run of byte classes
+//! (`ShortBitapEngine`), a bounded pattern whose start state jumps to a rare byte
+//! (`FlatTableDfaEngine`), and `regex-automata` for everything else. `compile_forced` builds
+//! any custom engine on request, with `BoundedThompsonNfaEngine`, which only the DFA's
+//! thrash fallback and the tests use. Every engine keeps all of its mutable state in
+//! `SearchScratch`, reserved up front, so a search allocates nothing.
 
 #![deny(unsafe_code)]
 
+mod ascii;
 mod automata;
+mod bitap;
 mod compile;
+mod dfa;
+mod dfa_build;
+mod dfa_cache;
 mod error;
 mod literal;
 mod lower;
+mod nfa;
 mod ops;
 mod props;
 mod scratch;
 
+pub use ascii::is_pure_ascii;
 pub use automata::RegexAutomataEngine;
-pub use compile::{CompiledEngine, SearchEngine, compile_engine};
+pub use bitap::ShortBitapEngine;
+pub use compile::{CompiledEngine, ForcedEngine, SearchEngine, compile_engine, compile_forced};
+pub use dfa::FlatTableDfaEngine;
 pub use error::CompileError;
-pub use literal::{
-    AsciiCaseInsensitiveEngine, MultiLiteralEngine, SingleLiteralEngine, is_pure_ascii,
-};
+pub use literal::{AsciiCaseInsensitiveEngine, MultiLiteralEngine, SingleLiteralEngine};
+pub use nfa::BoundedThompsonNfaEngine;
 pub use ops::{EngineOps, MatchRange};
 pub use props::PatternProps;
 pub use scratch::SearchScratch;

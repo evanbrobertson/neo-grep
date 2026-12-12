@@ -139,61 +139,31 @@ impl WorkerContext {
         }
         let plan = &runner.plan;
         let (scratch, io) = (&mut self.scratch, &mut self.io);
+        // One loop is built per engine type, so the match call needs no dispatch.
+        macro_rules! run {
+            ($engine:expr) => {
+                run_with_lines(
+                    Job {
+                        plan,
+                        engine: $engine,
+                        scratch,
+                        io,
+                        printer,
+                        sink,
+                    },
+                    source,
+                    meta,
+                )
+            };
+        }
         match runner.engine.engine() {
-            SearchEngine::SingleLiteral(engine) => run_with_lines(
-                Job {
-                    plan,
-                    engine,
-                    scratch,
-                    io,
-                    printer,
-                    sink,
-                },
-                source,
-                meta,
-            ),
-            SearchEngine::AsciiCaseInsensitiveLiteral(engine) => run_with_lines(
-                Job {
-                    plan,
-                    engine,
-                    scratch,
-                    io,
-                    printer,
-                    sink,
-                },
-                source,
-                meta,
-            ),
-            SearchEngine::MultiLiteral(engine) => {
-                let engine = &**engine;
-                run_with_lines(
-                    Job {
-                        plan,
-                        engine,
-                        scratch,
-                        io,
-                        printer,
-                        sink,
-                    },
-                    source,
-                    meta,
-                )
-            }
-            SearchEngine::RegexAutomata(engine) => {
-                let engine = &**engine;
-                run_with_lines(
-                    Job {
-                        plan,
-                        engine,
-                        scratch,
-                        io,
-                        printer,
-                        sink,
-                    },
-                    source,
-                    meta,
-                )
-            }
+            SearchEngine::SingleLiteral(engine) => run!(engine),
+            SearchEngine::AsciiCaseInsensitiveLiteral(engine) => run!(engine),
+            SearchEngine::MultiLiteral(engine) => run!(&**engine),
+            SearchEngine::RegexAutomata(engine) => run!(&**engine),
+            SearchEngine::ShortBitap(engine) => run!(&**engine),
+            SearchEngine::CustomFlatDfa(engine) => run!(&**engine),
+            SearchEngine::CustomBoundedNfa(engine) => run!(&**engine),
         }
     }
 }

@@ -375,8 +375,10 @@ dependencies = [
  "aho-corasick",
  "memchr",
  "neog_common",
+ "pulp",
  "regex-automata",
  "regex-syntax",
+ "stats_alloc",
 ]
 
 [[package]]

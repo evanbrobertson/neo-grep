@@ -112,22 +112,32 @@ mod tests {
 
     use super::*;
 
+    fn collect<E: EngineOps>(
+        engine: &E,
+        compiled: &neog_regex::CompiledEngine,
+        line: &[u8],
+    ) -> Vec<(usize, usize)> {
+        let mut scratch = SearchScratch::new(compiled);
+        let mut iter = SpanIter::new(false);
+        let mut found = Vec::new();
+        while let Some(range) = iter.next_match(engine, &mut scratch, line, false) {
+            found.push((range.start, range.end));
+        }
+        found
+    }
+
     fn spans(pattern: &str, line: &[u8]) -> Vec<(usize, usize)> {
         let cfg = SearchConfig {
             patterns: vec![pattern.to_owned()],
             ..SearchConfig::default()
         };
         let compiled = compile_engine(&cfg).unwrap();
-        let SearchEngine::RegexAutomata(engine) = compiled.engine() else {
-            panic!("expected the regex engine");
-        };
-        let mut scratch = SearchScratch::new(&compiled);
-        let mut iter = SpanIter::new(false);
-        let mut found = Vec::new();
-        while let Some(range) = iter.next_match(&**engine, &mut scratch, line, false) {
-            found.push((range.start, range.end));
+        match compiled.engine() {
+            SearchEngine::RegexAutomata(engine) => collect(&**engine, &compiled, line),
+            SearchEngine::CustomFlatDfa(engine) => collect(&**engine, &compiled, line),
+            SearchEngine::ShortBitap(engine) => collect(&**engine, &compiled, line),
+            other => panic!("unexpected engine {}", other.kind_name()),
         }
-        found
     }
 
     #[test]

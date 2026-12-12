@@ -449,3 +449,25 @@ fn line_numbers_continue_after_a_block() {
     let run = run_bytes(&cfg, b"a\nb\nc\nd\nb\nc\n");
     assert_eq!(run.rendered(), "2:b\nc\n5:b\nc\n");
 }
+
+#[test]
+fn bitap_and_dfa_engines_report_the_same_lines_and_spans_as_the_regex_engine() {
+    let data = b"ok\nERR123 and ERR45\nERR9999\nTODO then FIXME\nnothing\nxTODO\n";
+    let bitap = run_bytes(&config(&["ERR[0-9]{3}"]), data);
+    assert_eq!(bitap.rendered(), "2:ERR123 and ERR45\n3:ERR9999\n");
+    let spans: Vec<_> = bitap
+        .recorder
+        .shown
+        .iter()
+        .map(|l| l.spans.clone())
+        .collect();
+    assert_eq!(spans, vec![vec![(0, 6)], vec![(0, 6)]]);
+    let dfa = run_bytes(&config(&["TODO|FIXME"]), data);
+    assert_eq!(dfa.rendered(), "4:TODO then FIXME\n6:xTODO\n");
+    let spans: Vec<_> = dfa.recorder.shown.iter().map(|l| l.spans.clone()).collect();
+    assert_eq!(spans, vec![vec![(0, 4), (10, 15)], vec![(1, 5)]]);
+    assert_eq!(
+        run_bytes(&config(&["\\);$"]), data).stats().matched_lines,
+        0
+    );
+}
