@@ -247,6 +247,9 @@ impl<B: Backend, E: Emit> DirCx<'_, B, E> {
     fn is_ignored(&mut self, index: usize, is_dir: bool) -> bool {
         assert!(index < self.entries.len());
         let name = self.entries.name(index);
+        if let Some(outcome) = self.node.match_unruled(name) {
+            return outcome.is_ignored();
+        }
         if !self.node.has_path_rules() {
             return self.node.match_basename(name, is_dir).is_ignored();
         }

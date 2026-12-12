@@ -11,6 +11,7 @@ use std::sync::Arc;
 use neog_common::limits::MAX_WALK_DEPTH;
 use neog_common::{Diagnostic, IgnoreFlags, Severity, WalkConfig};
 
+use crate::ends::EndFilter;
 use crate::error::IgnoreError;
 use crate::global::IgnoreEnv;
 use crate::overrides::Overrides;
@@ -108,6 +109,11 @@ pub(crate) struct Shared {
     pub(crate) explicit: Vec<RuleSet>,
     pub(crate) hide_hidden: bool,
     pub(crate) has_cli_path_rules: bool,
+    /// No command-line glob and no `-t`/`-T` is active, so only ignore files and the hidden
+    /// rule decide.
+    pub(crate) cli_rules_free: bool,
+    /// The endings a name can have and match the global gitignore or an `--ignore-file`.
+    pub(crate) outer_ends: EndFilter,
 }
 
 /// The rules and git state of one directory.
@@ -121,6 +127,8 @@ pub struct IgnoreNode {
     pub(crate) has_git: bool,
     pub(crate) any_git: bool,
     pub(crate) has_path_rules: bool,
+    /// The endings a name can have and match a rule on this chain or in the shared sources.
+    pub(crate) ends: EndFilter,
 }
 
 /// Which local sources to read, and whether the directory is a git repository.
@@ -209,8 +217,14 @@ impl IgnoreRoot {
             || explicit.iter().any(RuleSet::has_path_rules);
         assert!(explicit.len() <= config.ignore_files.len());
         assert!(global.is_none() || flags.global);
+        let mut outer_ends = EndFilter::EMPTY;
+        for set in global.iter().chain(&explicit) {
+            outer_ends.union(&set.ends());
+        }
         let shared = Arc::new(Shared {
             flags,
+            cli_rules_free: overrides.is_empty() && types.is_empty(),
+            outer_ends,
             overrides,
             types,
             global,
@@ -237,6 +251,7 @@ impl IgnoreRoot {
             has_git: false,
             any_git: !self.shared.flags.require_git,
             has_path_rules: self.shared.has_cli_path_rules,
+            ends: self.shared.outer_ends,
         });
         assert!(node.parent.is_none() && node.local.iter().all(Option::is_none));
         node
@@ -322,6 +337,10 @@ impl IgnoreNode {
         }
         let local_paths = local.iter().flatten().any(RuleSet::has_path_rules);
         assert!(local.iter().flatten().all(|set| !set.is_empty()));
+        let mut ends = self.ends;
+        for set in local.iter().flatten() {
+            ends.union(&set.ends());
+        }
         Arc::new(Self {
             shared: Arc::clone(&self.shared),
             parent: Some(Arc::clone(self)),
@@ -329,6 +348,7 @@ impl IgnoreNode {
             has_git: wanted.has_git,
             any_git: !self.shared.flags.require_git || self.any_git || wanted.has_git,
             has_path_rules: local_paths || self.has_path_rules,
+            ends,
             local,
         })
     }

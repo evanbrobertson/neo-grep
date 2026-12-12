@@ -114,12 +114,33 @@ impl IgnoreNode {
         self.match_entry(&entry, &mut Vec::new())
     }
 
+    /// The decision for an entry that no rule can match, or `None` when a rule might. It looks
+    /// at the name alone and costs two bit tests, so a caller can skip building a path.
+    ///
+    /// Only the hidden-file rule is left to apply: no command-line glob or file type is active,
+    /// and no ignore source on the chain has a rule that can end the way `name` ends.
+    pub fn match_unruled(&self, name: &[u8]) -> Option<MatchOutcome> {
+        assert!(!name.is_empty(), "a name is never empty");
+        let shared = &*self.shared;
+        if !shared.cli_rules_free || self.ends.admits_end_of(name) {
+            return None;
+        }
+        let hidden = name.first() == Some(&b'.');
+        if shared.hide_hidden && hidden {
+            return Some(MatchOutcome::new(IgnoreDecision::Ignored, LEVEL_HIDDEN, 0));
+        }
+        Some(MatchOutcome::NONE)
+    }
+
     /// Decides on an entry. `scratch` holds paths assembled for rules above the walk root, and
     /// it keeps its capacity between calls.
     pub fn match_entry(&self, entry: &EntryRef<'_>, scratch: &mut Vec<u8>) -> MatchOutcome {
         assert!(!entry.name.contains(&b'/'), "a name is one path component");
         assert!(entry.rel.is_empty() || entry.rel.ends_with(entry.name));
         assert!(entry.display.is_empty() || entry.display.ends_with(entry.name));
+        if let Some(outcome) = self.match_unruled(entry.name) {
+            return outcome;
+        }
         let shared = &*self.shared;
         let overrides = shared
             .overrides
