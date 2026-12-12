@@ -4,7 +4,7 @@
 //! the raw bytes go through a staging buffer first and the scan buffer holds UTF-8.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 
 use encoding_rs::{CoderResult, Decoder, Encoding, UTF_8};
 use memchr::{memchr, memrchr};
@@ -100,8 +100,10 @@ pub(crate) struct Feed<'a, 'r> {
     wait_full: bool,
     started: bool,
     first_window: bool,
-    /// Standard input still owes the short first fill that its 8 KiB `BufReader` gives `rg`.
-    stdin_first_fill: bool,
+    /// The input still owes the short first fill `rg` sees: its first full read ends at
+    /// `first_fill_bytes`, and the window before it is searched before the rest is read.
+    short_first_fill: bool,
+    first_fill_bytes: usize,
     encoding: EncodingPlan,
     prefetch: Prefetch,
     /// File offset of the next byte `source` hands out.
@@ -116,6 +118,10 @@ pub(crate) struct Feed<'a, 'r> {
 /// 8 KiB on the first small read (the 3-byte BOM probe) and hands out what is left of it
 /// before it reads straight into the caller's buffer again.
 const STDIN_FIRST_FILL_BYTES: usize = 8 * 1024;
+
+/// What `rg -z` reads before the rest of a file that no decompressor claims: it peeks the
+/// first 8 bytes to look for a compression magic number and hands them out on their own.
+const ZIP_HEADER_BYTES: usize = 8;
 
 impl<'a, 'r> Feed<'a, 'r> {
     /// Builds a feed over `source`. The first buffer is the scan buffer. The second is the
@@ -133,7 +139,7 @@ impl<'a, 'r> Feed<'a, 'r> {
         );
         let budget = max_bytes.unwrap_or(u64::MAX);
         let wait_full = source.is_file();
-        let stdin_first_fill = matches!(source, Source::Stdin);
+        let short_first_fill = matches!(source, Source::Stdin);
         Self {
             buf,
             filled: 0,
@@ -152,7 +158,8 @@ impl<'a, 'r> Feed<'a, 'r> {
             wait_full,
             started: false,
             first_window: true,
-            stdin_first_fill,
+            short_first_fill,
+            first_fill_bytes: STDIN_FIRST_FILL_BYTES,
             encoding,
             prefetch: Prefetch::Off,
             raw_pos: 0,
@@ -177,6 +184,15 @@ impl<'a, 'r> Feed<'a, 'r> {
         }
         if let Ok(prefetcher) = Prefetcher::start(file, first, end) {
             self.prefetch = Prefetch::Armed(Box::new(prefetcher));
+        }
+    }
+
+    /// Under `-z`, a plain file is read through `rg`'s decompression reader, whose first
+    /// reads are the 8-byte magic-number peek and then the rest of the file.
+    pub fn peek_zip_header(&mut self) {
+        if matches!(self.source, Source::File(_)) {
+            self.short_first_fill = true;
+            self.first_fill_bytes = ZIP_HEADER_BYTES;
         }
     }
 
@@ -217,16 +233,30 @@ impl<'a, 'r> Feed<'a, 'r> {
         };
         let next = prefetcher.next_chunk().map_err(SearchError::Read)?;
         let Some(chunk) = next else {
-            self.eof = true;
-            self.prefetch = Prefetch::Off;
-            return Ok(());
+            return self.finish_prefetch();
         };
         let last = prefetcher.is_finished();
         self.install_chunk(chunk)?;
         if last {
-            self.eof = true;
-            self.prefetch = Prefetch::Off;
+            self.finish_prefetch()?;
         }
+        Ok(())
+    }
+
+    /// The helpers read up to the size the file had when they started. Reads on the searching
+    /// thread take over from where they ended and go on until `read` returns 0, as `rg`'s do,
+    /// so a file that grew meanwhile is searched whole.
+    fn finish_prefetch(&mut self) -> Result<(), SearchError> {
+        let Prefetch::Running(prefetcher) = std::mem::replace(&mut self.prefetch, Prefetch::Off)
+        else {
+            unreachable!("finish_prefetch runs only while prefetching");
+        };
+        prefetcher.finish().map_err(SearchError::Read)?;
+        let Source::File(file) = &mut self.source else {
+            unreachable!("only a file is read ahead");
+        };
+        file.seek(SeekFrom::Start(self.raw_pos))
+            .map_err(SearchError::Read)?;
         Ok(())
     }
 
@@ -338,7 +368,7 @@ impl<'a, 'r> Feed<'a, 'r> {
         let window = self.next_window(term);
         if let Window::Ready(_, _, sniff_end) = window {
             self.first_window = false;
-            self.stdin_first_fill &= sniff_end < STDIN_FIRST_FILL_BYTES;
+            self.short_first_fill &= sniff_end < self.first_fill_bytes;
         }
         window
     }
@@ -362,9 +392,14 @@ impl<'a, 'r> Feed<'a, 'r> {
             return Window::NeedMore;
         }
         let mut candidate = self.consumed + avail.min(BINARY_SNIFF_WINDOW_BYTES);
-        if self.stdin_first_fill && self.filled > STDIN_FIRST_FILL_BYTES {
-            assert!(self.abs_base == 0 && self.consumed < STDIN_FIRST_FILL_BYTES);
-            candidate = candidate.min(STDIN_FIRST_FILL_BYTES);
+        if self.short_first_fill && self.filled > self.first_fill_bytes {
+            assert!(self.abs_base == 0 && self.consumed < self.first_fill_bytes);
+            let first_fill = self.first_fill_bytes;
+            // A short fill without a line terminator is not searched: `rg` reads on until
+            // one shows up, and sniffs every byte it reads.
+            if memrchr(term, &self.buf[self.consumed..first_fill]).is_some() {
+                candidate = candidate.min(first_fill);
+            }
         }
         if candidate == self.filled && self.eof {
             return Window::Ready(self.consumed, self.filled, self.filled);
@@ -563,6 +598,7 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+    use crate::prefetch::CHUNK_BYTES;
 
     fn buffers() -> (Vec<u8>, Vec<u8>) {
         (vec![0; READ_CHUNK_BYTES], vec![0; READ_CHUNK_BYTES])
@@ -650,6 +686,76 @@ mod tests {
         let latin1 = Encoding::for_label(b"latin1").unwrap();
         let out = run(b"caf\xE9\n", EncodingPlan::Named(latin1), None);
         assert_eq!(out, "caf\u{e9}\n".as_bytes());
+    }
+
+    /// Like `drain`, but refills from the helper threads when the feed is read ahead.
+    fn drain_read_ahead(feed: &mut Feed<'_, '_>) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            match feed.window(b'\n') {
+                Window::Done => return out,
+                Window::NeedMore if feed.prefetching() => feed.refill_prefetched().unwrap(),
+                Window::NeedMore => feed.read_more().unwrap(),
+                Window::Ready(start, end, _) => {
+                    out.extend_from_slice(&feed.buf[start..end]);
+                    feed.consumed = end;
+                }
+            }
+        }
+    }
+
+    fn numbered_lines(count: u32) -> Vec<u8> {
+        (0..count)
+            .flat_map(|index| format!("line {index}\n").into_bytes())
+            .collect()
+    }
+
+    #[test]
+    fn a_file_that_grows_during_read_ahead_is_read_to_its_end() {
+        let path = std::env::temp_dir().join(format!("neog-feed-grow-{}", std::process::id()));
+        let mut data = numbered_lines(200_000);
+        assert!(data.len() > 2 * CHUNK_BYTES);
+        std::fs::write(&path, &data).unwrap();
+        let (mut scan, mut stage) = buffers();
+        let source = Source::File(File::open(&path).unwrap());
+        let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
+        feed.allow_prefetch(1);
+        assert!(matches!(feed.prefetch, Prefetch::Armed(_)));
+        // The helpers know the size from before the append.
+        let grown = numbered_lines(70_000);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, &grown).unwrap();
+        data.extend_from_slice(&grown);
+        let out = drain_read_ahead(&mut feed);
+        feed.finish();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(out.len(), data.len());
+        assert!(out == data, "the bytes differ");
+    }
+
+    #[test]
+    fn a_file_that_shrinks_during_read_ahead_ends_where_it_ends() {
+        let path = std::env::temp_dir().join(format!("neog-feed-shrink-{}", std::process::id()));
+        let data = numbered_lines(200_000);
+        std::fs::write(&path, &data).unwrap();
+        let (mut scan, mut stage) = buffers();
+        let source = Source::File(File::open(&path).unwrap());
+        let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
+        feed.allow_prefetch(1);
+        let keep = data.len() / 2;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(keep as u64)
+            .unwrap();
+        let out = drain_read_ahead(&mut feed);
+        feed.finish();
+        std::fs::remove_file(&path).unwrap();
+        assert!(out == data[..keep], "{} bytes of {keep}", out.len());
     }
 
     #[test]

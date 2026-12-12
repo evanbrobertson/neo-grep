@@ -13,11 +13,8 @@
 
 use std::fs::File;
 use std::io;
-use std::sync::mpsc::{
-    Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
-};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, sync_channel};
 use std::thread::JoinHandle;
-use std::time::Duration;
 
 use memchr::memchr;
 
@@ -40,10 +37,6 @@ pub(crate) const BUFFER_BYTES: usize = HEAD_BYTES + CHUNK_BYTES;
 
 /// Chunks a helper may hold ahead of the consumer.
 const DEPTH: usize = 1;
-
-/// How long the searching thread waits for one chunk before it gives up. A chunk is half a
-/// MiB, so only a stalled mount or a bug in the buffer exchange takes this long.
-const STALL_LIMIT: Duration = Duration::from_secs(30);
 
 /// Files smaller than this are read in place, which costs less than starting threads.
 pub(crate) const MIN_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -69,7 +62,7 @@ struct Lane {
 /// The helper threads of one file and the receiving ends of their queues.
 pub(crate) struct Prefetcher {
     lanes: Vec<Lane>,
-    handles: Vec<JoinHandle<()>>,
+    handles: Vec<Option<JoinHandle<()>>>,
     next: usize,
     total: usize,
 }
@@ -104,6 +97,10 @@ fn read_full_at(file: &File, dst: &mut [u8], offset: u64) -> io::Result<usize> {
 /// The consumer returns an empty `Vec` for a buffer it had to grow or drop, and the helper
 /// makes a new one in its place, so a helper never runs out of buffers.
 fn take_buffer(returned: &Receiver<Vec<u8>>, made: &mut usize) -> Option<Vec<u8>> {
+    assert!(
+        *made <= DEPTH + 1,
+        "a helper makes at most its quota of buffers"
+    );
     let given = match returned.try_recv() {
         Ok(buf) => buf,
         Err(TryRecvError::Disconnected) => return None,
@@ -186,7 +183,7 @@ impl Prefetcher {
                 chunks: chunk_rx,
                 returns: return_tx,
             });
-            handles.push(handle);
+            handles.push(Some(handle));
         }
         Ok(Self {
             lanes,
@@ -196,33 +193,53 @@ impl Prefetcher {
         })
     }
 
-    /// The next chunk in file order, or `None` after the last one.
+    /// The next chunk in file order, or `None` after the last one. It waits for the helper as
+    /// long as the read takes, since a stopped process or a slow mount is not an error.
+    ///
+    /// A helper that is not at its end always has a buffer to fill. The consumer holds at
+    /// most one lane buffer, as the scan buffer, and hands it back before it asks for the
+    /// next chunk of that lane, so the lane's other buffer is free or in flight. The wait
+    /// therefore ends with a chunk or with a closed queue, and a closed queue before the
+    /// last chunk means the helper panicked.
     pub fn next_chunk(&mut self) -> io::Result<Option<Chunk>> {
         if self.next >= self.total {
             return Ok(None);
         }
         let lane = self.next % self.lanes.len();
-        let message = match self.lanes[lane].chunks.recv_timeout(STALL_LIMIT) {
-            Ok(message) => message,
-            Err(RecvTimeoutError::Disconnected) => {
-                // The helper stopped early, because the file got shorter.
-                self.next = self.total;
-                return Ok(None);
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                self.next = self.total;
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "read-ahead made no progress",
-                ));
-            }
+        let Ok(message) = self.lanes[lane].chunks.recv() else {
+            self.next = self.total;
+            return Err(self.helper_failure(lane));
         };
         self.next += 1;
         let chunk = message?;
         if chunk.len < CHUNK_BYTES {
+            // The file got shorter than it was at the start.
             self.next = self.total;
         }
         Ok(Some(chunk))
+    }
+
+    /// Why `lane` closed its queue before it sent every chunk it owed.
+    #[cold]
+    fn helper_failure(&mut self, lane: usize) -> io::Error {
+        let handle = self.handles[lane].take();
+        let Some(Err(payload)) = handle.map(JoinHandle::join) else {
+            return io::Error::other("read-ahead helper stopped before its last chunk");
+        };
+        io::Error::other(panic_message(&*payload))
+    }
+
+    /// Stops the helpers and waits for them. A helper that panicked is an error, so a file
+    /// is never reported as searched when part of it was not.
+    pub fn finish(mut self) -> io::Result<()> {
+        self.lanes.clear();
+        let mut failure = None;
+        for handle in self.handles.iter_mut().filter_map(Option::take) {
+            if let Err(payload) = handle.join() {
+                failure.get_or_insert_with(|| io::Error::other(panic_message(&*payload)));
+            }
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     /// True when `next_chunk` has nothing more to give.
@@ -248,11 +265,80 @@ impl Prefetcher {
     }
 }
 
+/// The text a helper panicked with.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    let text = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message");
+    format!("read-ahead helper panicked: {text}")
+}
+
+/// A search that ends early drops the helpers: closing the queues wakes any that wait on
+/// them. The result is no longer needed, so a panic is not reported here.
 impl Drop for Prefetcher {
     fn drop(&mut self) {
         self.lanes.clear();
-        for handle in self.handles.drain(..) {
+        for handle in self.handles.iter_mut().filter_map(Option::take) {
             handle.join().ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A prefetcher whose only helper runs `body` and then leaves, as one that panicked does.
+    fn with_helper(body: impl FnOnce(SyncSender<Message>) + Send + 'static) -> Prefetcher {
+        let (chunk_tx, chunk_rx) = sync_channel::<Message>(DEPTH);
+        let (return_tx, _return_rx) = sync_channel::<Vec<u8>>(DEPTH + 2);
+        let handle = std::thread::spawn(move || body(chunk_tx));
+        Prefetcher {
+            lanes: vec![Lane {
+                chunks: chunk_rx,
+                returns: return_tx,
+            }],
+            handles: vec![Some(handle)],
+            next: 0,
+            total: 1,
+        }
+    }
+
+    #[test]
+    fn a_helper_that_panics_is_an_error_not_a_short_file() {
+        let mut prefetcher = with_helper(|_| panic!("boom in the helper"));
+        let error = prefetcher.next_chunk().unwrap_err();
+        assert!(error.to_string().contains("boom in the helper"), "{error}");
+        assert!(prefetcher.is_finished());
+    }
+
+    #[test]
+    fn a_helper_that_leaves_without_its_chunk_is_an_error() {
+        let mut prefetcher = with_helper(|_| {});
+        let error = prefetcher.next_chunk().unwrap_err();
+        assert!(error.to_string().contains("stopped"), "{error}");
+    }
+
+    #[test]
+    fn finish_reports_a_panic_after_the_last_chunk() {
+        let (chunk_tx, chunk_rx) = sync_channel::<Message>(DEPTH);
+        let (return_tx, _return_rx) = sync_channel::<Vec<u8>>(DEPTH + 2);
+        let handle = std::thread::spawn(move || {
+            drop(chunk_tx);
+            panic!("late boom");
+        });
+        let prefetcher = Prefetcher {
+            lanes: vec![Lane {
+                chunks: chunk_rx,
+                returns: return_tx,
+            }],
+            handles: vec![Some(handle)],
+            next: 1,
+            total: 1,
+        };
+        let error = prefetcher.finish().unwrap_err();
+        assert!(error.to_string().contains("late boom"), "{error}");
     }
 }

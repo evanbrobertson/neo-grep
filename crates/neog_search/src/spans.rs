@@ -25,6 +25,17 @@ impl SpanIter {
         }
     }
 
+    /// Starts the search at byte `at` of the haystack, which keeps the text before it as
+    /// context.
+    pub fn starting_at(at: usize, crlf: bool) -> Self {
+        Self {
+            at,
+            last_end: None,
+            seed: None,
+            crlf,
+        }
+    }
+
     /// Starts with a match the caller already found, relative to the haystack.
     pub fn seeded(first: MatchRange, crlf: bool) -> Self {
         Self {

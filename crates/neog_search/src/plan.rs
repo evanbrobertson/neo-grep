@@ -52,13 +52,16 @@ pub(crate) struct Plan {
     pub crlf: bool,
     pub invert: bool,
     pub multiline: bool,
-    /// `-U` with a pattern that can match a line terminator, which `rg` searches as blocks.
+    /// `-U` with a pattern that can match a line terminator or has an anchor, which `rg`
+    /// searches as blocks.
     pub spans_lines: bool,
     pub passthru: bool,
     pub stop_on_nonmatch: bool,
     pub need_captures: bool,
     pub need_line_numbers: bool,
     pub null_data: bool,
+    /// `-z`: plain files go through `rg`'s decompression reader.
+    pub search_zip: bool,
     pub before: u64,
     pub after: u64,
     pub max_count: Option<u64>,
@@ -90,6 +93,12 @@ impl Plan {
     }
 }
 
+/// True when `rg` searches `-U` blocks for this pattern: a match can contain the line
+/// terminator, or the pattern has an anchor, which `rg` treats as able to match it.
+fn spans_lines(props: PatternProps) -> bool {
+    props.can_match_line_term || props.has_line_anchors || props.has_text_anchors
+}
+
 /// True when the properties allow a line-free scan: no match spans a line and none ends one.
 fn line_free(props: PatternProps, cfg: &SearchConfig) -> bool {
     let spans_lines = cfg.multiline || props.can_match_line_term;
@@ -113,7 +122,13 @@ fn pick_mode(cfg: &SearchConfig, props: PatternProps) -> Mode {
         {
             Mode::CountMatches
         }
-        SearchFastPath::CountLines if free && !cfg.invert_match && no_text => Mode::CountLines,
+        // After `-m` stops the count, `rg` still sinks the matching lines of the `-A` lines
+        // that follow, so they count too. Only the general loop knows how to do that.
+        SearchFastPath::CountLines
+            if free && !cfg.invert_match && no_text && (unlimited || cfg.context.after == 0) =>
+        {
+            Mode::CountLines
+        }
         SearchFastPath::InvertBulk
             if free
                 && cfg.invert_match
@@ -152,12 +167,13 @@ impl Plan {
             crlf: cfg.crlf && !cfg.null_data,
             invert: cfg.invert_match,
             multiline: cfg.multiline,
-            spans_lines: cfg.multiline && props.can_match_line_term,
+            spans_lines: cfg.multiline && spans_lines(props),
             passthru: cfg.passthru,
             stop_on_nonmatch: cfg.stop_on_nonmatch,
             need_captures: cfg.need_captures,
             need_line_numbers: cfg.need_line_numbers,
             null_data: cfg.null_data,
+            search_zip: cfg.search_zip,
             before: cfg.context.before,
             after: cfg.context.after,
             max_count: cfg.max_count,
