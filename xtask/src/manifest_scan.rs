@@ -4,10 +4,7 @@
 use crate::source_scan::Violation;
 
 /// The attribute every crate root must carry.
-pub const DENY_UNSAFE_ATTRIBUTE: &str = "#![deny(unsafe_code)]";
-
-/// The one file in the workspace that may hold `unsafe`, behind the `io-uring` feature.
-pub const AUDITED_UNSAFE_FILE: &str = "crates/neog_uring/src/ring.rs";
+pub const DENY_UNSAFE_ATTRIBUTE: &str = "#![forbid(unsafe_code)]";
 
 /// Crates that may not declare a dependency of any kind.
 pub const DEPENDENCY_FREE_CRATES: [&str; 2] = ["neog_common", "xtask"];
@@ -70,7 +67,7 @@ pub fn check_manifest(path: &str, crate_name: &str, manifest: &str) -> Vec<Viola
     violations
 }
 
-/// Checks that a crate root file carries `#![deny(unsafe_code)]`.
+/// Checks that a crate root file carries `#![forbid(unsafe_code)]`.
 pub fn check_crate_root(path: &str, source: &str) -> Vec<Violation> {
     let present = source
         .lines()
@@ -137,10 +134,10 @@ mod tests {
 
     #[test]
     fn crate_roots_need_the_deny_attribute() {
-        assert!(check_crate_root("lib.rs", "//! doc\n\n#![deny(unsafe_code)]\n").is_empty());
+        assert!(check_crate_root("lib.rs", "//! doc\n\n#![forbid(unsafe_code)]\n").is_empty());
         assert_eq!(check_crate_root("lib.rs", "//! doc\n").len(), 1);
         assert_eq!(
-            check_crate_root("lib.rs", "// #![deny(unsafe_code)]\n").len(),
+            check_crate_root("lib.rs", "// #![forbid(unsafe_code)]\n").len(),
             1
         );
     }

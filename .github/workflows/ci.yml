@@ -58,8 +58,6 @@ jobs:
         with:
           toolchain: stable
       - run: cargo test --workspace
-      - name: Test the io_uring build
-        run: cargo test -p neog_uring -p neog_walk -p neog --features neog/io-uring,neog_walk/io-uring
       - run: cargo test -p neog_bench --test alloc_budget
 
   oracle:
