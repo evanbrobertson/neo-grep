@@ -10,6 +10,7 @@ use std::ffi::CStr;
 use std::os::fd::BorrowedFd;
 
 use neog_uring::{BUF_BYTES, Outcome, SLOTS, UringBatcher, buf_bytes_for};
+use rustix::fs::fstatfs;
 use rustix::io::Errno;
 
 use crate::entries::DirEntries;
@@ -20,6 +21,27 @@ pub(crate) const BATCH_FILES: usize = SLOTS;
 /// A batch smaller than this reads its files the ordinary way: the ring's fixed cost per call
 /// is more than the system calls it saves. Measured on a tree of 65 thousand small files.
 const MIN_BATCH_FILES: usize = 8;
+
+/// Filesystem magic numbers (`statfs.f_type`) where one `read` of a regular file shorter than the
+/// buffer returns all of it. Network, FUSE, 9P, `procfs` and `sysfs` files may return short
+/// reads that are not the end, which the ring would take for the end of the file.
+const LOCAL_FILESYSTEMS: [u32; 8] = [
+    0x0000_EF53, // ext2, ext3, ext4
+    0x9123_683E, // btrfs
+    0x5846_5342, // xfs
+    0x0102_1994, // tmpfs
+    0x2FC1_2FC1, // zfs
+    0xF2F5_2010, // f2fs
+    0xCA45_1A4E, // bcachefs
+    0x2011_BAB0, // exfat
+];
+
+/// True when the filesystem with this `statfs.f_type` is known to read whole small files.
+fn reads_whole_files(f_type: i128) -> bool {
+    // A 32-bit `f_type` sign-extends the magic numbers that have the high bit set.
+    let magic = u32::try_from(f_type & 0xFFFF_FFFF).unwrap_or(0);
+    LOCAL_FILESYSTEMS.contains(&magic)
+}
 
 /// What the ring made of one waiting file.
 pub(crate) enum Found<'a> {
@@ -52,6 +74,8 @@ pub(crate) struct Prefetcher {
     noatime: bool,
     /// The last batch went through the ring, not the ordinary path.
     read_ring: bool,
+    /// Whether the directory in the walk is on a filesystem the ring may read, once known.
+    local: Option<bool>,
 }
 
 impl Prefetcher {
@@ -65,7 +89,14 @@ impl Prefetcher {
             pending: Vec::with_capacity(BATCH_FILES),
             noatime: false,
             read_ring: false,
+            local: None,
         }
+    }
+
+    /// Starts a directory: its filesystem is looked up again at the first batch.
+    pub(crate) fn begin_directory(&mut self) {
+        assert!(self.pending.is_empty(), "the last directory was flushed");
+        self.local = None;
     }
 
     fn make_ring(workers: usize) -> Ring {
@@ -110,7 +141,7 @@ impl Prefetcher {
         }
         self.noatime = noatime;
         self.read_ring = false;
-        if self.pending.len() < MIN_BATCH_FILES {
+        if self.pending.len() < MIN_BATCH_FILES || !self.directory_is_local(dir) {
             return;
         }
         if matches!(self.ring, Ring::Unmade) {
@@ -120,6 +151,13 @@ impl Prefetcher {
             batcher.read_batch(dir, &names[..self.pending.len()], noatime);
             self.read_ring = true;
         }
+    }
+
+    /// Asks the kernel once per directory. A failed lookup is not local.
+    fn directory_is_local(&mut self, dir: BorrowedFd<'_>) -> bool {
+        *self.local.get_or_insert_with(|| {
+            fstatfs(dir).is_ok_and(|status| reads_whole_files(i128::from(status.f_type)))
+        })
     }
 
     /// What the last [`read`](Self::read) found for waiting file `slot`.
@@ -138,5 +176,50 @@ impl Prefetcher {
             }
             Outcome::Failed(_) | Outcome::TooLarge => Found::Fallback,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_local_filesystems_read_whole_files() {
+        for magic in [
+            0xEF53_i128,
+            0x9123_683E,
+            0x5846_5342,
+            0x0102_1994,
+            0xCA45_1A4E,
+        ] {
+            assert!(reads_whole_files(magic), "{magic:x}");
+        }
+        // Sign-extended, as a 32-bit `f_type` reports `f2fs`.
+        assert!(reads_whole_files(-i128::from(0x0D0A_DFF0_u32)));
+        let network_and_virtual = [
+            0x6969,      // nfs
+            0x6573_5546, // fuse
+            0x0102_1997, // 9p
+            0xFF53_4D42, // cifs
+            0xFE53_4D42, // smb2
+            0x9FA0,      // proc
+            0x6265_6572, // sysfs
+            0x794C_7630, // overlayfs
+            0,
+        ];
+        for magic in network_and_virtual {
+            assert!(!reads_whole_files(magic), "{magic:x}");
+        }
+    }
+
+    #[test]
+    fn a_procfs_directory_is_not_local() {
+        let proc = std::fs::File::open("/proc/sys/vm").unwrap();
+        let mut prefetcher = Prefetcher::new(1);
+        assert!(!prefetcher.directory_is_local(std::os::fd::AsFd::as_fd(&proc)));
+        // The answer holds until the next directory starts.
+        assert_eq!(prefetcher.local, Some(false));
+        prefetcher.begin_directory();
+        assert_eq!(prefetcher.local, None);
     }
 }

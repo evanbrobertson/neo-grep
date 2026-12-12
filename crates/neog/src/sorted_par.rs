@@ -3,8 +3,8 @@
 //!
 //! A worker searches into a buffer of its own. The result goes into a reorder map keyed by the
 //! file's place in the walk, and whichever worker completes the file the run waits for settles
-//! it and every finished file after it: it writes the bytes, reports the diagnostics the walk
-//! raised before the file, and updates the statistics and the exit status. The output, the
+//! it and every finished file after it: it reports the diagnostics the walk raised before the
+//! file, writes the bytes, and updates the statistics and the exit status. The output, the
 //! errors, and the exit status are therefore those of a single thread searching in sort order.
 //!
 //! Memory stays bounded. The walk runs at most `window` files ahead of the oldest unsettled
@@ -258,14 +258,14 @@ impl<'s, 'a> Pipeline<'s, 'a> {
                 explicit,
                 held,
             } = item;
-            worker.sink_mut().begin(seq);
+            worker.sink_mut().begin(seq, held);
             let target = if explicit {
                 SearchTarget::explicit(&path)
             } else {
                 SearchTarget::walked(&path, None)
             };
             let searched = worker.search_apart(target);
-            let bytes = worker.sink_mut().finish();
+            let (bytes, held) = worker.sink_mut().finish();
             self.complete(
                 seq,
                 Done {
@@ -314,6 +314,9 @@ struct BufferSink<'p, 's, 'a> {
     pipe: &'p Pipeline<'s, 'a>,
     seq: u64,
     bytes: Vec<u8>,
+    /// Diagnostics the walk raised before the file, until the file's output reaches stdout or
+    /// the file is settled.
+    held: Vec<Diagnostic>,
     /// Set once the file writes straight to stdout.
     direct: Option<StdoutSink<'s>>,
 }
@@ -324,26 +327,35 @@ impl<'p, 's, 'a> BufferSink<'p, 's, 'a> {
             pipe,
             seq: 0,
             bytes: Vec::new(),
+            held: Vec::new(),
             direct: None,
         }
     }
 
-    /// Starts the file at place `seq`.
-    fn begin(&mut self, seq: u64) {
+    /// Starts the file at place `seq`, which the walk raised `held` before.
+    fn begin(&mut self, seq: u64, held: Vec<Diagnostic>) {
         self.seq = seq;
         self.bytes.clear();
+        self.held = held;
         self.direct = None;
     }
 
-    /// What the file wrote and did not stream.
-    fn finish(&mut self) -> Vec<u8> {
+    /// What the file wrote and did not stream, and the diagnostics that are still unreported.
+    fn finish(&mut self) -> (Vec<u8>, Vec<Diagnostic>) {
         self.direct = None;
-        std::mem::take(&mut self.bytes)
+        (
+            std::mem::take(&mut self.bytes),
+            std::mem::take(&mut self.held),
+        )
     }
 
-    /// Waits for the turn of the file, then writes what it holds to stdout and keeps writing.
+    /// Waits for the turn of the file, reports the diagnostics that came before it, then writes
+    /// what it holds to stdout and keeps writing.
     fn stream(&mut self) -> io::Result<()> {
         self.pipe.wait_turn(self.seq)?;
+        for diagnostic in self.held.drain(..) {
+            self.pipe.shared.errors.report(&diagnostic);
+        }
         let mut direct = StdoutSink::new(&self.pipe.shared.output);
         direct.flush_chunk(&mut self.bytes)?;
         self.direct = Some(direct);
@@ -535,6 +547,51 @@ mod tests {
             );
             assert!(!one.1.is_empty());
         }
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// A directory that cannot be read comes before a file whose output streams (it outgrows the
+    /// buffer). Standard output and error share one capture, so their order shows.
+    #[test]
+    fn a_walk_error_comes_before_the_streamed_output_of_the_next_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("neog_sorted_par_order_{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(root.join("a_locked")).expect("create directory");
+        let locked = root.join("a_locked");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        if std::fs::read_dir(&locked).is_ok() {
+            eprintln!("running with privileges that ignore file modes; nothing to check");
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).ok();
+            std::fs::remove_dir_all(&root).ok();
+            return;
+        }
+        let mut big = String::new();
+        for line in 0..40_000 {
+            writeln!(big, "needle line {line} {:->40}", "").expect("write to a string");
+        }
+        assert!(big.len() > 2 * BUFFER_LIMIT_BYTES);
+        std::fs::write(root.join("b_big.txt"), big).expect("write big file");
+        std::fs::write(root.join("c_small.txt"), "needle\n").expect("write");
+
+        let both = Capture::default();
+        let errors = ErrorSink::with_writer(false, Box::new(both.clone()));
+        let root_text = root.to_string_lossy().into_owned();
+        let all = ["--sort", "path", "needle", &root_text];
+        let mut parsed = parse_args(&args(&all), &CliEnv::default(), &errors).expect("flags parse");
+        parsed.walk.requested_threads = 4;
+        let stdout: crate::sink::StdoutWriter = Box::new(both.clone());
+        assert_eq!(run_with(parsed, &errors, Instant::now(), stdout), 2);
+
+        let text = String::from_utf8_lossy(&both.bytes()).into_owned();
+        let error_at = text.find("a_locked").expect("the walk error is reported");
+        let output_at = text.find("needle line 0 ").expect("the big file prints");
+        assert!(
+            error_at < output_at,
+            "the walk error follows the big file's output"
+        );
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).ok();
         std::fs::remove_dir_all(&root).ok();
     }
 }

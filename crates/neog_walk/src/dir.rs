@@ -285,6 +285,10 @@ fn walk_entries<B: Backend, E: Emit>(
         #[cfg(all(target_os = "linux", feature = "io-uring"))]
         base_len: saved,
     };
+    #[cfg(all(target_os = "linux", feature = "io-uring"))]
+    if let Some(prefetch) = cx.prefetch.as_mut() {
+        prefetch.begin_directory();
+    }
     let mut files = 0;
     for step in 0..count {
         let index = order.map_or(step, |order| order[step]);

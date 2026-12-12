@@ -230,19 +230,13 @@ pub struct ChildReader {
 /// Read size for in-process decoders, so they do not issue tiny reads.
 const DECODE_BUFFER_BYTES: usize = 64 * 1024;
 
-type ZstdDecoder =
-    ruzstd::decoding::StreamingDecoder<BufReader<File>, ruzstd::decoding::FrameDecoder>;
-
-/// The output of a decompressor. `.gz` and `.zst` decode in process; a stream error is
-/// replaced by the standard error of the real tool, which keeps the message identical.
+/// The output of a decompressor. `.gz` decodes in process; a stream error is replaced by the
+/// standard error of the real tool, which keeps the message identical. Every other format,
+/// `.zst` included, runs the real tool, which handles all frames and verifies checksums.
 pub enum Unpacked {
     Child(ChildReader),
     Gzip {
         decoder: flate2::read::MultiGzDecoder<BufReader<File>>,
-        path: PathBuf,
-    },
-    Zstd {
-        decoder: Box<ZstdDecoder>,
         path: PathBuf,
     },
 }
@@ -253,23 +247,16 @@ impl Unpacked {
         let owned = path.to_path_buf();
         match tool {
             Tool::Gzip => {
-                let file = BufReader::with_capacity(DECODE_BUFFER_BYTES, File::open(path)?);
+                // An unreadable file goes to the real tool, which words the error.
+                let Ok(file) = File::open(path) else {
+                    return ChildReader::decompress(tool, path).map(Self::Child);
+                };
+                let file = BufReader::with_capacity(DECODE_BUFFER_BYTES, file);
                 let decoder = flate2::read::MultiGzDecoder::new(file);
                 Ok(Self::Gzip {
                     decoder,
                     path: owned,
                 })
-            }
-            Tool::Zstd => {
-                let file = BufReader::with_capacity(DECODE_BUFFER_BYTES, File::open(path)?);
-                // A bad header goes to the real tool, which words the error.
-                match ruzstd::decoding::StreamingDecoder::new(file) {
-                    Ok(decoder) => Ok(Self::Zstd {
-                        decoder: Box::new(decoder),
-                        path: owned,
-                    }),
-                    Err(_) => ChildReader::decompress(tool, path).map(Self::Child),
-                }
             }
             _ => ChildReader::decompress(tool, path).map(Self::Child),
         }
@@ -294,9 +281,6 @@ impl Read for Unpacked {
             Self::Gzip { decoder, path } => decoder
                 .read(buffer)
                 .map_err(|error| Self::failure(Tool::Gzip, path, error)),
-            Self::Zstd { decoder, path } => decoder
-                .read(buffer)
-                .map_err(|error| Self::failure(Tool::Zstd, path, error)),
         }
     }
 }

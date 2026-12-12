@@ -9,8 +9,9 @@
 //!    so the ring (and its registration) drops first.
 //! 2. **No request outlives `read_batch`.** `read_batch` queues `3 * n` requests and returns
 //!    only after it has reaped exactly `3 * n` completions, so the names it was given are valid
-//!    while the kernel reads them. A ring error it cannot recover from panics, and the release
-//!    profile aborts, rather than return with requests in flight.
+//!    while the kernel reads them. A ring error it cannot recover from panics. The release
+//!    profile aborts on a panic, and `InFlightGuard` aborts on an unwind (tests and debug
+//!    builds), so neither returns with requests in flight.
 //! 3. **No slice of a buffer exists while the kernel can write it.** [`UringBatcher::outcome`]
 //!    borrows the batcher, so a slice ends before the next `read_batch` (which needs `&mut`)
 //!    can start.
@@ -70,6 +71,18 @@ fn decode(user_data: u64, count: usize) -> (usize, Op) {
         _ => panic!("a completion names a known request"),
     };
     (slot, op)
+}
+
+/// Aborts the process when dropped while armed. An unwinding panic would otherwise free the
+/// names and buffers the kernel may still read or write (invariant 2).
+struct InFlightGuard(bool);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            std::process::abort();
+        }
+    }
 }
 
 /// What one file's chain produced.
@@ -161,8 +174,11 @@ impl UringBatcher {
         }
         self.count = 0;
         self.results.fill(SlotResult::default());
+        let mut guard = InFlightGuard(true);
         self.queue(dir, names, noatime);
         self.complete(names.len());
+        // Every one of the `3 * n` completions was reaped: nothing is in flight.
+        guard.0 = false;
         self.count = names.len();
     }
 
@@ -326,4 +342,38 @@ fn register(ring: &IoUring, buffers: &mut [u8], slots: usize, buf_bytes: usize) 
     // SAFETY: every vector lies inside `buffers`, which the batcher keeps alive, unmoved, and
     // unresized for as long as `ring` exists (invariant 1).
     unsafe { ring.submitter().register_buffers(&vectors) }.ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Command;
+
+    const PROBE: &str = "NEOG_URING_GUARD_PROBE";
+
+    #[test]
+    fn an_armed_guard_aborts_when_a_panic_unwinds() {
+        if std::env::var_os(PROBE).is_some() {
+            let _guard = InFlightGuard(true);
+            panic!("a request is in flight");
+        }
+        let exe = std::env::current_exe().unwrap();
+        let status = Command::new(exe)
+            .args([
+                "--exact",
+                "ring::tests::an_armed_guard_aborts_when_a_panic_unwinds",
+            ])
+            .env(PROBE, "1")
+            .status()
+            .unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGABRT));
+    }
+
+    #[test]
+    fn a_disarmed_guard_does_nothing() {
+        let mut guard = InFlightGuard(true);
+        guard.0 = false;
+        drop(guard);
+    }
 }
