@@ -24,14 +24,19 @@ impl RegexAutomataEngine {
         }
     }
 
-    /// Wraps `regex` and runs it only on the lines that hold `prefilter`'s literal.
+    /// The run length of the byte class the engine looks for before it runs the regex.
+    pub fn prefilter_run(&self) -> Option<usize> {
+        self.prefilter.as_ref().and_then(LinePrefilter::run_len)
+    }
+
+    /// Wraps `regex` and runs it only on the lines that hold what `prefilter` looks for.
     pub(crate) fn with_prefilter(regex: Regex, prefilter: Option<LinePrefilter>) -> Self {
         Self { regex, prefilter }
     }
 
     /// The literal the engine looks for before it runs the regex, when it has one.
     pub fn prefilter_literal(&self) -> Option<&[u8]> {
-        self.prefilter.as_ref().map(LinePrefilter::needle)
+        self.prefilter.as_ref().and_then(LinePrefilter::needle)
     }
 
     /// The leftmost match at or after `at` on the first line that holds the literal and
