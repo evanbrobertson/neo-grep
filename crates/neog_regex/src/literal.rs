@@ -6,6 +6,7 @@ use neog_common::{ASCII_LOWER_LUT, BYTE_FREQ_RANK};
 use regex_automata::Input;
 use regex_automata::meta::Regex;
 
+use crate::ascii::is_pure_ascii;
 use crate::error::CompileError;
 use crate::ops::{EngineOps, MatchRange};
 use crate::scratch::SearchScratch;
@@ -94,24 +95,6 @@ fn pick_rare_bytes(needle: &[u8]) -> (RareByte, Option<RareByte>) {
     let first = rare_byte(needle, order[0]);
     let second = order.get(1).map(|&index| rare_byte(needle, index));
     (first, second)
-}
-
-/// True when every byte of `haystack` is below 0x80. Written as an OR reduction so the
-/// compiler vectorizes it.
-pub fn is_pure_ascii(haystack: &[u8]) -> bool {
-    let (chunks, remainder) = haystack.as_chunks::<32>();
-    let mut accumulator = 0_u8;
-    for chunk in chunks {
-        let mut lane = 0_u8;
-        for &byte in chunk {
-            lane |= byte;
-        }
-        accumulator |= lane;
-    }
-    for &byte in remainder {
-        accumulator |= byte;
-    }
-    accumulator & 0x80 == 0
 }
 
 impl AsciiCaseInsensitiveEngine {

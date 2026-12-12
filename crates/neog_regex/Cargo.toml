@@ -11,6 +11,15 @@ workspace = true
 [dependencies]
 neog_common.workspace = true
 memchr.workspace = true
+pulp.workspace = true
 aho-corasick.workspace = true
 regex-automata.workspace = true
 regex-syntax.workspace = true
+
+[dev-dependencies]
+stats_alloc.workspace = true
+
+# Counts allocator calls, so it owns its process: no libtest threads allocate beside it.
+[[test]]
+name = "alloc_hot_path"
+harness = false

@@ -2,8 +2,8 @@
 
 use neog_common::{BinaryMode, CaseMode, SearchConfig};
 use neog_regex::{
-    CompileError, CompiledEngine, EngineOps, MatchRange, SearchEngine, SearchScratch,
-    compile_engine,
+    CompileError, CompiledEngine, EngineOps, ForcedEngine, MatchRange, SearchEngine, SearchScratch,
+    compile_engine, compile_forced,
 };
 
 fn config(patterns: &[&str]) -> SearchConfig {
@@ -34,6 +34,12 @@ fn find_at(compiled: &CompiledEngine, hay: &[u8], at: usize) -> Option<(usize, u
         }
         SearchEngine::MultiLiteral(e) => e.find_next_match(hay, at, &mut scratch),
         SearchEngine::RegexAutomata(e) => e.find_next_match(hay, at, &mut scratch),
+        SearchEngine::ShortBitap(e) => {
+            e.begin_window(hay, &mut scratch);
+            e.find_next_match(hay, at, &mut scratch)
+        }
+        SearchEngine::CustomFlatDfa(e) => e.find_next_match(hay, at, &mut scratch),
+        SearchEngine::CustomBoundedNfa(e) => e.find_next_match(hay, at, &mut scratch),
     };
     found.map(|MatchRange { start, end }| (start, end))
 }
@@ -380,4 +386,184 @@ fn pcre2_is_reported_as_unsupported() {
         compile_engine(&cfg).unwrap_err(),
         CompileError::Unsupported(_)
     ));
+}
+
+fn forced(cfg: &SearchConfig, kind: ForcedEngine) -> CompiledEngine {
+    match compile_forced(cfg, kind) {
+        Ok(Some(compiled)) => compiled,
+        other => panic!(
+            "{kind:?} should build for {:?}: {:?}",
+            cfg.patterns,
+            other.is_ok()
+        ),
+    }
+}
+
+fn spans(compiled: &CompiledEngine, hay: &[u8]) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some((start, end)) = find_at(compiled, hay, at) {
+        found.push((start, end));
+        at = if start == end { end + 1 } else { end };
+        if at > hay.len() {
+            break;
+        }
+    }
+    found
+}
+
+#[test]
+fn fixed_length_class_runs_use_the_bitap_engine() {
+    for pattern in [
+        "ERR[0-9]{3}",
+        "[A-Z]{2}-[0-9]{4}",
+        "0x[0-9a-f]{8}",
+        "a[bc]d",
+    ] {
+        assert_eq!(kind(&config(&[pattern])), "short-bitap", "{pattern}");
+    }
+    let mut cfg = config(&["warn[0-9]{2}"]);
+    cfg.case_mode = CaseMode::Insensitive;
+    assert_eq!(kind(&cfg), "short-bitap");
+    assert_eq!(find(&cfg, "xx WaRn42 yy"), Some((3, 9)));
+    assert_eq!(
+        find(&config(&["ERR[0-9]{3}"]), "ERR12 ERR123"),
+        Some((6, 12))
+    );
+}
+
+#[test]
+fn bitap_matches_never_overlap() {
+    let compiled = compile(&config(&["[ab]{2}"]));
+    assert_eq!(compiled.engine().kind_name(), "short-bitap");
+    assert_eq!(spans(&compiled, b"abababa"), vec![(0, 2), (2, 4), (4, 6)]);
+    let run = compile(&config(&["aa[ab]"]));
+    assert_eq!(spans(&run, b"aaaaaaa"), vec![(0, 3), (3, 6)]);
+}
+
+#[test]
+fn literals_keep_priority_over_bitap() {
+    assert_eq!(kind(&config(&["needle"])), "single-literal");
+    let mut cfg = config(&["warn"]);
+    cfg.case_mode = CaseMode::Insensitive;
+    assert_eq!(kind(&cfg), "ascii-case-insensitive-literal");
+}
+
+#[test]
+fn bitap_is_refused_beyond_fixed_ascii_classes() {
+    assert_ne!(kind(&config(&["a[0-9]{1,3}"])), "short-bitap");
+    assert_ne!(kind(&config(&["a[0-9]+"])), "short-bitap");
+    assert_ne!(kind(&config(&["^a[0-9]"])), "short-bitap");
+    assert_ne!(kind(&config(&["(a)[0-9]"])), "short-bitap");
+    assert_ne!(kind(&config(&["a|bc"])), "short-bitap");
+    assert_ne!(kind(&config(&["a.c"])), "short-bitap");
+    let too_long = format!("a{}", "[0-9]".repeat(64));
+    assert_ne!(kind(&config(&[too_long.as_str()])), "short-bitap");
+    let longest = "[0-9]".repeat(64);
+    assert_eq!(kind(&config(&[longest.as_str()])), "short-bitap");
+}
+
+#[test]
+fn gated_bitap_follows_the_kelvin_sign_off_ascii_windows() {
+    let mut cfg = config(&["k[0-9]{2}"]);
+    cfg.case_mode = CaseMode::Insensitive;
+    let compiled = compile(&cfg);
+    assert_eq!(compiled.engine().kind_name(), "short-bitap");
+    assert_eq!(find_at(&compiled, b"ab K12", 0), Some((3, 6)));
+    assert_eq!(
+        find_at(&compiled, "\u{e9} \u{212A}12".as_bytes(), 0),
+        Some((3, 8))
+    );
+}
+
+#[test]
+fn rare_start_bytes_select_the_flat_dfa() {
+    for pattern in ["TODO|FIXME|XXX", "\\);$", "Z(?:ab|cd)"] {
+        assert_eq!(kind(&config(&[pattern])), "flat-table-dfa", "{pattern}");
+    }
+    assert_eq!(find(&config(&["TODO|FIXME"]), "a FIXME b"), Some((2, 7)));
+    for pattern in ["[a-z]+@[a-z]+", "e(?:ab|cd)", "(Z)(?:ab|cd)", "\\bfoo\\b"] {
+        assert_eq!(kind(&config(&[pattern])), "regex-automata", "{pattern}");
+    }
+}
+
+#[test]
+fn the_flat_dfa_is_exact_at_the_end_of_input_and_on_line_anchors() {
+    let todo = forced(&config(&["TODO|FIXME"]), ForcedEngine::FlatDfa);
+    let long_tail = format!("{}TODO", "x".repeat(5_000));
+    assert_eq!(spans(&todo, long_tail.as_bytes()), vec![(5_000, 5_004)]);
+    assert_eq!(spans(&todo, b"TODOFIXMETOD"), vec![(0, 4), (4, 9)]);
+    let anchored = forced(&config(&["^ab$"]), ForcedEngine::FlatDfa);
+    assert_eq!(spans(&anchored, b"ab\nxab\nab"), vec![(0, 2), (7, 9)]);
+    let dollar = forced(&config(&["foo$"]), ForcedEngine::FlatDfa);
+    assert_eq!(spans(&dollar, b"foo\nfoo foo"), vec![(0, 3), (8, 11)]);
+    let word = forced(&config(&["a+b"]), ForcedEngine::FlatDfa);
+    assert_eq!(spans(&word, b"caaab aab b"), vec![(1, 5), (6, 9)]);
+}
+
+#[test]
+fn leftmost_first_is_kept_by_every_custom_engine() {
+    for kind in [ForcedEngine::FlatDfa, ForcedEngine::BoundedNfa] {
+        let alt = forced(&config(&["a|ab|abc"]), kind);
+        assert_eq!(spans(&alt, b"abc"), vec![(0, 1)], "{kind:?}");
+        let lazy = forced(&config(&["a+?b|a+"]), kind);
+        assert_eq!(spans(&lazy, b"aaac"), vec![(0, 3)], "{kind:?}");
+        let empty = forced(&config(&["x*"]), kind);
+        assert_eq!(
+            spans(&empty, b"axx"),
+            vec![(0, 0), (1, 3), (3, 3)],
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn the_nfa_engine_handles_word_boundaries_the_dfa_refuses() {
+    let mut cfg = config(&["foo"]);
+    cfg.word_regexp = true;
+    assert!(
+        compile_forced(&cfg, ForcedEngine::FlatDfa)
+            .unwrap()
+            .is_none()
+    );
+    let nfa = forced(&cfg, ForcedEngine::BoundedNfa);
+    assert_eq!(spans(&nfa, b"foo foobar xfoo foo"), vec![(0, 3), (16, 19)]);
+}
+
+#[test]
+fn captures_keep_a_pattern_on_the_general_engine() {
+    let cfg = config(&["(ERR)[0-9]{3}"]);
+    assert_eq!(kind(&cfg), "regex-automata");
+    assert!(
+        compile_forced(&cfg, ForcedEngine::ShortBitap)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        compile_forced(&cfg, ForcedEngine::FlatDfa)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn custom_scratch_stays_within_the_dfa_cache_budget() {
+    let compiled = forced(&config(&["TODO|FIXME"]), ForcedEngine::FlatDfa);
+    let scratch = SearchScratch::new(&compiled);
+    let bytes = scratch.cache_memory_bytes();
+    assert!(
+        bytes > 0 && bytes <= neog_common::limits::MAX_DFA_CACHE_BYTES,
+        "{bytes}"
+    );
+}
+
+#[test]
+fn an_explicit_size_limit_keeps_the_pattern_on_the_general_engine() {
+    let mut cfg = config(&["ERR[0-9]{3}"]);
+    assert_eq!(kind(&cfg), "short-bitap");
+    cfg.regex_size_limit = Some(1);
+    assert!(matches!(compile_engine(&cfg), Err(CompileError::Build(_))));
+    cfg.regex_size_limit = None;
+    cfg.dfa_size_limit = Some(1 << 20);
+    assert_eq!(kind(&cfg), "regex-automata");
 }

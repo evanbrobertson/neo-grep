@@ -8,9 +8,12 @@ use regex_automata::nfa::thompson::WhichCaptures;
 use regex_syntax::hir::{Class, Hir, HirKind};
 
 use crate::automata::RegexAutomataEngine;
+use crate::bitap::{BitapUnits, ShortBitapEngine};
+use crate::dfa::FlatTableDfaEngine;
 use crate::error::CompileError;
 use crate::literal::{AsciiCaseInsensitiveEngine, MultiLiteralEngine, SingleLiteralEngine};
 use crate::lower::{Lowered, lower};
+use crate::nfa::{BoundedThompsonNfaEngine, build_thompson};
 use crate::props::PatternProps;
 
 /// The regex size limit `grep-regex` applies when `--regex-size-limit` is not given.
@@ -19,7 +22,7 @@ const DEFAULT_REGEX_SIZE_LIMIT_BYTES: usize = 100 * 1024 * 1024;
 /// The lazy-DFA cache limit `grep-regex` applies when `--dfa-size-limit` is not given.
 const DEFAULT_DFA_SIZE_LIMIT_BYTES: usize = 1000 * 1024 * 1024;
 
-/// The Phase 1 engines. The search loop matches on this once per file and then runs a loop
+/// The engines. The search loop matches on this once per file and then runs a loop
 /// built for the concrete engine.
 #[derive(Debug, Clone)]
 pub enum SearchEngine {
@@ -31,6 +34,12 @@ pub enum SearchEngine {
     MultiLiteral(Box<MultiLiteralEngine>),
     /// Everything else.
     RegexAutomata(Box<RegexAutomataEngine>),
+    /// A fixed-length run of byte classes, matched with Shift-Or.
+    ShortBitap(Box<ShortBitapEngine>),
+    /// A lazily built flat-table DFA with accelerated states.
+    CustomFlatDfa(Box<FlatTableDfaEngine>),
+    /// A bounded Thompson NFA simulation.
+    CustomBoundedNfa(Box<BoundedThompsonNfaEngine>),
 }
 
 impl SearchEngine {
@@ -40,7 +49,11 @@ impl SearchEngine {
         match self {
             Self::RegexAutomata(engine) => Some(engine.regex()),
             Self::AsciiCaseInsensitiveLiteral(engine) => engine.fallback_regex(),
-            Self::SingleLiteral(_) | Self::MultiLiteral(_) => None,
+            Self::ShortBitap(engine) => engine.fallback_regex(),
+            Self::SingleLiteral(_)
+            | Self::MultiLiteral(_)
+            | Self::CustomFlatDfa(_)
+            | Self::CustomBoundedNfa(_) => None,
         }
     }
 
@@ -51,6 +64,9 @@ impl SearchEngine {
             Self::AsciiCaseInsensitiveLiteral(_) => "ascii-case-insensitive-literal",
             Self::MultiLiteral(_) => "multi-literal",
             Self::RegexAutomata(_) => "regex-automata",
+            Self::ShortBitap(_) => "short-bitap",
+            Self::CustomFlatDfa(_) => "flat-table-dfa",
+            Self::CustomBoundedNfa(_) => "bounded-thompson-nfa",
         }
     }
 }
@@ -199,6 +215,66 @@ fn literal_set(lowered: &Lowered) -> Option<Vec<Vec<u8>>> {
         .collect()
 }
 
+/// Which custom engine `compile_forced` builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForcedEngine {
+    /// `RegexAutomataEngine`, the reference the custom engines are checked against.
+    RegexAutomata,
+    /// `ShortBitapEngine`.
+    ShortBitap,
+    /// `FlatTableDfaEngine`.
+    FlatDfa,
+    /// `BoundedThompsonNfaEngine`.
+    BoundedNfa,
+}
+
+/// Builds the custom engine `kind` for the lowered pattern, or `None` when it is not eligible.
+fn custom_engine(
+    lowered: &Lowered,
+    props: PatternProps,
+    cfg: &SearchConfig,
+    kind: Option<ForcedEngine>,
+) -> Result<Option<SearchEngine>, CompileError> {
+    if kind == Some(ForcedEngine::RegexAutomata) {
+        let regex = build_regex(&lowered.hir, cfg)?;
+        let engine = RegexAutomataEngine::new(regex);
+        return Ok(Some(SearchEngine::RegexAutomata(Box::new(engine))));
+    }
+    // An explicit size limit is the user tuning `regex-automata`, and it must still trip.
+    let limited =
+        kind.is_none() && (cfg.regex_size_limit.is_some() || cfg.dfa_size_limit.is_some());
+    if props.capture_group_count != 0 || limited {
+        return Ok(None);
+    }
+    let term = cfg.line_terminator();
+    let any = kind.is_none();
+    if any || kind == Some(ForcedEngine::ShortBitap) {
+        if let Some(units) = BitapUnits::from_hir(&lowered.hir) {
+            let fallback = if units.is_gated() {
+                Some(build_regex(&lowered.hir, cfg)?)
+            } else {
+                None
+            };
+            let engine = ShortBitapEngine::new(&units, fallback);
+            return Ok(Some(SearchEngine::ShortBitap(Box::new(engine))));
+        }
+    }
+    if any || kind == Some(ForcedEngine::FlatDfa) {
+        let built = FlatTableDfaEngine::build(&lowered.hir, term);
+        if let Some(engine) = built.filter(|dfa| !any || dfa.has_selective_start()) {
+            return Ok(Some(SearchEngine::CustomFlatDfa(Box::new(engine))));
+        }
+    }
+    if kind == Some(ForcedEngine::BoundedNfa) {
+        let nfa = build_thompson(&lowered.hir, false, term);
+        let engine = nfa.map(|nfa| {
+            SearchEngine::CustomBoundedNfa(Box::new(BoundedThompsonNfaEngine::new(nfa)))
+        });
+        return Ok(engine);
+    }
+    Ok(None)
+}
+
 fn choose_engine(
     lowered: &Lowered,
     props: PatternProps,
@@ -224,6 +300,9 @@ fn choose_engine(
             let engine = MultiLiteralEngine::new(&literals)?;
             return Ok(SearchEngine::MultiLiteral(Box::new(engine)));
         }
+    }
+    if let Some(engine) = custom_engine(lowered, props, cfg, None)? {
+        return Ok(engine);
     }
     let regex = build_regex(&lowered.hir, cfg)?;
     Ok(SearchEngine::RegexAutomata(Box::new(
@@ -261,4 +340,27 @@ pub fn compile_engine(cfg: &SearchConfig) -> Result<CompiledEngine, CompileError
         props,
         group_names,
     })
+}
+
+/// Compiles `cfg` into the custom engine `kind`, bypassing the selection order. Returns
+/// `None` when the pattern is not eligible for it. Differential tests and benchmarks use it
+/// to run one engine on patterns the selector would give to another.
+pub fn compile_forced(
+    cfg: &SearchConfig,
+    kind: ForcedEngine,
+) -> Result<Option<CompiledEngine>, CompileError> {
+    if cfg.engine == RegexEngineChoice::Pcre2 || cfg.patterns.is_empty() {
+        return Ok(None);
+    }
+    let lowered = lower(cfg)?;
+    let props = PatternProps::analyze(&lowered.hir, cfg.line_terminator());
+    let Some(engine) = custom_engine(&lowered, props, cfg, Some(kind))? else {
+        return Ok(None);
+    };
+    let group_names = group_names(&engine);
+    Ok(Some(CompiledEngine {
+        engine,
+        props,
+        group_names,
+    }))
 }
