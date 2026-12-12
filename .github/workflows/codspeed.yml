@@ -22,7 +22,6 @@ jobs:
       - name: Set up the Rust toolchain and cargo-codspeed
         uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           bins: cargo-codspeed@4.7.0
 
       - name: Build the benchmark target(s)
@@ -44,7 +43,6 @@ jobs:
       - name: Set up the Rust toolchain and cargo-codspeed
         uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           bins: cargo-codspeed@4.7.0
 
       - name: Build the benchmark target(s)

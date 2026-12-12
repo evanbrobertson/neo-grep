@@ -143,7 +143,7 @@ impl PathState {
         self.joined.clear();
         self.joined.extend_from_slice(&self.prefix);
         self.joined.extend_from_slice(field);
-        assert!(self.joined.len() == self.prefix.len() + field.len());
+        assert_eq!(self.joined.len(), self.prefix.len() + field.len());
     }
 
     /// The formatted path and the field separator from `join_field`.

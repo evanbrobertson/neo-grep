@@ -61,7 +61,6 @@ jobs:
           ref: ${{ inputs.tag }}
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           targets: ${{ matrix.target }}
       - name: Install musl tools (Linux musl target)
         if: matrix.target == 'x86_64-unknown-linux-musl'

@@ -21,7 +21,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           components: rustfmt
           save-registry: true
       - run: cargo fmt --all -- --check
@@ -44,7 +43,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
         with:
-          toolchain: stable
           components: clippy
       - run: cargo xtask tigerstyle
 
@@ -55,8 +53,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       # The oracle suite tests in xtask run the pinned `rg` and the decompression tools.
       - uses: ./.github/actions/setup-oracle
       - run: cargo test --workspace
@@ -69,8 +65,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
-        with:
-          toolchain: stable
       - uses: ./.github/actions/setup-oracle
       - name: Run full 1,108-case differential oracle
         run: |

@@ -1,0 +1,4 @@
+# Local builds, agents and CI use the same compiler, so new lints show up everywhere at once.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
