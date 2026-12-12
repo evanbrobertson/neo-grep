@@ -1,0 +1,164 @@
+//! Per-run decisions derived once from the configuration and the compiled pattern.
+
+use encoding_rs::Encoding;
+use neog_common::{EncodingMode, SearchConfig, SearchFastPath};
+use neog_regex::{CompiledEngine, PatternProps};
+
+use crate::error::SearchError;
+
+/// The loop that searches a file once the binary sniff has cleared it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// The general line loop.
+    General,
+    /// Stop at the first match.
+    Exists,
+    /// Count every match.
+    CountMatches,
+    /// Count matching lines.
+    CountLines,
+    /// Copy every non-matching line.
+    InvertBulk,
+}
+
+impl Mode {
+    /// A short name for tests and logs.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Exists => "exists",
+            Self::CountMatches => "count-matches",
+            Self::CountLines => "count-lines",
+            Self::InvertBulk => "invert-bulk",
+        }
+    }
+}
+
+/// How bytes become text.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum EncodingPlan {
+    /// No BOM handling, no decoding.
+    Raw,
+    /// Strip a UTF-8 BOM and decode UTF-16 when a BOM says so.
+    Auto,
+    /// Decode with this encoding. UTF-8 passes through untouched.
+    Named(&'static Encoding),
+}
+
+/// Everything the loops read from the configuration, resolved once.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Plan {
+    pub line_term: u8,
+    pub crlf: bool,
+    pub invert: bool,
+    pub multiline: bool,
+    pub passthru: bool,
+    pub stop_on_nonmatch: bool,
+    pub need_captures: bool,
+    pub need_line_numbers: bool,
+    pub null_data: bool,
+    pub before: u64,
+    pub after: u64,
+    pub max_count: Option<u64>,
+    pub max_bytes: Option<u64>,
+    pub mode: Mode,
+    pub encoding: EncodingPlan,
+    /// `false` for the summary modes, which never print lines.
+    pub emit_lines: bool,
+    /// Stop after the first matching line (`-l`, `-q`, `--files-without-match`).
+    pub quit_on_first: bool,
+}
+
+impl Plan {
+    /// True when lines go through `write_batch` instead of `write_match_line`.
+    pub fn uses_batches(&self) -> bool {
+        self.before > 0 || self.after > 0 || self.passthru || self.multiline
+    }
+
+    /// True when separators and context lines can appear.
+    pub fn has_context(&self) -> bool {
+        self.before > 0 || self.after > 0
+    }
+}
+
+/// True when the properties allow a line-free scan: no match spans a line and none ends one.
+fn line_free(props: PatternProps, cfg: &SearchConfig) -> bool {
+    let spans_lines = cfg.multiline || props.can_match_line_term;
+    let spans_crlf = cfg.crlf && props.can_match_cr;
+    !(spans_lines || spans_crlf)
+}
+
+/// Picks the fast path whose eligibility predicate holds, or `General`.
+fn pick_mode(cfg: &SearchConfig, props: PatternProps) -> Mode {
+    let free = line_free(props, cfg);
+    let no_text = !props.has_text_anchors;
+    let unlimited = cfg.max_count.is_none();
+    match cfg.fast_path {
+        SearchFastPath::Exists
+            if free && !cfg.invert_match && !props.has_line_anchors && no_text =>
+        {
+            Mode::Exists
+        }
+        SearchFastPath::CountMatches
+            if free && !cfg.invert_match && unlimited && !props.can_match_empty && no_text =>
+        {
+            Mode::CountMatches
+        }
+        SearchFastPath::CountLines if free && !cfg.invert_match && no_text => Mode::CountLines,
+        SearchFastPath::InvertBulk
+            if free
+                && cfg.invert_match
+                && unlimited
+                && cfg.context.is_zero()
+                && !cfg.passthru
+                && no_text =>
+        {
+            Mode::InvertBulk
+        }
+        _ => Mode::General,
+    }
+}
+
+fn resolve_encoding(cfg: &SearchConfig) -> Result<EncodingPlan, SearchError> {
+    match &cfg.encoding {
+        EncodingMode::None => Ok(EncodingPlan::Raw),
+        EncodingMode::Auto => Ok(EncodingPlan::Auto),
+        EncodingMode::Named(label) => Encoding::for_label(label.as_bytes())
+            .map(EncodingPlan::Named)
+            .ok_or_else(|| SearchError::UnknownEncoding(label.clone())),
+    }
+}
+
+impl Plan {
+    /// Resolves `cfg` against `engine`.
+    pub fn new(cfg: &SearchConfig, engine: &CompiledEngine) -> Result<Self, SearchError> {
+        let props = *engine.props();
+        let mode = pick_mode(cfg, props);
+        let summary = matches!(
+            cfg.fast_path,
+            SearchFastPath::Exists | SearchFastPath::CountMatches | SearchFastPath::CountLines
+        );
+        let plan = Self {
+            line_term: cfg.line_terminator(),
+            crlf: cfg.crlf && !cfg.null_data,
+            invert: cfg.invert_match,
+            multiline: cfg.multiline,
+            passthru: cfg.passthru,
+            stop_on_nonmatch: cfg.stop_on_nonmatch,
+            need_captures: cfg.need_captures,
+            need_line_numbers: cfg.need_line_numbers,
+            null_data: cfg.null_data,
+            before: cfg.context.before,
+            after: cfg.context.after,
+            max_count: cfg.max_count,
+            max_bytes: cfg.max_bytes,
+            mode,
+            encoding: resolve_encoding(cfg)?,
+            emit_lines: !summary,
+            quit_on_first: cfg.fast_path == SearchFastPath::Exists,
+        };
+        assert!(plan.mode == Mode::General || !plan.multiline);
+        assert!(plan.mode != Mode::InvertBulk || plan.invert);
+        Ok(plan)
+    }
+}

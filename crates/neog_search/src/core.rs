@@ -1,0 +1,279 @@
+//! The per-file search state and the loop that feeds windows to the searchers.
+
+use memchr::memchr;
+use neog_common::limits::SCAN_SUBWINDOW_BYTES;
+use neog_common::{
+    BinaryMode, CaptureSlots, FileOffset, FileStats, LineMatchRecord, MatchSpan, OutputSink,
+    PrinterSink,
+};
+use neog_regex::{EngineOps, SearchScratch};
+
+use crate::error::SearchError;
+use crate::feed::{Feed, Window};
+use crate::lines::{line_end_after, terminator_len};
+use crate::plan::{Mode, Plan};
+
+/// The worker buffers a search writes into. The scan buffer is not here: it lives in the
+/// `Feed`, so a line slice never aliases the output buffers.
+pub(crate) struct Out<'a> {
+    pub output: &'a mut Vec<u8>,
+    pub spans: &'a mut Vec<MatchSpan>,
+    pub records: &'a mut Vec<LineMatchRecord>,
+    pub captures: &'a mut CaptureSlots,
+    pub ring: &'a mut Vec<u8>,
+}
+
+/// Counters and cursors for one file. Offsets named `abs` are file offsets. Other offsets
+/// index the scan buffer.
+#[derive(Debug)]
+pub(crate) struct State {
+    pub abs_base: u64,
+    pub line_no: u64,
+    pub count_pos: usize,
+    pub visited_abs: u64,
+    pub after_left: u64,
+    pub trail_left: u64,
+    pub sunk_total: u64,
+    pub has_sunk: bool,
+    pub has_matched: bool,
+    pub limit_hit: bool,
+    pub stop: bool,
+    pub stopped_at: Option<u64>,
+    pub binary_offset: Option<u64>,
+    pub flushed_bytes: u64,
+    pub ring_abs_start: u64,
+    pub ring_line_no: u64,
+    pub binary_mode: BinaryMode,
+}
+
+impl State {
+    fn new() -> Self {
+        Self {
+            abs_base: 0,
+            line_no: 1,
+            count_pos: 0,
+            visited_abs: 0,
+            after_left: 0,
+            trail_left: 0,
+            sunk_total: 0,
+            has_sunk: false,
+            has_matched: false,
+            limit_hit: false,
+            stop: false,
+            stopped_at: None,
+            binary_offset: None,
+            flushed_bytes: 0,
+            ring_abs_start: 0,
+            ring_line_no: 1,
+            binary_mode: BinaryMode::Quit,
+        }
+    }
+}
+
+/// Everything one file's search touches, apart from the scan buffer.
+pub(crate) struct Core<'a, E, P, O, const COUNT_LINES: bool> {
+    pub plan: &'a Plan,
+    pub mode: Mode,
+    pub engine: &'a E,
+    pub scratch: &'a mut SearchScratch,
+    pub printer: &'a mut P,
+    pub sink: &'a mut O,
+    pub io: Out<'a>,
+    pub st: State,
+    pub stats: FileStats,
+}
+
+impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E, P, O, C> {
+    /// A fresh state for one file.
+    pub fn new(
+        plan: &'a Plan,
+        engine: &'a E,
+        scratch: &'a mut SearchScratch,
+        io: Out<'a>,
+        outputs: (&'a mut P, &'a mut O),
+    ) -> Self {
+        let (printer, sink) = outputs;
+        assert!(io.spans.is_empty() && io.records.is_empty());
+        let state = State::new();
+        Self {
+            plan,
+            mode: plan.mode,
+            engine,
+            scratch,
+            printer,
+            sink,
+            io,
+            st: state,
+            stats: FileStats::started(),
+        }
+    }
+
+    /// Reads and searches the whole input.
+    pub fn run(&mut self, feed: &mut Feed<'_, '_>) -> Result<(), SearchError> {
+        loop {
+            if self.st.stop {
+                return Ok(());
+            }
+            match feed.window(self.plan.line_term) {
+                Window::Done => return Ok(()),
+                Window::Ready(start, end, sniff_end) => {
+                    self.window(feed.buf, (start, end), sniff_end)?;
+                    let dropped =
+                        self.st.binary_mode == BinaryMode::Quit && self.st.binary_offset.is_some();
+                    if dropped {
+                        return Ok(());
+                    }
+                    feed.consumed = end;
+                }
+                Window::NeedMore => self.refill(feed)?,
+            }
+        }
+    }
+
+    fn refill(&mut self, feed: &mut Feed<'_, '_>) -> Result<(), SearchError> {
+        if feed.wants_compaction() {
+            self.before_compaction(feed.buf, feed.consumed);
+            let shift = feed.compact();
+            self.st.abs_base += shift as u64;
+            self.st.count_pos = 0;
+        }
+        feed.read_more()
+    }
+
+    /// Sniffs one 64 KiB window for NUL, then searches it in 32 KiB sub-windows.
+    fn window(
+        &mut self,
+        buf: &mut [u8],
+        lines: (usize, usize),
+        sniff_end: usize,
+    ) -> Result<(), SearchError> {
+        let (start, end) = lines;
+        assert!(start < end && end <= sniff_end && sniff_end <= buf.len());
+        if self.sniff(buf, start, sniff_end) {
+            return Ok(());
+        }
+        let mut sub_start = start;
+        while sub_start < end && !self.st.stop {
+            let sub_end = self.subwindow_end(buf, sub_start, end);
+            self.search_subwindow(buf, sub_start, sub_end)?;
+            sub_start = sub_end;
+        }
+        self.flush_batch(buf)
+    }
+
+    /// End of the sub-window that starts at `start`, snapped to a line terminator.
+    fn subwindow_end(&self, buf: &[u8], start: usize, end: usize) -> usize {
+        let candidate = start + SCAN_SUBWINDOW_BYTES;
+        if candidate >= end {
+            return end;
+        }
+        let term = self.plan.line_term;
+        match memchr::memrchr(term, &buf[start..candidate]) {
+            Some(index) => start + index + 1,
+            None => line_end_after(buf, candidate, end, term),
+        }
+    }
+
+    /// Looks for NUL in the window. Returns true when the search must stop.
+    fn sniff(&mut self, buf: &mut [u8], start: usize, end: usize) -> bool {
+        if self.st.binary_mode == BinaryMode::Text {
+            return false;
+        }
+        let Some(index) = memchr(0, &buf[start..end]) else {
+            return false;
+        };
+        let offset = self.st.abs_base + (start + index) as u64;
+        if self.st.binary_mode == BinaryMode::Quit {
+            self.st.binary_offset = Some(offset);
+            self.st.stop = true;
+            return true;
+        }
+        self.convert_window(buf, start, end, offset);
+        false
+    }
+
+    /// Under `Convert`, tells the printer, drops fast paths, and turns NUL into terminators.
+    #[cold]
+    #[inline(never)]
+    fn convert_window(&mut self, buf: &mut [u8], start: usize, end: usize, offset: u64) {
+        if self.st.binary_offset.is_none() {
+            self.st.binary_offset = Some(offset);
+            self.printer.on_binary_detected(FileOffset(offset));
+        }
+        self.mode = Mode::General;
+        let term = self.plan.line_term;
+        for byte in &mut buf[start..end] {
+            if *byte == 0 {
+                *byte = term;
+            }
+        }
+    }
+
+    /// Searches `[start, end)`, a run of whole lines, with the loop the mode asks for.
+    fn search_subwindow(
+        &mut self,
+        buf: &[u8],
+        start: usize,
+        end: usize,
+    ) -> Result<(), SearchError> {
+        if start == end {
+            return Ok(());
+        }
+        match self.mode {
+            Mode::General => return self.search_lines(buf, start, end),
+            Mode::InvertBulk => return self.search_invert_bulk(buf, start, end),
+            Mode::Exists => self.search_exists(buf, start, end),
+            Mode::CountMatches => self.search_count_matches(buf, start, end),
+            Mode::CountLines => self.search_count_lines(buf, start, end),
+        }
+        Ok(())
+    }
+
+    /// Length of the terminator that ends the sub-window `[start, end)`.
+    pub fn trailing_terminator(&self, buf: &[u8], start: usize, end: usize) -> usize {
+        terminator_len(buf, start, end, self.plan.line_term, self.plan.crlf)
+    }
+
+    /// Finishes the file: tells the printer, releases the sink, and returns the counters.
+    /// A read failure still releases the sink, so a held stdout lock does not leak.
+    pub fn complete(
+        &mut self,
+        result: Result<(), SearchError>,
+        searched: u64,
+        started: std::time::Instant,
+    ) -> Result<FileStats, SearchError> {
+        if let Err(error) = result {
+            if !error.is_broken_pipe() {
+                self.sink.finish_file(self.io.output).ok();
+            }
+            return Err(error);
+        }
+        self.stats.bytes_searched = searched;
+        self.stats.bytes_printed = self.bytes_printed();
+        self.stats.elapsed_nanos = started.elapsed().as_nanos();
+        let binary = self.st.binary_offset.map(FileOffset);
+        self.printer
+            .end_file(binary, &self.stats, &mut *self.io.output);
+        self.sink
+            .finish_file(self.io.output)
+            .map_err(SearchError::from_write)?;
+        Ok(self.stats)
+    }
+
+    /// Output bytes produced so far, flushed or not.
+    pub fn bytes_printed(&self) -> u64 {
+        self.st.flushed_bytes + self.io.output.len() as u64
+    }
+
+    /// Flushes the output buffer to the sink when it is three quarters full.
+    pub fn maybe_flush(&mut self) -> Result<(), SearchError> {
+        let threshold = neog_common::limits::OUTPUT_BUFFER_CAPACITY * 3 / 4;
+        if self.io.output.len() < threshold {
+            return Ok(());
+        }
+        self.st.flushed_bytes += self.io.output.len() as u64;
+        self.sink
+            .flush_chunk(self.io.output)
+            .map_err(SearchError::from_write)
+    }
+}
