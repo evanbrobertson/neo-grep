@@ -133,8 +133,26 @@ pub fn run(root: &Path) -> Result<(), String> {
             "-D",
             "warnings",
         ],
-    )
+    )?;
+    // The `io-uring` build compiles the batched-read code and its `unsafe`, which the default
+    // build leaves out, so it needs its own lint run.
+    if cfg!(target_os = "linux") {
+        println!("tigerstyle: running clippy with -D warnings and io-uring");
+        run_command(root, "cargo", &CLIPPY_IO_URING)?;
+    }
+    Ok(())
 }
+
+const CLIPPY_IO_URING: [&str; 8] = [
+    "clippy",
+    "--workspace",
+    "--all-targets",
+    "--features",
+    "neog/io-uring,neog_walk/io-uring",
+    "--",
+    "-D",
+    "warnings",
+];
 
 #[cfg(test)]
 mod tests {

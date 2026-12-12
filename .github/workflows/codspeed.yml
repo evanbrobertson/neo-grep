@@ -23,7 +23,7 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
-          bins: cargo-codspeed@6.1.0
+          bins: cargo-codspeed@4.7.0
 
       - name: Build the benchmark target(s)
         run: cargo codspeed build -p neog_bench
@@ -45,7 +45,7 @@ jobs:
         uses: ./.github/actions/setup-rust
         with:
           toolchain: stable
-          bins: cargo-codspeed@6.1.0
+          bins: cargo-codspeed@4.7.0
 
       - name: Build the benchmark target(s)
         run: cargo codspeed build -m memory -p neog_bench

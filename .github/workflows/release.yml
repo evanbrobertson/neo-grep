@@ -24,9 +24,8 @@ jobs:
       group: release-please
       cancel-in-progress: false
     outputs:
-      releases_created: ${{ steps.release.outputs.releases_created }}
-      neog_released: ${{ steps.release.outputs['crates/neog--release_created'] }}
-      neog_tag: ${{ steps.release.outputs['crates/neog--tag_name'] }}
+      neog_released: ${{ steps.release.outputs.release_created }}
+      neog_tag: ${{ steps.release.outputs.tag_name }}
     steps:
       - uses: googleapis/release-please-action@v4
         id: release
@@ -67,6 +66,10 @@ jobs:
       - name: Install musl tools (Linux musl target)
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - name: Refresh the workspace versions in Cargo.lock
+        # release-please bumps `[workspace.package] version` and leaves the lock file behind.
+        # This touches the workspace crates only; every dependency stays as locked.
+        run: cargo update --workspace
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }} -p neog
       - name: Smoke test binary

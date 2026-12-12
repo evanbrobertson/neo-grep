@@ -402,6 +402,71 @@ fn a_failing_decompressor_is_reported_with_its_standard_error() {
     );
 }
 
+fn zstd(data: &[u8], checksum: bool) -> Vec<u8> {
+    let mut command = Command::new("zstd");
+    command.args(["-q", "-c"]);
+    if checksum {
+        command.arg("--check");
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(data).unwrap();
+    child.wait_with_output().unwrap().stdout
+}
+
+#[test]
+fn search_zip_reads_every_frame_of_a_zstd_file() {
+    let tree = Tree::new("zstframes");
+    let mut packed = zstd(b"alpha needle\n", true);
+    packed.extend(zstd(b"beta needle\n", true));
+    tree.write("multi.zst", &packed);
+    let run = tree.run(&["-z", "needle", "multi.zst"]);
+    assert_eq!(run.out(), "alpha needle\nbeta needle\n");
+    assert_eq!(run.code, 0);
+}
+
+#[test]
+fn search_zip_reports_a_zstd_checksum_mismatch() {
+    let tree = Tree::new("zstsum");
+    let mut packed = zstd(b"alpha needle\n", true);
+    *packed.last_mut().unwrap() ^= 1;
+    tree.write("bad.zst", &packed);
+    let run = tree.run(&["-z", "needle", "bad.zst"]);
+    assert_eq!(run.code, 2);
+    let rule = "-".repeat(79);
+    assert_eq!(
+        run.stderr,
+        format!(
+            "neog: bad.zst: \n{rule}\nbad.zst : Decoding error (36) : \
+             Restored data doesn't match checksum\n{rule}\n"
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_reports_an_unreadable_gzip_file_like_the_tool() {
+    use std::os::unix::fs::PermissionsExt;
+    let tree = Tree::new("gzlocked");
+    tree.write("locked.gz", &gzip(b"alpha needle\n"));
+    let locked = tree.0.join("locked.gz");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&locked).is_ok() {
+        eprintln!("running with privileges that ignore file modes; nothing to check");
+        return;
+    }
+    let run = tree.run(&["-z", "needle", "locked.gz"]);
+    assert_eq!(run.code, 2);
+    let rule = "-".repeat(79);
+    assert_eq!(
+        run.stderr,
+        format!("neog: locked.gz: \n{rule}\ngzip: locked.gz: Permission denied\n{rule}\n")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn pre_runs_the_command_with_the_path_and_searches_its_output() {

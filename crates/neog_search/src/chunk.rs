@@ -10,8 +10,10 @@
 
 use std::fs::File;
 
-use memchr::memchr;
-use neog_common::limits::{MAX_LINE_BYTES, OUTPUT_BUFFER_CAPACITY, READ_CHUNK_BYTES, flush_bytes};
+use memchr::{memchr, memrchr};
+use neog_common::limits::{
+    MAX_LINE_BYTES, OUTPUT_BUFFER_CAPACITY, READ_CHUNK_BYTES, RETAIN_BUFFER_CAP_BYTES, flush_bytes,
+};
 use neog_common::{
     BinaryMode, ByteOffset, CaptureSlots, FileStats, LineMatchRecord, MatchBatchView,
     MatchLineView, MatchSpan, OutputSink, PrinterSink, SearchTarget,
@@ -182,6 +184,15 @@ impl Piece {
         &self.buf[self.skip..self.skip + self.len]
     }
 
+    /// Gives back the memory of a buffer that grew for one very long line, so that the spare
+    /// pieces of a file do not pin hundreds of megabytes after it.
+    pub fn shrink_retained(&mut self) {
+        if self.buf.capacity() > RETAIN_BUFFER_CAP_BYTES {
+            self.buf.truncate(2 * CHUNK_BYTES);
+            self.buf.shrink_to(2 * CHUNK_BYTES);
+        }
+    }
+
     fn reset(&mut self, index: usize) {
         self.index = index;
         self.skip = 0;
@@ -194,6 +205,13 @@ impl Piece {
         self.output.clear();
         self.failure = None;
     }
+}
+
+/// The index in `buf` where the last line of `buf[skip..]` starts: `skip` when no terminator
+/// is in it.
+fn last_line_start(buf: &[u8], term: u8, skip: usize) -> usize {
+    assert!(skip <= buf.len());
+    memrchr(term, &buf[skip..]).map_or(skip, |found| skip + found + 1)
 }
 
 /// What every worker of one file shares.
@@ -314,6 +332,9 @@ impl<E: EngineOps + Sync> Job<'_, E> {
     ) -> Result<usize, SearchError> {
         let (from, skip) = place;
         let term = self.plan.line_term;
+        // No terminator follows from here on, so the line the chunk ends in starts after the
+        // last terminator of the bytes read so far, and a line's length is measured from there.
+        let line_start = last_line_start(&piece.buf[..valid], term, skip);
         loop {
             let old = valid;
             if piece.buf.len() < old + CHUNK_BYTES {
@@ -332,7 +353,7 @@ impl<E: EngineOps + Sync> Job<'_, E> {
             if got < CHUNK_BYTES {
                 return Ok(valid);
             }
-            if valid - skip > MAX_LINE_BYTES {
+            if valid - line_start > MAX_LINE_BYTES {
                 return Err(SearchError::LineTooLong);
             }
         }
@@ -391,5 +412,43 @@ impl<E: EngineOps + Sync> Job<'_, E> {
         std::mem::swap(&mut piece.rec, &mut recorder.rec);
         std::mem::swap(&mut piece.output, &mut sink.output);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_measured_from_its_own_start() {
+        // A chunk of short lines, then the start of a line that is just under the limit.
+        let mut buf = b"ab\n".repeat(CHUNK_BYTES / 3);
+        let first_line = buf.len();
+        buf.resize(buf.len() + MAX_LINE_BYTES - 10, b'x');
+        let start = last_line_start(&buf, b'\n', 0);
+        assert_eq!(start, first_line);
+        assert!(buf.len() - start <= MAX_LINE_BYTES, "not too long");
+        assert!(buf.len() > MAX_LINE_BYTES, "the whole chunk would be");
+    }
+
+    #[test]
+    fn a_chunk_without_a_terminator_is_one_line_from_skip() {
+        assert_eq!(last_line_start(b"xxxx", b'\n', 1), 1);
+        assert_eq!(last_line_start(b"a\nxx", b'\n', 0), 2);
+        assert_eq!(last_line_start(b"a\nxx", b'\n', 3), 3);
+        assert_eq!(last_line_start(b"", b'\n', 0), 0);
+    }
+
+    #[test]
+    fn a_spare_buffer_that_grew_for_a_long_line_shrinks() {
+        let mut piece = Piece::default();
+        piece.buf.resize(RETAIN_BUFFER_CAP_BYTES + 1, 0);
+        piece.shrink_retained();
+        assert!(piece.buf.capacity() <= RETAIN_BUFFER_CAP_BYTES);
+        assert!(piece.buf.len() <= 2 * CHUNK_BYTES);
+        let mut small = Piece::default();
+        small.buf.resize(3 * CHUNK_BYTES, 0);
+        small.shrink_retained();
+        assert_eq!(small.buf.len(), 3 * CHUNK_BYTES);
     }
 }

@@ -38,7 +38,6 @@ regex-syntax = "0.8.12"
 aho-corasick = "1.1.5"
 encoding_rs = "0.8.44"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-ruzstd = "0.9.1"
 pulp = "0.22.3"
 bytecount = "0.6.9"
 itoa = "1.0.19"
@@ -49,7 +48,7 @@ libc = "0.2"
 rustix = { version = "1.1.6", features = ["fs"] }
 mimalloc = "0.1.52"
 stats_alloc = "0.1.10"
-criterion = { version = "4.3.0", package = "codspeed-criterion-compat" }
+criterion = { version = "4.7.0", package = "codspeed-criterion-compat" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

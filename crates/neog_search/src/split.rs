@@ -142,11 +142,13 @@ impl Shared {
         queue.ready[slot].take()
     }
 
-    fn recycle(&self, piece: Piece) {
+    fn recycle(&self, mut piece: Piece) {
+        piece.shrink_retained();
         self.lock().spare.push(piece);
     }
 
-    /// Tells the workers to leave. Called on every way out of the searching thread.
+    /// Tells the workers to leave. [`stop_when_done`] calls it on every way out of the searching
+    /// thread.
     fn stop(&self) {
         self.lock().stop = true;
         self.space.notify_all();
@@ -167,6 +169,21 @@ impl Drop for Alarm<'_> {
             self.0.space.notify_all();
         }
     }
+}
+
+/// Stops the workers when the searching thread leaves `body`, by return or by panic. A panic in
+/// `accept`, `replay` or the printer would otherwise leave workers asleep on a full window, and
+/// the scope would wait for them for ever. An unwinding profile (tests, debug) is where this
+/// matters; release aborts.
+fn stop_when_done<R>(shared: &Shared, body: impl FnOnce() -> R) -> R {
+    struct Stopper<'a>(&'a Shared);
+    impl Drop for Stopper<'_> {
+        fn drop(&mut self) {
+            self.0.stop();
+        }
+    }
+    let _stopper = Stopper(shared);
+    body()
 }
 
 fn work<E: EngineOps + Sync>(job: &Job<'_, E>, shared: &Shared) {
@@ -355,9 +372,7 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
             for _ in 0..workers {
                 scope.spawn(|| work(job, &shared));
             }
-            let verdict = self.take_chunks(&shared, watch);
-            shared.stop();
-            verdict
+            stop_when_done(&shared, || self.take_chunks(&shared, watch))
         })
     }
 
@@ -452,5 +467,26 @@ mod tests {
         let file = File::open(&path).unwrap();
         assert!(prescan_has_nul(&file, len, 3).unwrap());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_panic_on_the_searching_thread_releases_the_workers() {
+        let (done, finished) = std::sync::mpsc::sync_channel(1);
+        std::thread::spawn(move || {
+            let shared = Shared::new(100, 2);
+            std::thread::scope(|scope| {
+                for _ in 0..3 {
+                    // A worker that never publishes fills the window, then waits on `space`.
+                    scope.spawn(|| while shared.claim().is_some() {});
+                }
+                let outcome = std::panic::catch_unwind(|| {
+                    stop_when_done(&shared, || panic!("the printer failed"));
+                });
+                assert!(outcome.is_err());
+            });
+            done.send(()).unwrap();
+        });
+        let timeout = std::time::Duration::from_secs(20);
+        assert!(finished.recv_timeout(timeout).is_ok(), "the workers hang");
     }
 }

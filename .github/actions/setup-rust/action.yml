@@ -16,7 +16,7 @@ inputs:
   bins:
     description: >-
       Comma-separated cargo binaries, each pinned as name@version
-      (cargo-codspeed@4.3.0). Built once with `cargo install --locked`
+      (cargo-codspeed@4.7.0). Built once with `cargo install --locked`
       and restored from the cache.
     default: ""
   save-registry:
