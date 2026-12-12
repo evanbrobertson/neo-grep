@@ -151,6 +151,14 @@ impl Fixture {
             "fix/t1.txt",
             b"ab\ncd\nef\ngh\nij\nkl\nmn\nop\nqr\nst\nuv\n",
         )?;
+        self.put("fix/r1.txt", b"a b\nc\n")?;
+        self.put("fix/r2.txt", b"ab\nab\n")?;
+        self.put("fix/r4.txt", b"a\nb\nc\nd\n")?;
+        self.put("fix/adj.txt", b"foo1\nbar1\nfoo2\nbar2\n")?;
+        self.put("fix/gap.txt", b"foo1\nbar1\n\nfoo2\nbar2\n")?;
+        self.put("fix/e4.txt", b"a\n\n\nb\nc\nd\n")?;
+        self.put("fix/anchor.txt", b"one\ntwo\nthree\0\nab\nfoo\n")?;
+        self.put("fixz/zz.txt", b"foo1\nbar\0x\n")?;
         let mut binary = b"abcdefghi\n".repeat(3);
         binary.extend_from_slice(b"abcde\0\nqux\nafter qux\n");
         self.put("fix/bin36.dat", &binary)?;

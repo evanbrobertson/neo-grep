@@ -474,6 +474,10 @@ impl PrinterSink for StandardPrinter {
         self.cfg.granular
     }
 
+    fn joins_adjacent_blocks(&self) -> bool {
+        self.cfg.replacement.is_some()
+    }
+
     fn begin_file(&mut self, target: &SearchTarget<'_>, _out: &mut Vec<u8>) {
         assert!(
             !self.pending.active,

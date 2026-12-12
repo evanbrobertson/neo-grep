@@ -39,6 +39,26 @@ pub trait PrinterSink {
         true
     }
 
+    /// True when the printer prints `-U` blocks that touch (one starts on the line after
+    /// the other ends) as one, which is what `-r` does when a replacement eats the line
+    /// terminators. The searcher then hands such blocks over as one record.
+    fn joins_adjacent_blocks(&self) -> bool {
+        false
+    }
+
+    /// True when a matching line counts at least one match, even when its only match is an
+    /// empty one at the end of an unterminated last line. The summary printers do; the
+    /// line and JSON printers drop that match.
+    fn counts_empty_match_at_end(&self) -> bool {
+        false
+    }
+
+    /// True when the printer needs only to know whether a file has a match (`-l`, `-q`,
+    /// `--files-without-match` without `--stats`), so the searcher quits at the first one.
+    fn quit_after_first_match(&self) -> bool {
+        false
+    }
+
     /// True when the searcher should stop after it records the first match after the NUL.
     fn stop_after_binary_match(&self) -> bool {
         false

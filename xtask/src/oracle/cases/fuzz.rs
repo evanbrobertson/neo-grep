@@ -5,10 +5,10 @@
 //! name holds every argument, so a failure reruns by hand, and the seed reruns them all.
 //! Every case reads with `--no-mmap`, the reader `SPEC` 1.3 pins.
 //!
-//! Some mixes are left out because the difference is somewhere else: a `-U` match that is
-//! only a line terminator printed by `-o`, `--column`, or `--vimgrep`; a `--crlf` line that
-//! ends in a bare `\r`; replacements across lines and in JSON; `-q` with `--json`; and the
-//! mixes in which `rg` itself panics or searches lines it already matched.
+//! Some mixes are left out because the difference is somewhere else: `-v` with `-m` on a
+//! `-U` run; `-q` with `--json`; a `--passthru` run on a NUL file or a block; a NUL file
+//! with context, `-m`, a byte count, or `--json`; and the mixes in which `rg` itself panics
+//! or searches lines it already matched.
 
 use std::collections::HashSet;
 
@@ -31,7 +31,7 @@ const LINE_PATTERNS: [&str; 14] = [
 const BLOCK_PATTERNS: [&str; 5] = ["a\\n", "b\\s*\\n", "\\n\\n", "o\\n.", "(a|b)\\n"];
 
 /// Output and mode flags. A choice is empty, one flag, or a flag and its value.
-const MODE_FLAGS: [&[&str]; 16] = [
+const MODE_FLAGS: [&[&str]; 20] = [
     &[],
     &[],
     &["-n"],
@@ -48,6 +48,10 @@ const MODE_FLAGS: [&[&str]; 16] = [
     &["-a"],
     &["--binary"],
     &["--passthru"],
+    &["--crlf"],
+    &["-q"],
+    &["--vimgrep"],
+    &["-l"],
 ];
 
 const CONTEXT_FLAGS: [&[&str]; 7] = [
@@ -79,16 +83,14 @@ fn count_from_environment() -> usize {
 /// True for a mix whose output differs for a reason outside the search loops.
 fn is_left_out(flags: &[&str], block: bool, binary_file: bool) -> bool {
     let has = |flag: &str| flags.contains(&flag);
-    let printer_edge = block && (has("-o") || has("--column") || has("-v") && has("-m"));
-    let replaces_blocks = has("-r") && (block || has("--json"));
+    let printer_edge = block && has("-v") && has("-m");
+    // `rg` ends a `--json` run at the first match under `-q` in its own way: it still reads
+    // on and prints what it saw.
+    let quiet_json = has("-q") && has("--json");
     // `rg` panics ("start <= end") on some of these, and its before-context after the limit
     // depends on where its read buffers end.
     let rg_quirk = has("-v") && has("-m") && (has("-C") || has("-B") && has("-r") || has("-o"));
     let binary_passthru = has("--passthru") && (block || has("--binary"));
-    // The summary printers count a line they found at least once, but only the loops that
-    // a plain `-c` or `--count-matches` selects know the printer, so the others undercount.
-    let counts = has("--count-matches") && (has("-m") || has("-v") || has("--stats") || block);
-    let counted_stats = has("-c") && has("--stats");
     // A NUL file with context, `-m`, `-U`, or a byte count differs in how far `rg` has read
     // and in the `--` its printer owes before a context line it then refuses.
     let binary_limits = binary_file
@@ -96,13 +98,7 @@ fn is_left_out(flags: &[&str], block: bool, binary_file: bool) -> bool {
             || ["-A", "-B", "-C", "-m", "--stats", "--json"]
                 .iter()
                 .any(|flag| has(flag)));
-    printer_edge
-        || replaces_blocks
-        || rg_quirk
-        || binary_passthru
-        || counts
-        || counted_stats
-        || binary_limits
+    printer_edge || quiet_json || rg_quirk || binary_passthru || binary_limits
 }
 
 fn one_case(rng: &mut Rng) -> Option<Case> {

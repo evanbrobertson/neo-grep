@@ -135,6 +135,24 @@ impl PrinterSink for Printer {
         }
     }
 
+    fn joins_adjacent_blocks(&self) -> bool {
+        match self {
+            Self::Standard(printer) => printer.joins_adjacent_blocks(),
+            Self::Summary(_) | Self::Json(_) => false,
+        }
+    }
+
+    fn counts_empty_match_at_end(&self) -> bool {
+        matches!(self, Self::Summary(_))
+    }
+
+    fn quit_after_first_match(&self) -> bool {
+        match self {
+            Self::Summary(printer) => printer.quit_after_first_match(),
+            Self::Standard(_) | Self::Json(_) => false,
+        }
+    }
+
     fn stop_after_binary_match(&self) -> bool {
         match self {
             Self::Standard(printer) => printer.stop_after_binary_match(),

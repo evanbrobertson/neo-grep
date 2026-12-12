@@ -74,6 +74,18 @@ impl PrinterSink for Observed {
         self.inner.needs_match_spans()
     }
 
+    fn joins_adjacent_blocks(&self) -> bool {
+        self.inner.joins_adjacent_blocks()
+    }
+
+    fn counts_empty_match_at_end(&self) -> bool {
+        self.inner.counts_empty_match_at_end()
+    }
+
+    fn quit_after_first_match(&self) -> bool {
+        self.inner.quit_after_first_match()
+    }
+
     fn stop_after_binary_match(&self) -> bool {
         self.inner.stop_after_binary_match()
     }

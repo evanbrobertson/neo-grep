@@ -101,6 +101,14 @@ pub(crate) struct Core<'a, E, P, O, const COUNT_LINES: bool> {
     /// False when the printer ignores spans, so a matching line is found and written
     /// without looking for the matches after the first.
     pub spans_needed: bool,
+    /// True when the search ends at the first matching line: the plan's fast path asks for
+    /// it, or the printer needs only the existence of a match and the loop is a general one.
+    pub quit_on_first: bool,
+    /// True when a matching line counts at least one match, as the summary printers count.
+    pub counts_empty_end: bool,
+    /// True when blocks on neighbouring lines are one record, for a printer that prints them
+    /// as one.
+    pub joins_blocks: bool,
 }
 
 impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E, P, O, C> {
@@ -116,6 +124,13 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
         assert!(io.spans.is_empty() && io.records.is_empty());
         let state = State::new();
         let spans_needed = plan.need_captures || printer.needs_match_spans();
+        let counts_empty_end = printer.counts_empty_match_at_end();
+        let joins_blocks = printer.joins_adjacent_blocks();
+        let quit_on_first = plan.quit_on_first
+            || (printer.quit_after_first_match()
+                && !plan.invert
+                && !plan.stop_on_nonmatch
+                && plan.max_count != Some(0));
         Self {
             plan,
             mode: plan.mode,
@@ -127,6 +142,9 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
             st: state,
             stats: FileStats::started(),
             spans_needed,
+            quit_on_first,
+            counts_empty_end,
+            joins_blocks,
         }
     }
 

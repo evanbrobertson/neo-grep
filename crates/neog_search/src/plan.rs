@@ -60,6 +60,8 @@ pub(crate) struct Plan {
     pub need_captures: bool,
     pub need_line_numbers: bool,
     pub null_data: bool,
+    /// The pattern names `\A` or `\z`, which `rg` applies to a whole buffer, not to a line.
+    pub text_anchors: bool,
     /// `-z`: plain files go through `rg`'s decompression reader.
     pub search_zip: bool,
     pub before: u64,
@@ -78,6 +80,27 @@ impl Plan {
     /// True when lines go through `write_batch` instead of `write_match_line`.
     pub fn uses_batches(&self) -> bool {
         self.before > 0 || self.after > 0 || self.passthru || self.multiline
+    }
+
+    /// True when `-m` makes `rg` skip to the end of the buffer: a block search always does,
+    /// and so does `-v`, whose fast loop looks for the next matching line. A pattern with
+    /// `\A` or `\z` takes its slow loop instead, which goes on line by line.
+    pub fn skips_buffer(&self) -> bool {
+        self.spans_lines || (self.invert && !self.text_anchors)
+    }
+
+    /// True for `-v` with a pattern that has `\A` or `\z`: after `-m`, `rg` shows the
+    /// lines that follow as context, whether they match or not.
+    pub fn slow_invert(&self) -> bool {
+        self.invert && self.text_anchors
+    }
+
+    /// True when the whole input is read into one buffer and searched by regions. `rg`
+    /// does that for `-U` only when a match can cover a line terminator. Any other pattern
+    /// gets its line loop, which under `-z` sees a plain file in the reads of the
+    /// decompression reader, so lines before a late NUL are searched.
+    pub fn searches_regions(&self) -> bool {
+        self.multiline && (self.spans_lines || !self.search_zip)
     }
 
     /// True when a large file may be read ahead by helper threads: the scan buffer is then
@@ -143,6 +166,23 @@ fn pick_mode(cfg: &SearchConfig, props: PatternProps) -> Mode {
     }
 }
 
+/// True when a pattern writes `\A` or `\z`. The engine lowers them to line anchors, so only
+/// the pattern text still tells them from `^` and `$`, which `rg` searches differently.
+fn names_text_anchor(cfg: &SearchConfig) -> bool {
+    if cfg.fixed_strings {
+        return false;
+    }
+    cfg.patterns.iter().any(|pattern| {
+        let mut bytes = pattern.bytes();
+        while let Some(byte) = bytes.next() {
+            if byte == b'\\' && matches!(bytes.next(), Some(b'A' | b'z')) {
+                return true;
+            }
+        }
+        false
+    })
+}
+
 fn resolve_encoding(cfg: &SearchConfig) -> Result<EncodingPlan, SearchError> {
     match &cfg.encoding {
         EncodingMode::None => Ok(EncodingPlan::Raw),
@@ -173,6 +213,7 @@ impl Plan {
             need_captures: cfg.need_captures,
             need_line_numbers: cfg.need_line_numbers,
             null_data: cfg.null_data,
+            text_anchors: names_text_anchor(cfg),
             search_zip: cfg.search_zip,
             before: cfg.context.before,
             after: cfg.context.after,
