@@ -6,20 +6,28 @@
 //! on several cores. Each helper also looks for a NUL in the chunk it just read, while the
 //! bytes are in its cache, so the searching thread skips that pass.
 //!
-//! Chunk `i` belongs to helper `i % HELPERS`, and the consumer takes the chunks in order.
+//! Chunk `i` belongs to helper `i % helpers`, and the consumer takes the chunks in order.
 //! A chunk buffer has `HEAD_BYTES` of room before its data, so the unconsumed tail of the
 //! previous buffer is copied in front of the data and the buffer then replaces the scan
 //! buffer without a copy of the chunk.
 
 use std::fs::File;
 use std::io;
-use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
+use std::sync::mpsc::{
+    Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError, sync_channel,
+};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 use memchr::memchr;
 
-/// Helper threads that read chunks.
-pub(crate) const HELPERS: usize = 3;
+/// Helper threads that read the chunks of a file of `BIG_FILE_BYTES` or more, and of a
+/// smaller one.
+const HELPERS: usize = 3;
+const HELPERS_SMALL: usize = 2;
+
+/// A third helper pays for its startup and its buffers only on a file this large.
+const BIG_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Bytes of file data in one chunk.
 pub(crate) const CHUNK_BYTES: usize = 512 * 1024;
@@ -31,10 +39,14 @@ pub(crate) const HEAD_BYTES: usize = 128 * 1024;
 pub(crate) const BUFFER_BYTES: usize = HEAD_BYTES + CHUNK_BYTES;
 
 /// Chunks a helper may hold ahead of the consumer.
-const DEPTH: usize = 2;
+const DEPTH: usize = 1;
+
+/// How long the searching thread waits for one chunk before it gives up. A chunk is half a
+/// MiB, so only a stalled mount or a bug in the buffer exchange takes this long.
+const STALL_LIMIT: Duration = Duration::from_secs(30);
 
 /// Files smaller than this are read in place, which costs less than starting threads.
-pub(crate) const MIN_FILE_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MIN_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A chunk of file data at `buf[HEAD_BYTES..HEAD_BYTES + len]`.
 #[derive(Debug)]
@@ -89,16 +101,23 @@ fn read_full_at(file: &File, dst: &mut [u8], offset: u64) -> io::Result<usize> {
 
 /// A buffer for the next chunk: one the consumer gave back, a new one while the helper is
 /// under its quota, or else the next one the consumer returns. `None` when the consumer left.
+/// The consumer returns an empty `Vec` for a buffer it had to grow or drop, and the helper
+/// makes a new one in its place, so a helper never runs out of buffers.
 fn take_buffer(returned: &Receiver<Vec<u8>>, made: &mut usize) -> Option<Vec<u8>> {
-    match returned.try_recv() {
-        Ok(buf) => Some(buf),
-        Err(TryRecvError::Disconnected) => None,
+    let given = match returned.try_recv() {
+        Ok(buf) => buf,
+        Err(TryRecvError::Disconnected) => return None,
         Err(TryRecvError::Empty) if *made < DEPTH + 1 => {
             *made += 1;
-            Some(vec![0; BUFFER_BYTES])
+            Vec::new()
         }
-        Err(TryRecvError::Empty) => returned.recv().ok(),
-    }
+        Err(TryRecvError::Empty) => returned.recv().ok()?,
+    };
+    Some(if given.len() == BUFFER_BYTES {
+        given
+    } else {
+        vec![0; BUFFER_BYTES]
+    })
 }
 
 fn run_helper(job: &Job, lane: usize, chunks: &SyncSender<Message>, returned: &Receiver<Vec<u8>>) {
@@ -141,7 +160,12 @@ impl Prefetcher {
         assert!(base < end, "there is something to read");
         let total = usize::try_from((end - base).div_ceil(CHUNK_BYTES as u64)).unwrap_or(0);
         assert!(total > 0);
-        let helpers = HELPERS.min(total);
+        let wanted = if end - base < BIG_FILE_BYTES {
+            HELPERS_SMALL
+        } else {
+            HELPERS
+        };
+        let helpers = wanted.min(total);
         let mut lanes = Vec::with_capacity(helpers);
         let mut handles = Vec::with_capacity(helpers);
         for lane in 0..helpers {
@@ -178,10 +202,20 @@ impl Prefetcher {
             return Ok(None);
         }
         let lane = self.next % self.lanes.len();
-        let Ok(message) = self.lanes[lane].chunks.recv() else {
-            // The helper stopped early, because the file got shorter.
-            self.next = self.total;
-            return Ok(None);
+        let message = match self.lanes[lane].chunks.recv_timeout(STALL_LIMIT) {
+            Ok(message) => message,
+            Err(RecvTimeoutError::Disconnected) => {
+                // The helper stopped early, because the file got shorter.
+                self.next = self.total;
+                return Ok(None);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                self.next = self.total;
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "read-ahead made no progress",
+                ));
+            }
         };
         self.next += 1;
         let chunk = message?;
@@ -196,12 +230,21 @@ impl Prefetcher {
         self.next >= self.total
     }
 
-    /// Hands a used buffer back to the helper that made it. A buffer of another size is
-    /// dropped.
+    /// Hands a used buffer back to the helper that made it, so the helper keeps its quota
+    /// of buffers. A buffer that is no longer the right size goes back as an empty `Vec`,
+    /// and the helper makes a new one.
     pub fn recycle(&self, lane: usize, buf: Vec<u8>) {
-        if buf.len() == BUFFER_BYTES {
-            self.lanes[lane].returns.try_send(buf).ok();
-        }
+        let buf = if buf.len() == BUFFER_BYTES {
+            buf
+        } else {
+            Vec::new()
+        };
+        // A helper that has read its last chunk has left, and its queue is closed.
+        let sent = self.lanes[lane].returns.try_send(buf);
+        assert!(
+            !matches!(sent, Err(TrySendError::Full(_))),
+            "a lane holds at most its quota of buffers"
+        );
     }
 }
 

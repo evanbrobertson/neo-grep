@@ -9,7 +9,7 @@ use neog_common::{BinaryMode, SearchConfig, SearchFastPath};
 
 use crate::support::{Run, config, run_file, scratch};
 
-/// A little more than the 32 MiB threshold.
+/// Well above the 16 MiB read-ahead threshold.
 const FILE_BYTES: usize = 33 * 1024 * 1024 + 4099;
 
 struct Rng(u64);
@@ -23,18 +23,18 @@ impl Rng {
     }
 }
 
-/// Lines of mixed length with a needle now and then, one line of 1.5 MiB so that it spans
-/// chunks, and no final terminator when `unterminated`.
+/// Lines of mixed length with a needle now and then, a few lines of over a MiB so that they
+/// span chunks, and no final terminator when `unterminated`.
 fn corpus(unterminated: bool) -> Vec<u8> {
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut data = Vec::with_capacity(FILE_BYTES + 4096);
-    let mut long_done = false;
+    let mut next_long = 4 * 1024 * 1024;
     while data.len() < FILE_BYTES {
         let roll = rng.next();
         let len = usize::try_from(roll % 200).unwrap_or(0);
-        if !long_done && data.len() > 12 * 1024 * 1024 {
-            long_done = true;
-            data.extend(std::iter::repeat_n(b'x', 1_500_000));
+        if data.len() > next_long {
+            next_long += 5 * 1024 * 1024 + 4099;
+            data.extend(std::iter::repeat_n(b'x', 1_200_000 + next_long % 7919));
             data.extend_from_slice(b" needle-in-the-long-line\n");
             continue;
         }
@@ -80,7 +80,7 @@ fn summary(run: &Run) -> Summary {
 
 fn assert_same(cfg: &SearchConfig, data: &[u8], name: &str, implicit: bool) {
     assert!(
-        data.len() > 32 * 1024 * 1024,
+        data.len() > 16 * 1024 * 1024,
         "the file is above the threshold"
     );
     let path = write(name, data);
@@ -174,4 +174,16 @@ fn trailing_context_and_inversion_agree() {
     invert.invert_match = true;
     invert.fast_path = SearchFastPath::InvertBulk;
     assert_same(&invert, &data, "invert-bulk", false);
+}
+
+#[test]
+fn a_file_that_gets_three_helpers_agrees() {
+    let mut data = corpus(false);
+    let again = data.clone();
+    data.extend_from_slice(&again);
+    assert!(data.len() > 64 * 1024 * 1024);
+    data[50 * 1024 * 1024 + 3] = 0;
+    let mut cfg = config(&["needle"]);
+    cfg.binary_mode = BinaryMode::Convert;
+    assert_same(&cfg, &data, "three-helpers", false);
 }

@@ -17,15 +17,25 @@ pub struct LinePrefilter {
     term: u8,
 }
 
-/// Collects the literals that every match of `hir` must contain.
-fn collect_required<'h>(hir: &'h Hir, out: &mut Vec<&'h [u8]>) {
+/// A literal every match contains, and whether every match starts with it.
+type Required<'h> = (&'h [u8], bool);
+
+/// Collects the literals that every match of `hir` must contain. `leading` is true while
+/// nothing that consumes input comes before `hir` in the match.
+fn collect_required<'h>(hir: &'h Hir, leading: bool, out: &mut Vec<Required<'h>>) {
     match hir.kind() {
-        HirKind::Literal(literal) => out.push(&literal.0),
-        HirKind::Capture(capture) => collect_required(&capture.sub, out),
+        HirKind::Literal(literal) => out.push((&literal.0, leading)),
+        HirKind::Capture(capture) => collect_required(&capture.sub, leading, out),
         HirKind::Repetition(repetition) if repetition.min >= 1 => {
-            collect_required(&repetition.sub, out);
+            collect_required(&repetition.sub, leading, out);
         }
-        HirKind::Concat(subs) => subs.iter().for_each(|sub| collect_required(sub, out)),
+        HirKind::Concat(subs) => {
+            let mut leading = leading;
+            for sub in subs {
+                collect_required(sub, leading, out);
+                leading &= matches!(sub.kind(), HirKind::Look(_) | HirKind::Empty);
+            }
+        }
         HirKind::Empty
         | HirKind::Class(_)
         | HirKind::Look(_)
@@ -40,13 +50,21 @@ impl LinePrefilter {
     /// `term`.
     pub fn new(hir: &Hir, term: u8) -> Option<Self> {
         let mut required = Vec::new();
-        collect_required(hir, &mut required);
-        let best = required.into_iter().max_by_key(|literal| literal.len())?;
+        collect_required(hir, true, &mut required);
+        let (best, leading) = required
+            .into_iter()
+            .max_by_key(|(literal, _)| literal.len())?;
         assert!(!best.contains(&term), "a match never holds the terminator");
-        (best.len() >= MIN_LITERAL_BYTES).then(|| Self {
-            finder: memmem::Finder::new(best).into_owned(),
+        // `regex-automata` already skips ahead to a literal that starts every match.
+        (best.len() >= MIN_LITERAL_BYTES && !leading).then(|| Self::with_needle(best, term))
+    }
+
+    fn with_needle(needle: &[u8], term: u8) -> Self {
+        assert!(!needle.is_empty() && !needle.contains(&term));
+        Self {
+            finder: memmem::Finder::new(needle).into_owned(),
             term,
-        })
+        }
     }
 
     /// The literal the prefilter looks for.
@@ -93,12 +111,14 @@ mod tests {
         assert_eq!(needle("[A-Z][a-z]+Error"), Some(b"Error".to_vec()));
         assert_eq!(needle("fn [a-z_]+_handler"), Some(b"_handler".to_vec()));
         assert_eq!(needle("(GET|POST) /api/v[0-9]"), Some(b" /api/v".to_vec()));
-        assert_eq!(needle("(?:abcd)+x"), Some(b"abcd".to_vec()));
+        assert_eq!(needle("x(?:abcd)+"), Some(b"abcd".to_vec()));
     }
 
     #[test]
-    fn skips_optional_alternative_and_short_literals() {
-        assert_eq!(needle("(?:abcd)?xyz"), Some(b"xyz".to_vec()));
+    fn skips_optional_alternative_short_and_leading_literals() {
+        assert_eq!(needle("[0-9](?:abcd)?xyz"), Some(b"xyz".to_vec()));
+        assert_eq!(needle("xyz[0-9]"), None);
+        assert_eq!(needle("\\bxyz[0-9]"), None);
         assert_eq!(needle("abcd|efgh"), None);
         assert_eq!(needle("[0-9]+\\.[0-9]+"), None);
         assert_eq!(needle("(?i)error"), None);
@@ -107,8 +127,7 @@ mod tests {
     #[test]
     fn widens_a_hit_to_its_line_but_not_before_at() {
         let hay = b"aa\nxxfoo yy\nbb foo\nzz";
-        let filter =
-            LinePrefilter::new(&ParserBuilder::new().build().parse("foo").unwrap(), b'\n').unwrap();
+        let filter = LinePrefilter::with_needle(b"foo", b'\n');
         assert_eq!(filter.next_line(hay, 0, 0), Some((3, 11)));
         assert_eq!(filter.next_line(hay, 5, 5), Some((5, 11)));
         assert_eq!(filter.next_line(hay, 0, 12), Some((12, 18)));

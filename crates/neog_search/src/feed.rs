@@ -74,9 +74,9 @@ pub(crate) enum Window {
 enum Prefetch {
     /// Every read is a `read()` on the calling thread.
     Off,
-    /// Helpers start on the first refill after the encoding is known, when the file is at
-    /// least this many bytes.
-    Wanted(u64),
+    /// Helpers already read from byte `READ_CHUNK_BYTES` on, where the first `read()` of a
+    /// regular file ends. The first refill checks that it did.
+    Armed(Box<Prefetcher>),
     /// Helpers are reading.
     Running(Box<Prefetcher>),
 }
@@ -161,11 +161,22 @@ impl<'a, 'r> Feed<'a, 'r> {
         }
     }
 
-    /// Lets helper threads read a file of at least `min_bytes` ahead of the search. It
-    /// changes nothing for a reader, a decoded input, or a file that is not regular.
+    /// Starts helper threads that read a file of at least `min_bytes` ahead of the search.
+    /// It changes nothing for a reader, a decoded input, or a file that is not regular.
     pub fn allow_prefetch(&mut self, min_bytes: u64) {
-        if self.source.is_file() && !self.eof {
-            self.prefetch = Prefetch::Wanted(min_bytes);
+        let Source::File(file) = &self.source else {
+            return;
+        };
+        let first = READ_CHUNK_BYTES as u64;
+        let Ok(meta) = file.metadata() else {
+            return;
+        };
+        let end = meta.len();
+        if self.eof || !meta.is_file() || end < min_bytes.max(first + 1) {
+            return;
+        }
+        if let Ok(prefetcher) = Prefetcher::start(file, first, end) {
+            self.prefetch = Prefetch::Armed(Box::new(prefetcher));
         }
     }
 
@@ -174,43 +185,27 @@ impl<'a, 'r> Feed<'a, 'r> {
         self.clean
     }
 
-    /// True when the next refill comes from the helpers. Starts them the first time the
-    /// file proves worth it.
+    /// True when the next refill comes from the helpers. The first call after the first
+    /// read checks that the helpers start where that read ended, and stops them if not.
     pub fn prefetching(&mut self) -> bool {
-        match self.prefetch {
+        match std::mem::replace(&mut self.prefetch, Prefetch::Off) {
             Prefetch::Off => false,
-            Prefetch::Running(_) => true,
-            Prefetch::Wanted(min_bytes) => {
-                if !self.started || self.eof {
-                    return false;
-                }
-                if self.decoder.is_some() || self.filled == 0 {
-                    self.prefetch = Prefetch::Off;
-                    return false;
-                }
-                self.start_prefetch(min_bytes)
-            }
-        }
-    }
-
-    fn start_prefetch(&mut self, min_bytes: u64) -> bool {
-        self.prefetch = Prefetch::Off;
-        let Source::File(file) = &self.source else {
-            return false;
-        };
-        let Ok(meta) = file.metadata() else {
-            return false;
-        };
-        let end = meta.len();
-        if !meta.is_file() || end < min_bytes || end <= self.raw_pos {
-            return false;
-        }
-        match Prefetcher::start(file, self.raw_pos, end) {
-            Ok(prefetcher) => {
-                self.prefetch = Prefetch::Running(Box::new(prefetcher));
+            Prefetch::Running(prefetcher) => {
+                self.prefetch = Prefetch::Running(prefetcher);
                 true
             }
-            Err(_) => false,
+            Prefetch::Armed(prefetcher) => {
+                if !self.started {
+                    self.prefetch = Prefetch::Armed(prefetcher);
+                    return false;
+                }
+                let aligned =
+                    !self.eof && self.decoder.is_none() && self.raw_pos == READ_CHUNK_BYTES as u64;
+                if aligned {
+                    self.prefetch = Prefetch::Running(prefetcher);
+                }
+                aligned
+            }
         }
     }
 
