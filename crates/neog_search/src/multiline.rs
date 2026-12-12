@@ -1,0 +1,175 @@
+//! `-U`: the whole file is one haystack, and a match can cover several lines.
+//!
+//! A match is widened to whole lines. Each line becomes one batch record with the match
+//! spans clipped to it. The records after the first line of a match carry
+//! `LINE_FLAG_CONTINUATION`, so a printer can tell one match from several.
+
+use memchr::memchr;
+use neog_common::limits::BINARY_SNIFF_WINDOW_BYTES;
+use neog_common::{BinaryMode, FileOffset, OutputSink, PrinterSink};
+use neog_regex::{EngineOps, MatchRange};
+
+use crate::core::Core;
+use crate::emit::{Region, Role};
+use crate::error::SearchError;
+use crate::feed::Feed;
+use crate::lines::{line_end_after, line_start_before};
+use crate::spans::SpanIter;
+
+impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
+    /// Reads the whole input and searches it as one buffer.
+    pub fn run_multiline(&mut self, feed: &mut Feed<'_, '_>) -> Result<(), SearchError> {
+        feed.read_all()?;
+        let len = feed.filled;
+        feed.consumed = len;
+        if len == 0 {
+            return Ok(());
+        }
+        let buf = &feed.buf[..len];
+        if self.sniff_first_window(buf) {
+            return Ok(());
+        }
+        self.search_regions(buf)?;
+        self.flush_batch(buf)
+    }
+
+    /// Looks for NUL in the first 64 KiB, like `rg` does for a slice search. Nothing is
+    /// converted, since the buffer is searched as it is.
+    fn sniff_first_window(&mut self, buf: &[u8]) -> bool {
+        let mode = self.st.binary_mode;
+        if mode == BinaryMode::Text {
+            return false;
+        }
+        let window = &buf[..buf.len().min(BINARY_SNIFF_WINDOW_BYTES)];
+        let Some(index) = memchr(0, window) else {
+            return false;
+        };
+        self.note_binary(index as u64)
+    }
+
+    /// Records the first NUL at `index` bytes in. Returns true when the search must stop.
+    #[cold]
+    #[inline(never)]
+    fn note_binary(&mut self, index: u64) -> bool {
+        if self.st.binary_offset.is_none() {
+            let offset = self.st.abs_base + index;
+            self.st.binary_offset = Some(offset);
+            if self.st.binary_mode == BinaryMode::Convert {
+                self.printer.on_binary_detected(FileOffset(offset));
+            }
+        }
+        if self.st.binary_mode == BinaryMode::Quit {
+            self.st.stop = true;
+        }
+        self.st.stop
+    }
+
+    /// Finds each match, widens it to lines, and handles the lines between matches.
+    fn search_regions(&mut self, buf: &[u8]) -> Result<(), SearchError> {
+        let len = buf.len();
+        self.engine.begin_window(buf, self.scratch);
+        let term = self.plan.line_term;
+        let mut cursor = 0;
+        while cursor < len {
+            if self.st.stop {
+                return Ok(());
+            }
+            if self.st.limit_hit {
+                return self.trail(buf, cursor, len);
+            }
+            let Some(found) = self.engine.find_next_match(buf, cursor, self.scratch) else {
+                break;
+            };
+            if found.is_empty() && found.start == len && buf[len - 1] == term {
+                break;
+            }
+            let line_start = line_start_before(buf, cursor, found.start, term);
+            let line_end = if found.end > found.start && buf[found.end - 1] == term {
+                found.end
+            } else {
+                line_end_after(buf, found.end, len, term)
+            };
+            let reached = self.walk_gap(buf, cursor, line_start)?;
+            if reached < line_start || self.st.limit_hit || self.st.stop {
+                cursor = reached;
+                continue;
+            }
+            self.hit_region(buf, (line_start, line_end), found)?;
+            cursor = line_end;
+        }
+        self.finish_range(buf, cursor, len)
+    }
+
+    /// Handles the lines of one multi-line match.
+    fn hit_region(
+        &mut self,
+        buf: &[u8],
+        region: (usize, usize),
+        found: MatchRange,
+    ) -> Result<(), SearchError> {
+        let (start, end) = region;
+        if self.region_stops_on_binary(buf, start, end) {
+            return Ok(());
+        }
+        if self.plan.invert {
+            let mut position = start;
+            while position < end && !self.st.stop {
+                let next = line_end_after(buf, position, end, self.plan.line_term);
+                self.nonsunk_line(buf, position, next)?;
+                position = next;
+            }
+            return Ok(());
+        }
+        self.emit_region(buf, region, found)
+    }
+
+    /// A match that contains NUL past the first window: `Quit` stops, `Convert` notes it.
+    fn region_stops_on_binary(&mut self, buf: &[u8], start: usize, end: usize) -> bool {
+        if self.st.binary_mode == BinaryMode::Text || self.st.binary_offset.is_some() {
+            return self.st.stop;
+        }
+        match memchr(0, &buf[start..end]) {
+            Some(index) => self.note_binary((start + index) as u64),
+            None => false,
+        }
+    }
+
+    /// Writes the lines of the region as sunk lines, with the context before them.
+    fn emit_region(
+        &mut self,
+        buf: &[u8],
+        region: (usize, usize),
+        found: MatchRange,
+    ) -> Result<(), SearchError> {
+        let (start, end) = region;
+        if self.suppress_after_binary() {
+            return Ok(());
+        }
+        self.before_context(buf, start)?;
+        let mut state = Region {
+            iter: SpanIter::seeded(found, self.plan.crlf),
+            pending: None,
+            hay: &buf[..end],
+        };
+        let term = self.plan.line_term;
+        let mut position = start;
+        let mut total = 0_u64;
+        let mut lines = 0_u64;
+        while position < end {
+            let next = line_end_after(buf, position, end, term);
+            let line = self.line_at(buf, position, next);
+            let role = Role {
+                continuation: position != start,
+                ..Role::MATCH
+            };
+            total += self.emit_region_line(buf, line, role, &mut state)?;
+            self.line_done(next);
+            lines += 1;
+            position = next;
+        }
+        self.stats.record_matched_line(total);
+        self.stats.matched_lines += lines - 1;
+        self.finish_sunk(end);
+        Ok(())
+    }
+}

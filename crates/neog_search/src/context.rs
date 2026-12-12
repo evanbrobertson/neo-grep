@@ -1,0 +1,295 @@
+//! Emitting sunk lines and context: before-context, after-context, `-m`, and the ring.
+//!
+//! A sunk line is one the printer shows as a match: a matching line, or a non-matching
+//! line under `-v`. Context lines are the lines around them.
+
+use neog_common::{BinaryMode, OutputSink, PrinterSink};
+use neog_regex::{EngineOps, MatchRange};
+
+use crate::core::Core;
+use crate::emit::{Line, Role};
+use crate::error::SearchError;
+use crate::lines::{count_terminators, line_end_after, preceding_lines};
+
+impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
+    /// Outputs a sunk line `[start, end)`, with the context before it, and updates `-m`.
+    /// `first` is the first match in the line, `None` under `-v`.
+    pub fn emit_sunk(
+        &mut self,
+        buf: &[u8],
+        line: (usize, usize),
+        first: Option<MatchRange>,
+    ) -> Result<(), SearchError> {
+        let (start, end) = line;
+        assert!(start < end && end <= buf.len());
+        if self.suppress_after_binary() {
+            return Ok(());
+        }
+        self.before_context(buf, start)?;
+        let located = self.line_at(buf, start, end);
+        let spans = if self.plan.emit_lines {
+            self.emit_match_line(buf, located, first)?
+        } else {
+            self.count_spans(buf, located, first)
+        };
+        self.stats.record_matched_line(spans);
+        self.line_done(end);
+        self.finish_sunk(end);
+        Ok(())
+    }
+
+    /// Marks the sunk line that ends at `end` as shown and updates `-A` and `-m`.
+    pub fn finish_sunk(&mut self, end: usize) {
+        self.st.visited_abs = self.st.abs_base + end as u64;
+        self.st.has_sunk = true;
+        self.st.has_matched = true;
+        self.st.sunk_total += 1;
+        self.after_sunk(end);
+    }
+
+    /// A line that holds a match while `-v` is on: context at best, never output as a match.
+    pub fn nonsunk_line(
+        &mut self,
+        buf: &[u8],
+        start: usize,
+        end: usize,
+    ) -> Result<(), SearchError> {
+        let plan = self.plan;
+        if self.st.after_left > 0 || plan.passthru {
+            self.emit_context(buf, start, end)?;
+            self.st.after_left = self.st.after_left.saturating_sub(1);
+        }
+        if plan.stop_on_nonmatch && self.st.has_matched {
+            self.stop_at(end);
+        }
+        Ok(())
+    }
+
+    /// Ends the search. `end` is where the last examined line ends, which is what `rg`
+    /// reports as the bytes searched.
+    pub fn stop_at(&mut self, end: usize) {
+        self.st.stop = true;
+        self.st.stopped_at = Some(self.st.abs_base + end as u64);
+    }
+
+    /// Updates the after-context and `-m` state once a sunk line ending at `end` is written.
+    fn after_sunk(&mut self, end: usize) {
+        let plan = self.plan;
+        if plan.quit_on_first {
+            self.stop_at(end);
+        }
+        if self.st.limit_hit {
+            return;
+        }
+        self.st.after_left = plan.after;
+        if plan
+            .max_count
+            .is_some_and(|limit| self.st.sunk_total >= limit)
+        {
+            self.st.limit_hit = true;
+            self.st.trail_left = plan.after;
+            if plan.after == 0 && !plan.passthru {
+                self.stop_at(end);
+            }
+        }
+    }
+
+    /// Under `--binary`, a printer that wants to stop sees its first match counted and then
+    /// the search ends.
+    pub fn suppress_after_binary(&mut self) -> bool {
+        if self.st.binary_mode != BinaryMode::Convert
+            || self.st.binary_offset.is_none()
+            || !self.printer.stop_after_binary_match()
+        {
+            return false;
+        }
+        self.stats.record_matched_line(1);
+        self.st.stop = true;
+        true
+    }
+
+    /// Outputs a context line `[start, end)`. Under `-v` it carries its matches.
+    pub fn emit_context(
+        &mut self,
+        buf: &[u8],
+        start: usize,
+        end: usize,
+    ) -> Result<(), SearchError> {
+        assert!(start < end && end <= buf.len());
+        let first = if self.plan.invert {
+            self.first_match(buf, start, end)
+        } else {
+            None
+        };
+        let located = self.line_at(buf, start, end);
+        self.emit_batched(buf, located, Role::CONTEXT, first)?;
+        self.line_done(end);
+        self.st.visited_abs = self.st.abs_base + end as u64;
+        self.st.has_sunk = true;
+        Ok(())
+    }
+
+    /// The first match in the line `[start, end)`, relative to the buffer.
+    pub fn first_match(&mut self, buf: &[u8], start: usize, end: usize) -> Option<MatchRange> {
+        let content = &buf[start..end];
+        self.engine.begin_window(content, self.scratch);
+        let found = self.engine.find_next_match(content, 0, self.scratch)?;
+        Some(MatchRange::new(found.start + start, found.end + start))
+    }
+
+    /// Writes the lines after the `-m` limit: up to `-A` of them, or all under `--passthru`.
+    pub fn trail(&mut self, buf: &[u8], from: usize, to: usize) -> Result<(), SearchError> {
+        let plan = self.plan;
+        let mut position = from;
+        while position < to && !self.st.stop {
+            let end = line_end_after(buf, position, to, plan.line_term);
+            let tail = end - self.trailing_terminator(buf, position, end);
+            let hit = self.first_match(buf, position, tail);
+            if hit.is_some() != plan.invert && !plan.passthru {
+                self.emit_sunk(buf, (position, end), hit)?;
+            } else {
+                self.emit_context(buf, position, end)?;
+            }
+            position = end;
+            if !plan.passthru {
+                self.st.trail_left = self.st.trail_left.saturating_sub(1);
+                if self.st.trail_left == 0 {
+                    self.stop_at(end);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes a separator when a new group starts after a gap.
+    fn break_context(&mut self, buf: &[u8], group_start_abs: u64) -> Result<(), SearchError> {
+        if !self.plan.has_context() || !self.st.has_sunk || self.st.visited_abs >= group_start_abs {
+            return Ok(());
+        }
+        self.push_separator(buf)
+    }
+
+    /// Writes the up to `-B` lines before the sunk line at `start` that were not shown.
+    pub fn before_context(&mut self, buf: &[u8], start: usize) -> Result<(), SearchError> {
+        let plan = self.plan;
+        let line_start_abs = self.st.abs_base + start as u64;
+        if plan.before == 0 {
+            return self.break_context(buf, line_start_abs);
+        }
+        let floor = usize::try_from(self.st.visited_abs.saturating_sub(self.st.abs_base))
+            .unwrap_or(usize::MAX)
+            .min(start);
+        let (first, found) = preceding_lines(buf, floor, start, plan.before, plan.line_term);
+        let ring_from = if found < plan.before && first == 0 {
+            self.ring_lines_needed(plan.before - found)
+        } else {
+            None
+        };
+        let group_start = match ring_from {
+            Some(from) => self.st.ring_abs_start + from as u64,
+            None => self.st.abs_base + first as u64,
+        };
+        self.break_context(buf, group_start)?;
+        if let Some(from) = ring_from {
+            self.emit_ring(from)?;
+        }
+        let mut position = first;
+        while position < start {
+            let end = line_end_after(buf, position, start, plan.line_term);
+            self.emit_context(buf, position, end)?;
+            position = end;
+        }
+        Ok(())
+    }
+
+    /// Index in the ring where the last `wanted` unshown lines start, if any are kept.
+    fn ring_lines_needed(&self, wanted: u64) -> Option<usize> {
+        let ring = &*self.io.ring;
+        if ring.is_empty() || self.st.visited_abs >= self.st.abs_base {
+            return None;
+        }
+        let floor = usize::try_from(self.st.visited_abs.saturating_sub(self.st.ring_abs_start))
+            .unwrap_or(usize::MAX)
+            .min(ring.len());
+        let (from, found) = preceding_lines(ring, floor, ring.len(), wanted, self.plan.line_term);
+        (found > 0).then_some(from)
+    }
+
+    /// Writes ring lines from index `from` to the end of the ring as context.
+    #[cold]
+    #[inline(never)]
+    fn emit_ring(&mut self, from: usize) -> Result<(), SearchError> {
+        let ring = std::mem::take(&mut *self.io.ring);
+        // A separator may already wait in the batch. It comes before the ring lines, and an
+        // empty range is valid in any chunk.
+        if let Err(error) = self.flush_batch(&ring) {
+            *self.io.ring = ring;
+            return Err(error);
+        }
+        let term = self.plan.line_term;
+        let mut position = from;
+        while position < ring.len() {
+            let end = line_end_after(&ring, position, ring.len(), term);
+            let first = if self.plan.invert {
+                self.first_match(&ring, position, end)
+            } else {
+                None
+            };
+            let number =
+                C.then(|| self.st.ring_line_no + count_terminators(&ring[..position], term));
+            let line = Line {
+                start: position,
+                end,
+                abs: self.st.ring_abs_start + position as u64,
+                number,
+            };
+            let emitted = self.emit_batched(&ring, line, Role::CONTEXT, first);
+            if emitted.is_err() {
+                *self.io.ring = ring;
+                return emitted.map(|_| ());
+            }
+            position = end;
+        }
+        let flushed = self.flush_batch(&ring);
+        self.st.visited_abs = self.st.abs_base;
+        self.st.has_sunk = true;
+        *self.io.ring = ring;
+        flushed
+    }
+
+    /// Before the buffer compacts: settle the line count and keep the last `-B` unshown
+    /// lines in the ring, since compaction drops them from the buffer.
+    pub fn before_compaction(&mut self, buf: &[u8], consumed: usize) {
+        if C {
+            self.line_number_at(buf, consumed);
+        }
+        let plan = self.plan;
+        if plan.before == 0 {
+            return;
+        }
+        let abs_end = self.st.abs_base + consumed as u64;
+        let floor = usize::try_from(self.st.visited_abs.saturating_sub(self.st.abs_base))
+            .unwrap_or(usize::MAX)
+            .min(consumed);
+        let (first, found) = preceding_lines(buf, floor, consumed, plan.before, plan.line_term);
+        let keep_old = plan.before - found;
+        let old_start = self.old_ring_tail(keep_old);
+        self.io.ring.drain(..old_start);
+        self.io.ring.extend_from_slice(&buf[first..consumed]);
+        self.st.ring_abs_start = abs_end - self.io.ring.len() as u64;
+        if C {
+            let lines = count_terminators(self.io.ring, plan.line_term);
+            self.st.ring_line_no = self.st.line_no.saturating_sub(lines);
+        }
+    }
+
+    /// Where, in the old ring, the last `keep` lines not yet shown begin.
+    fn old_ring_tail(&self, keep: u64) -> usize {
+        let ring = &*self.io.ring;
+        let floor = usize::try_from(self.st.visited_abs.saturating_sub(self.st.ring_abs_start))
+            .unwrap_or(usize::MAX)
+            .min(ring.len());
+        let (from, _) = preceding_lines(ring, floor, ring.len(), keep, self.plan.line_term);
+        if keep == 0 { ring.len() } else { from }
+    }
+}

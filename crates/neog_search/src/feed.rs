@@ -1,0 +1,479 @@
+//! The buffered reader: fills the scan buffer, strips BOMs, decodes, and cuts windows.
+//!
+//! The scan buffer holds the bytes the search loops look at. When the input needs decoding,
+//! the raw bytes go through a staging buffer first and the scan buffer holds UTF-8.
+
+use std::fs::File;
+use std::io::{self, Read};
+
+use encoding_rs::{CoderResult, Decoder, Encoding, UTF_8};
+use memchr::{memchr, memrchr};
+use neog_common::limits::{
+    BINARY_SNIFF_WINDOW_BYTES, COMPACT_THRESHOLD_BYTES, MAX_LINE_BYTES, MAX_MULTILINE_FILE_BYTES,
+    READ_CHUNK_BYTES,
+};
+
+use crate::error::SearchError;
+use crate::plan::EncodingPlan;
+
+/// Where the bytes come from.
+pub(crate) enum Source<'r> {
+    /// An open file, read until `read` returns 0.
+    File(File),
+    /// Standard input.
+    Stdin,
+    /// Any other reader, such as a decompressor or a `--pre` command's output.
+    Reader(&'r mut dyn Read),
+}
+
+impl Source<'_> {
+    fn read(&mut self, dst: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::File(file) => file.read(dst),
+            Self::Stdin => io::stdin().read(dst),
+            Self::Reader(reader) => reader.read(dst),
+        }
+    }
+
+    /// Regular files return full reads until the end, so a window can wait for a full 64 KiB.
+    fn is_file(&self) -> bool {
+        matches!(self, Self::File(_))
+    }
+}
+
+/// Asks the kernel to read ahead. Linux only, once per file that fills its first chunk.
+#[cfg(target_os = "linux")]
+#[cold]
+#[inline(never)]
+fn advise_sequential(source: &Source<'_>) {
+    if let Source::File(file) = source {
+        rustix::fs::fadvise(file, 0, None, rustix::fs::Advice::Sequential).ok();
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+#[cold]
+#[inline(never)]
+fn advise_sequential(_source: &Source<'_>) {}
+
+/// What the buffer holds right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Window {
+    /// Complete lines in `[start, end)` to search, and the end of the range to sniff for NUL.
+    /// The sniff range reaches past `end` over the partial line that follows, as the reads of
+    /// `rg` do.
+    Ready(usize, usize, usize),
+    /// The buffer needs more bytes first.
+    NeedMore,
+    /// Every byte was consumed and the input ended.
+    Done,
+}
+
+/// The buffered, optionally decoding, reader of one file.
+pub(crate) struct Feed<'a, 'r> {
+    pub buf: &'a mut Vec<u8>,
+    pub filled: usize,
+    pub consumed: usize,
+    pub abs_base: u64,
+    other: &'a mut Vec<u8>,
+    source: Source<'r>,
+    decoder: Option<Decoder>,
+    raw_start: usize,
+    raw_end: usize,
+    raw_eof: bool,
+    budget_initial: u64,
+    budget_bytes: u64,
+    grow_limit_bytes: usize,
+    eof: bool,
+    wait_full: bool,
+    started: bool,
+    encoding: EncodingPlan,
+}
+
+impl<'a, 'r> Feed<'a, 'r> {
+    /// Builds a feed over `source`. The first buffer is the scan buffer. The second is the
+    /// staging buffer, used only when decoding. `max_bytes` caps the bytes searched.
+    pub fn new(
+        buffers: (&'a mut Vec<u8>, &'a mut Vec<u8>),
+        source: Source<'r>,
+        encoding: EncodingPlan,
+        max_bytes: Option<u64>,
+    ) -> Self {
+        let (buf, other) = buffers;
+        assert!(
+            buf.len() >= READ_CHUNK_BYTES,
+            "the scan buffer starts at the chunk size"
+        );
+        let budget = max_bytes.unwrap_or(u64::MAX);
+        let wait_full = source.is_file();
+        Self {
+            buf,
+            filled: 0,
+            consumed: 0,
+            abs_base: 0,
+            other,
+            source,
+            decoder: None,
+            raw_start: 0,
+            raw_end: 0,
+            raw_eof: false,
+            budget_initial: budget,
+            budget_bytes: budget,
+            grow_limit_bytes: MAX_LINE_BYTES,
+            eof: false,
+            wait_full,
+            started: false,
+            encoding,
+        }
+    }
+
+    /// Switches to reading the whole input into one buffer, as `-U` needs.
+    pub fn for_multiline(&mut self) {
+        self.grow_limit_bytes = MAX_MULTILINE_FILE_BYTES;
+        self.wait_full = false;
+        let cap = MAX_MULTILINE_FILE_BYTES as u64;
+        self.budget_bytes = self.budget_bytes.min(cap);
+        self.budget_initial = self.budget_initial.min(cap);
+    }
+
+    /// Reads until the input ends or the budget runs out.
+    pub fn read_all(&mut self) -> Result<(), SearchError> {
+        while !self.eof {
+            self.read_more()?;
+        }
+        Ok(())
+    }
+
+    /// Bytes of free room after the filled part of the buffer.
+    pub fn free(&self) -> usize {
+        self.buf.len() - self.filled
+    }
+
+    /// File offset one past the last byte the loops consumed.
+    pub fn consumed_offset(&self) -> u64 {
+        self.abs_base + self.consumed as u64
+    }
+
+    /// Puts the buffers back where the arena expects them.
+    pub fn finish(&mut self) {
+        if self.decoder.take().is_some() {
+            std::mem::swap(self.buf, self.other);
+        }
+    }
+
+    /// Decides which window the buffer can hand out next.
+    pub fn window(&self, term: u8) -> Window {
+        let avail = self.filled - self.consumed;
+        assert!(self.consumed <= self.filled && self.filled <= self.buf.len());
+        if avail == 0 {
+            return if self.eof {
+                Window::Done
+            } else {
+                Window::NeedMore
+            };
+        }
+        if self.wait_full && !self.eof && avail < BINARY_SNIFF_WINDOW_BYTES {
+            return Window::NeedMore;
+        }
+        let candidate = self.consumed + avail.min(BINARY_SNIFF_WINDOW_BYTES);
+        if candidate == self.filled && self.eof {
+            return Window::Ready(self.consumed, self.filled, self.filled);
+        }
+        if let Some(index) = memrchr(term, &self.buf[self.consumed..candidate]) {
+            return Window::Ready(self.consumed, self.consumed + index + 1, candidate);
+        }
+        if let Some(index) = memchr(term, &self.buf[candidate..self.filled]) {
+            let end = candidate + index + 1;
+            return Window::Ready(self.consumed, end, end);
+        }
+        if self.eof {
+            Window::Ready(self.consumed, self.filled, self.filled)
+        } else {
+            Window::NeedMore
+        }
+    }
+
+    /// True when free room is low enough that compaction should run before the next read.
+    pub fn wants_compaction(&self) -> bool {
+        self.free() < COMPACT_THRESHOLD_BYTES && self.consumed > 0
+    }
+
+    /// Moves the unconsumed tail to the front and returns how far everything moved.
+    pub fn compact(&mut self) -> usize {
+        let shift = self.consumed;
+        assert!(shift > 0 && shift <= self.filled);
+        self.buf.copy_within(shift..self.filled, 0);
+        self.filled -= shift;
+        self.consumed = 0;
+        self.abs_base += shift as u64;
+        shift
+    }
+
+    fn grow_if_full(&mut self) -> Result<(), SearchError> {
+        const MIN_FREE_BYTES: usize = 16;
+        if self.free() >= MIN_FREE_BYTES {
+            return Ok(());
+        }
+        let current = self.buf.len();
+        if current >= self.grow_limit_bytes {
+            return Err(SearchError::LineTooLong);
+        }
+        self.buf.resize((current * 2).min(self.grow_limit_bytes), 0);
+        assert!(self.free() >= MIN_FREE_BYTES);
+        Ok(())
+    }
+
+    /// Reads once, or decodes one more batch. Sets `eof` when the input ends.
+    pub fn read_more(&mut self) -> Result<(), SearchError> {
+        if !self.started {
+            self.started = true;
+            return self.first_read();
+        }
+        if self.decoder.is_some() {
+            return self.decode_more();
+        }
+        self.raw_read()
+    }
+
+    fn raw_read(&mut self) -> Result<(), SearchError> {
+        self.grow_if_full()?;
+        let want = self
+            .free()
+            .min(usize::try_from(self.budget_bytes).unwrap_or(usize::MAX));
+        if want == 0 {
+            self.eof = true;
+            return Ok(());
+        }
+        let start = self.filled;
+        let count = self
+            .source
+            .read(&mut self.buf[start..start + want])
+            .map_err(SearchError::Read)?;
+        self.filled += count;
+        self.budget_bytes -= count as u64;
+        self.eof = count == 0 || self.budget_bytes == 0;
+        if start == 0 && count == READ_CHUNK_BYTES && self.consumed == 0 {
+            advise_sequential(&self.source);
+        }
+        Ok(())
+    }
+
+    fn first_read(&mut self) -> Result<(), SearchError> {
+        if let EncodingPlan::Named(encoding) = self.encoding {
+            if encoding != UTF_8 {
+                return self.begin_decoding(encoding, 0);
+            }
+        }
+        self.raw_read()?;
+        if matches!(self.encoding, EncodingPlan::Raw) || self.filled == 0 {
+            return Ok(());
+        }
+        self.apply_bom()
+    }
+
+    /// Strips a UTF-8 BOM or switches to decoding when a UTF-16 BOM leads the first chunk.
+    #[cold]
+    #[inline(never)]
+    fn apply_bom(&mut self) -> Result<(), SearchError> {
+        let Some((encoding, bom_len)) = Encoding::for_bom(&self.buf[..self.filled]) else {
+            return Ok(());
+        };
+        if encoding == UTF_8 {
+            self.buf.copy_within(bom_len..self.filled, 0);
+            self.filled -= bom_len;
+            return Ok(());
+        }
+        if matches!(self.encoding, EncodingPlan::Named(_)) {
+            return Ok(());
+        }
+        let raw_len = self.filled;
+        self.filled = 0;
+        self.budget_bytes = self.budget_initial;
+        self.eof = false;
+        self.begin_decoding(encoding, raw_len)
+    }
+
+    /// Switches the feed to decoding. `raw_len` raw bytes already sit in the scan buffer.
+    #[cold]
+    #[inline(never)]
+    fn begin_decoding(
+        &mut self,
+        encoding: &'static Encoding,
+        raw_len: usize,
+    ) -> Result<(), SearchError> {
+        std::mem::swap(self.buf, self.other);
+        if self.buf.len() < READ_CHUNK_BYTES {
+            self.buf.resize(READ_CHUNK_BYTES, 0);
+        }
+        assert!(self.other.len() >= READ_CHUNK_BYTES);
+        self.decoder = Some(encoding.new_decoder_with_bom_removal());
+        self.raw_start = 0;
+        self.raw_end = raw_len;
+        self.raw_eof = false;
+        self.decode_more()
+    }
+
+    /// Pulls raw bytes into the staging buffer when it is empty.
+    fn refill_raw(&mut self) -> Result<(), SearchError> {
+        if self.raw_start < self.raw_end || self.raw_eof {
+            return Ok(());
+        }
+        let count = self
+            .source
+            .read(&mut self.other[..])
+            .map_err(SearchError::Read)?;
+        self.raw_start = 0;
+        self.raw_end = count;
+        self.raw_eof = count == 0;
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn decode_more(&mut self) -> Result<(), SearchError> {
+        loop {
+            self.refill_raw()?;
+            self.grow_if_full()?;
+            let limit = self
+                .free()
+                .min(usize::try_from(self.budget_bytes).unwrap_or(usize::MAX));
+            if limit == 0 {
+                self.eof = true;
+                return Ok(());
+            }
+            let Some(decoder) = self.decoder.as_mut() else {
+                return Ok(());
+            };
+            let end = self.filled + limit;
+            let (result, read, written, _) = decoder.decode_to_utf8(
+                &self.other[self.raw_start..self.raw_end],
+                &mut self.buf[self.filled..end],
+                self.raw_eof,
+            );
+            self.raw_start += read;
+            self.filled += written;
+            self.budget_bytes -= written as u64;
+            let finished = result == CoderResult::InputEmpty && self.raw_eof;
+            if finished || self.budget_bytes == 0 {
+                self.eof = true;
+                return Ok(());
+            }
+            if result == CoderResult::OutputFull || written > 0 {
+                return Ok(());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+
+    fn buffers() -> (Vec<u8>, Vec<u8>) {
+        (vec![0; READ_CHUNK_BYTES], vec![0; READ_CHUNK_BYTES])
+    }
+
+    fn drain(feed: &mut Feed<'_, '_>) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            match feed.window(b'\n') {
+                Window::Done => return out,
+                Window::NeedMore => feed.read_more().unwrap(),
+                Window::Ready(start, end, _) => {
+                    out.extend_from_slice(&feed.buf[start..end]);
+                    feed.consumed = end;
+                    if feed.wants_compaction() {
+                        feed.compact();
+                    }
+                }
+            }
+        }
+    }
+
+    fn run(bytes: &[u8], encoding: EncodingPlan, max: Option<u64>) -> Vec<u8> {
+        let (mut scan, mut stage) = buffers();
+        let mut cursor = Cursor::new(bytes.to_vec());
+        let source = Source::Reader(&mut cursor);
+        let mut feed = Feed::new((&mut scan, &mut stage), source, encoding, max);
+        let out = drain(&mut feed);
+        feed.finish();
+        out
+    }
+
+    #[test]
+    fn reads_everything_across_compactions() {
+        let mut data = Vec::new();
+        for index in 0..100_000_u32 {
+            data.extend_from_slice(format!("line {index}\n").as_bytes());
+        }
+        assert!(data.len() > 3 * READ_CHUNK_BYTES);
+        assert_eq!(run(&data, EncodingPlan::Raw, None), data);
+    }
+
+    #[test]
+    fn a_line_longer_than_the_buffer_grows_it() {
+        let mut data = vec![b'x'; 3 * READ_CHUNK_BYTES];
+        data.push(b'\n');
+        data.extend_from_slice(b"tail");
+        assert_eq!(run(&data, EncodingPlan::Raw, None), data);
+    }
+
+    #[test]
+    fn max_bytes_truncates() {
+        let data = b"one\ntwo\nthree\n".to_vec();
+        assert_eq!(run(&data, EncodingPlan::Raw, Some(6)), b"one\ntw".to_vec());
+        assert_eq!(run(&data, EncodingPlan::Raw, Some(0)), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn strips_a_utf8_bom_only_when_decoding_is_on() {
+        let data = b"\xEF\xBB\xBFhello\n".to_vec();
+        assert_eq!(run(&data, EncodingPlan::Auto, None), b"hello\n".to_vec());
+        assert_eq!(run(&data, EncodingPlan::Raw, None), data);
+    }
+
+    #[test]
+    fn decodes_utf16_with_a_bom() {
+        let mut little = vec![0xFF, 0xFE];
+        for unit in "h\u{e9}llo\n".encode_utf16() {
+            little.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(
+            run(&little, EncodingPlan::Auto, None),
+            "h\u{e9}llo\n".as_bytes()
+        );
+        let mut big = vec![0xFE, 0xFF];
+        for unit in "ab\n".encode_utf16() {
+            big.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(run(&big, EncodingPlan::Auto, None), b"ab\n".to_vec());
+        assert_eq!(run(&little, EncodingPlan::Raw, None), little);
+    }
+
+    #[test]
+    fn decodes_a_named_encoding() {
+        let latin1 = Encoding::for_label(b"latin1").unwrap();
+        let out = run(b"caf\xE9\n", EncodingPlan::Named(latin1), None);
+        assert_eq!(out, "caf\u{e9}\n".as_bytes());
+    }
+
+    #[test]
+    fn windows_snap_to_terminators() {
+        let (mut scan, mut stage) = buffers();
+        let mut data = vec![b'a'; 100];
+        data.push(b'\n');
+        data.extend_from_slice(b"partial");
+        let mut cursor = Cursor::new(data);
+        let source = Source::Reader(&mut cursor);
+        let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
+        assert_eq!(feed.window(b'\n'), Window::NeedMore);
+        feed.read_more().unwrap();
+        assert_eq!(feed.window(b'\n'), Window::Ready(0, 101, 108));
+        feed.consumed = 101;
+        assert_eq!(feed.window(b'\n'), Window::NeedMore);
+        feed.read_more().unwrap();
+        assert_eq!(feed.window(b'\n'), Window::Ready(101, 108, 108));
+    }
+}
