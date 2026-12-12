@@ -1,5 +1,7 @@
 //! Writing lines to the printer: the fused path, the batch path, and output flushing.
 
+use std::num::NonZeroU64;
+
 use neog_common::limits::{LINE_RECORD_SLAB_CAPACITY, MATCH_SPAN_SLAB_CAPACITY};
 use neog_common::{
     ByteOffset, FileOffset, LINE_FLAG_CONTINUATION, LINE_FLAG_FINAL, LINE_FLAG_HAS_CRLF, LineKind,
@@ -7,7 +9,7 @@ use neog_common::{
 };
 use neog_regex::{EngineOps, MatchRange};
 
-use crate::core::Core;
+use crate::core::{Core, buffer_index};
 use crate::error::SearchError;
 use crate::spans::{SpanIter, to_span};
 
@@ -24,17 +26,59 @@ pub(crate) struct Line {
     pub number: Option<u64>,
 }
 
-/// A line being appended to the batch: where its spans start and how many chunks it needed.
+/// A line being appended to the batch: where its spans start and whether it needed more
+/// than one record. It keeps buffer offsets in `u32`, which a buffer never exceeds, so it
+/// takes 32 bytes.
 #[derive(Debug)]
 pub(crate) struct BatchLine {
-    line: Line,
-    role: Role,
-    crlf: bool,
+    start: u32,
+    end: u32,
+    abs: u64,
+    number: Option<NonZeroU64>,
+    start_index: u32,
+    kind: LineKind,
+    flags: u8,
+}
+
+const _: () = assert!(size_of::<BatchLine>() <= 32);
+
+/// The line ends in `\r\n` under `--crlf`.
+const BATCH_CRLF: u8 = 1;
+/// The spans are relative to the start of the line, not the start of the haystack.
+const BATCH_BLOCK: u8 = 2;
+/// An earlier record of this line was already pushed.
+const BATCH_CONTINUED: u8 = 4;
+
+impl BatchLine {
+    fn crlf(&self) -> bool {
+        self.flags & BATCH_CRLF != 0
+    }
+
+    fn continued(&self) -> bool {
+        self.flags & BATCH_CONTINUED != 0
+    }
+
     /// Where the line starts in the haystack the spans are found in; 0 for a lone line.
-    base: usize,
-    start_index: usize,
-    chunk_index: u32,
-    count: u64,
+    fn base(&self) -> usize {
+        if self.flags & BATCH_BLOCK != 0 {
+            self.start as usize
+        } else {
+            0
+        }
+    }
+
+    fn role(&self) -> Role {
+        Role { kind: self.kind }
+    }
+
+    fn line(&self) -> Line {
+        Line {
+            start: self.start as usize,
+            end: self.end as usize,
+            abs: self.abs,
+            number: self.number.map(NonZeroU64::get),
+        }
+    }
 }
 
 /// How a batched line is labelled.
@@ -64,10 +108,10 @@ fn relative(range: MatchRange, line_start: usize) -> MatchRange {
     MatchRange::new(range.start - line_start, range.end - line_start)
 }
 
-/// Flags for chunk number `chunk_index` of a line.
-fn chunk_flags(chunk_index: u32, last: bool, crlf_terminated: bool) -> u8 {
+/// Flags for a chunk of a line, which is a continuation unless it is the first.
+fn chunk_flags(continued: bool, last: bool, crlf_terminated: bool) -> u8 {
     let mut flags = 0;
-    if chunk_index > 0 {
+    if continued {
         flags |= LINE_FLAG_CONTINUATION;
     }
     if last {
@@ -79,16 +123,16 @@ fn chunk_flags(chunk_index: u32, last: bool, crlf_terminated: bool) -> u8 {
     flags
 }
 
-impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
+impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
     /// Counts line terminators up to `start` and returns the number of the line there.
     pub fn line_number_at(&mut self, buf: &[u8], start: usize) -> Option<u64> {
         if !C {
             return None;
         }
-        assert!(self.st.count_pos <= start && start <= buf.len());
-        let gap = &buf[self.st.count_pos..start];
+        assert!(self.st.count_at() <= start && start <= buf.len());
+        let gap = &buf[self.st.count_at()..start];
         self.st.line_no += crate::lines::count_terminators(gap, self.plan.line_term);
-        self.st.count_pos = start;
+        self.st.count_pos = buffer_index(start);
         Some(self.st.line_no)
     }
 
@@ -96,7 +140,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     pub fn line_done(&mut self, end: usize) {
         if C {
             self.st.line_no += 1;
-            self.st.count_pos = end;
+            self.st.count_pos = buffer_index(end);
         }
     }
 
@@ -111,7 +155,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     }
 
     fn crlf_terminated(&self, chunk: &[u8], line: Line) -> bool {
-        self.plan.crlf && chunk[line.start..line.end].ends_with(b"\r\n")
+        self.plan.crlf() && chunk[line.start..line.end].ends_with(b"\r\n")
     }
 
     /// Appends the capture groups of the match `next_match` just returned, relative to `base`.
@@ -170,21 +214,21 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         self.io.spans.clear();
         self.io.captures.clear();
         let Some(found) = first else {
-            self.write_chunk(haystack, line, None, chunk_flags(0, true, crlf))?;
+            self.write_chunk(haystack, line, None, chunk_flags(false, true, crlf))?;
             return Ok(0);
         };
         if !self.spans_needed {
-            self.write_chunk(haystack, line, None, chunk_flags(0, true, crlf))?;
+            self.write_chunk(haystack, line, None, chunk_flags(false, true, crlf))?;
             return Ok(1);
         }
-        let captures = self.plan.need_captures;
+        let captures = self.plan.need_captures();
         let mut iter = if captures {
-            SpanIter::new(self.plan.crlf)
+            SpanIter::new(self.plan.crlf())
         } else {
-            SpanIter::seeded(relative(found, line.start), self.plan.crlf)
+            SpanIter::seeded(relative(found, line.start), self.plan.crlf())
         };
         let mut chunk_first: Option<MatchSpan> = None;
-        let mut chunk_index = 0_u32;
+        let mut continued = false;
         let mut count = 0_u64;
         while let Some(range) = iter.next_match(self.engine, self.scratch, haystack, captures) {
             count += 1;
@@ -192,11 +236,11 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             if chunk_first.is_none() {
                 chunk_first = Some(span);
             } else if self.io.spans.len() == MATCH_SPAN_SLAB_CAPACITY {
-                let flags = chunk_flags(chunk_index, false, crlf);
+                let flags = chunk_flags(continued, false, crlf);
                 self.write_chunk(haystack, line, chunk_first, flags)?;
                 self.io.spans.clear();
                 self.io.captures.clear();
-                chunk_index += 1;
+                continued = true;
                 chunk_first = Some(span);
             } else {
                 self.io.spans.push(span);
@@ -205,7 +249,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
                 self.push_group_slots(range, 0);
             }
         }
-        let flags = chunk_flags(chunk_index, true, crlf);
+        let flags = chunk_flags(continued, true, crlf);
         self.write_chunk(haystack, line, chunk_first, flags)?;
         Ok(self.floor_count(count))
     }
@@ -218,7 +262,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             return 0;
         };
         let haystack = &chunk[line.start..line.end];
-        let mut iter = SpanIter::seeded(relative(found, line.start), self.plan.crlf);
+        let mut iter = SpanIter::seeded(relative(found, line.start), self.plan.crlf());
         let mut count = 0_u64;
         while iter
             .next_match(self.engine, self.scratch, haystack, false)
@@ -271,26 +315,27 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         range: MatchRange,
     ) -> Result<(), SearchError> {
         if self.io.spans.len() == MATCH_SPAN_SLAB_CAPACITY {
-            let flags = chunk_flags(batch.chunk_index, false, batch.crlf);
-            let in_chunk = self.io.spans.len() - batch.start_index;
-            self.push_record(batch.line, batch.role, (batch.start_index, in_chunk), flags);
+            let flags = chunk_flags(batch.continued(), false, batch.crlf());
+            let in_chunk = self.io.spans.len() - batch.start_index as usize;
+            let spans = (batch.start_index as usize, in_chunk);
+            self.push_record(batch.line(), batch.role(), spans, flags);
             self.flush_batch(chunk)?;
             batch.start_index = 0;
-            batch.chunk_index += 1;
+            batch.flags |= BATCH_CONTINUED;
         }
-        self.io.spans.push(to_span(relative(range, batch.base)));
-        if self.plan.need_captures {
-            self.push_group_slots(range, batch.base);
+        self.io.spans.push(to_span(relative(range, batch.base())));
+        if self.plan.need_captures() {
+            self.push_group_slots(range, batch.base());
         }
-        batch.count += 1;
         Ok(())
     }
 
     /// Closes the line's last record.
     fn finish_batch_line(&mut self, batch: &BatchLine) {
-        let flags = chunk_flags(batch.chunk_index, true, batch.crlf);
-        let in_chunk = self.io.spans.len() - batch.start_index;
-        self.push_record(batch.line, batch.role, (batch.start_index, in_chunk), flags);
+        let flags = chunk_flags(batch.continued(), true, batch.crlf());
+        let in_chunk = self.io.spans.len() - batch.start_index as usize;
+        let spans = (batch.start_index as usize, in_chunk);
+        self.push_record(batch.line(), batch.role(), spans, flags);
     }
 
     /// Starts batching `line`, flushing first when the record slab is full.
@@ -304,13 +349,13 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             self.flush_batch(chunk)?;
         }
         Ok(BatchLine {
-            line,
-            role,
-            crlf: self.crlf_terminated(chunk, line),
-            base: 0,
-            start_index: self.io.spans.len(),
-            chunk_index: 0,
-            count: 0,
+            start: byte_offset(line.start).0,
+            end: byte_offset(line.end).0,
+            abs: line.abs,
+            number: line.number.and_then(NonZeroU64::new),
+            start_index: u32::try_from(self.io.spans.len()).unwrap_or(u32::MAX),
+            kind: role.kind,
+            flags: u8::from(self.crlf_terminated(chunk, line)) * BATCH_CRLF,
         })
     }
 
@@ -323,25 +368,27 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         first: Option<MatchRange>,
     ) -> Result<u64, SearchError> {
         let mut batch = self.begin_batch_line(chunk, line, role)?;
-        let captures = self.plan.need_captures;
+        let captures = self.plan.need_captures();
         let haystack = &chunk[line.start..line.end];
         let mut iter = match first {
             Some(_) if !self.spans_needed => {
                 self.finish_batch_line(&batch);
                 return Ok(1);
             }
-            Some(_) if captures => SpanIter::new(self.plan.crlf),
-            Some(found) => SpanIter::seeded(relative(found, line.start), self.plan.crlf),
+            Some(_) if captures => SpanIter::new(self.plan.crlf()),
+            Some(found) => SpanIter::seeded(relative(found, line.start), self.plan.crlf()),
             None => {
                 self.finish_batch_line(&batch);
                 return Ok(0);
             }
         };
+        let mut count = 0_u64;
         while let Some(range) = iter.next_match(self.engine, self.scratch, haystack, captures) {
             self.push_span(chunk, &mut batch, range)?;
+            count += 1;
         }
         self.finish_batch_line(&batch);
-        Ok(self.floor_count(batch.count))
+        Ok(self.floor_count(count))
     }
 
     /// Writes a multi-line block as one record, with every match in it. The spans and capture
@@ -355,21 +402,23 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         found: Option<MatchRange>,
     ) -> Result<u64, SearchError> {
         let mut batch = self.begin_batch_line(chunk, line, Role::MATCH)?;
-        batch.base = line.start;
-        let captures = self.plan.need_captures;
+        batch.flags |= BATCH_BLOCK;
+        let captures = self.plan.need_captures();
         let hay = &chunk[..line.end];
-        let crlf = self.plan.crlf;
+        let crlf = self.plan.crlf();
         let mut iter = match found {
             Some(found) if !captures => SpanIter::seeded(found, crlf),
             Some(found) => SpanIter::starting_at(found.start, crlf),
             None => SpanIter::starting_at(line.start, crlf),
         };
+        let mut count = 0_u64;
         while let Some(range) = iter.next_match(self.engine, self.scratch, hay, captures) {
             assert!(range.start >= line.start && range.end <= line.end);
             self.push_span(chunk, &mut batch, range)?;
+            count += 1;
         }
         self.finish_batch_line(&batch);
-        Ok(batch.count)
+        Ok(count)
     }
 
     /// Adds the group separator record, `--` by default.
@@ -399,7 +448,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         first: Option<MatchRange>,
     ) -> Result<u64, SearchError> {
         assert!(line.start <= line.end && line.end <= chunk.len());
-        if self.plan.spans_lines && first.is_some() {
+        if self.plan.spans_lines() && first.is_some() {
             // A line sunk by itself in `-U` mode still finds its matches in the whole buffer,
             // where one can cover the line terminator.
             return self.emit_block(chunk, line, None);

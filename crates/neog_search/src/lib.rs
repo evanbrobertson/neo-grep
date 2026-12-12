@@ -6,16 +6,26 @@
 //! search makes no dynamic calls and, once the worker is built, no allocations.
 //!
 //! A regular file of 16 MiB or more is read ahead by two or three helper threads that
-//! `pread` 512 KiB chunks and look for NUL in them (`prefetch`), because safe code cannot map
-//! a file and one `read()` copy costs more than the scan after it. A printer that ignores
-//! match spans (`PrinterSink::needs_match_spans`) gets each matching line without a search
-//! for the matches after the first.
+//! `pread` 256 KiB chunks and look for NUL in them (`prefetch`), because safe code cannot map
+//! a file and one `read()` copy costs more than the scan after it. The size of a file is
+//! asked for only once its first read has filled the buffer, so a file of under 256 KiB, which
+//! is nearly every file of a tree, costs no `statx`. A printer that ignores match spans
+//! (`PrinterSink::needs_match_spans`) gets each matching line without a search for the
+//! matches after the first.
+//!
+//! `SearchRunner::set_file_threads` lets several threads search one regular file of 2 MiB or
+//! more (`split`, `chunk`). Workers `pread` line-aligned chunks and search them with the
+//! ordinary loops, and the searching thread replays what they recorded into the printer in
+//! file order, so a printer and a sink see what a sequential search would have shown them.
+//! A setting whose result depends on the lines before a line (context, `-m`, `-U`) or on a
+//! decoder keeps the sequential loop, and so does a file that holds a NUL.
 //!
 //! The search follows `rg 16.0.0` (`grep-searcher`): context, `-m`, `--passthru`,
 //! `--stop-on-nonmatch`, binary detection, BOM stripping and `-E`, and `-U`.
 
 #![deny(unsafe_code)]
 
+mod chunk;
 mod context;
 mod core;
 mod emit;
@@ -29,6 +39,7 @@ mod plan;
 mod prefetch;
 mod runner;
 mod spans;
+mod split;
 
 pub use error::SearchError;
 pub use runner::{ReaderInput, SearchRunner, WorkerContext};

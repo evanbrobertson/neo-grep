@@ -8,7 +8,7 @@ use crate::core::Core;
 use crate::error::SearchError;
 use crate::lines::{count_terminators, line_end_after, line_start_before};
 
-impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
+impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
     /// The window's haystack: the sub-window without its final line terminator.
     fn stripped<'b>(&mut self, buf: &'b [u8], start: usize, end: usize) -> &'b [u8] {
         let hay = &buf[start..end - self.trailing_terminator(buf, start, end)];
@@ -50,7 +50,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             self.stats.record_matched_line(1);
             if self
                 .plan
-                .max_count
+                .max_count()
                 .is_some_and(|limit| self.stats.matched_lines >= limit)
             {
                 self.stop_at(line_end_after(buf, start + found.end, end, term));
@@ -101,7 +101,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         let lines = count_terminators(run, term) + u64::from(unterminated);
         self.io.output.extend_from_slice(run);
         if unterminated {
-            if self.plan.crlf {
+            if self.plan.crlf() {
                 self.io.output.push(b'\r');
             }
             self.io.output.push(term);

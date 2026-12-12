@@ -32,6 +32,12 @@ pub struct Recorder {
     pub binary_detected: Option<u64>,
     pub end: Option<(Option<u64>, FileStats)>,
     pub stop_after_binary: bool,
+    /// Answers `quit_after_first_match`, as the printer of `-l` does.
+    pub quit_after_first: bool,
+    /// Answers `needs_match_spans` with false, as a printer that only shows lines does.
+    pub ignores_spans: bool,
+    /// Answers `counts_empty_match_at_end`, as the summary printers do.
+    pub counts_empty_end: bool,
     pub fused_calls: usize,
     pub batch_calls: usize,
     pub captures: Vec<Vec<Option<(u32, u32)>>>,
@@ -132,6 +138,18 @@ impl PrinterSink for Recorder {
         self.stop_after_binary
     }
 
+    fn quit_after_first_match(&self) -> bool {
+        self.quit_after_first
+    }
+
+    fn needs_match_spans(&self) -> bool {
+        !self.ignores_spans
+    }
+
+    fn counts_empty_match_at_end(&self) -> bool {
+        self.counts_empty_end
+    }
+
     fn end_file(
         &mut self,
         binary_offset: Option<FileOffset>,
@@ -179,6 +197,8 @@ pub struct Run {
     pub recorder: Recorder,
     pub collector: Collector,
     pub result: Result<FileStats, SearchError>,
+    /// Files the runner searched in chunks on several threads.
+    pub split_files: u64,
 }
 
 impl Run {
@@ -263,6 +283,7 @@ pub fn run_with(cfg: &SearchConfig, data: &[u8], implicit: bool, mut recorder: R
         recorder,
         collector,
         result,
+        split_files: 0,
     }
 }
 
@@ -272,14 +293,23 @@ pub fn run_file(cfg: &SearchConfig, file: &Path, implicit: bool) -> Run {
 }
 
 /// Like `run_file`, with a recorder the caller set up.
-pub fn run_file_with(
+pub fn run_file_with(cfg: &SearchConfig, file: &Path, implicit: bool, recorder: Recorder) -> Run {
+    run_file_threads(cfg, file, implicit, (1, recorder))
+}
+
+/// Like `run_file_with`, letting up to `threads` threads split a large file.
+pub fn run_file_threads(
     cfg: &SearchConfig,
     file: &Path,
     implicit: bool,
-    mut recorder: Recorder,
+    threads: (usize, Recorder),
 ) -> Run {
+    let (threads, mut recorder) = threads;
     let (engine, mut context) = worker(cfg);
-    let runner = SearchRunner::new(cfg, &engine).expect("runner");
+    let mut runner = SearchRunner::new(cfg, &engine).expect("runner");
+    runner.set_file_threads(threads);
+    // The probe only chooses the faster path. Tests compare the two paths, so they force it.
+    runner.set_split_probe(false);
     let target = if implicit {
         SearchTarget::walked(file, None)
     } else {
@@ -291,6 +321,7 @@ pub fn run_file_with(
         recorder,
         collector,
         result,
+        split_files: runner.split_files(),
     }
 }
 

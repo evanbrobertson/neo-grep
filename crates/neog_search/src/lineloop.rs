@@ -7,7 +7,7 @@ use crate::core::Core;
 use crate::error::SearchError;
 use crate::lines::{line_end_after, line_start_before};
 
-impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
+impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
     /// Searches the whole lines in `[start, end)`.
     ///
     /// The haystack drops the final line terminator, so `$` and `(?m:^$)` cannot match in
@@ -84,7 +84,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     ) -> Result<(), SearchError> {
         let (start, end) = line;
         assert!(start < end);
-        if self.plan.invert {
+        if self.plan.invert() {
             self.nonsunk_line(buf, start, end)
         } else {
             self.emit_sunk(buf, line, Some(hit))
@@ -96,25 +96,25 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         if from >= to {
             return Ok(to);
         }
-        if self.plan.invert {
+        if self.plan.invert() {
             return self.sunk_gap(buf, from, to);
         }
         let plan = self.plan;
-        let watch_stop = plan.stop_on_nonmatch && self.st.has_matched;
-        if self.st.after_left == 0 && !plan.passthru && !watch_stop {
+        let watch_stop = plan.stop_on_nonmatch() && self.st.has_matched();
+        if self.st.after_left == 0 && !plan.passthru() && !watch_stop {
             return Ok(to);
         }
         let mut position = from;
         while position < to && !self.st.stop {
             let end = line_end_after(buf, position, to, plan.line_term);
-            if self.st.after_left > 0 || plan.passthru {
+            if self.st.after_left > 0 || plan.passthru() {
                 self.emit_context(buf, position, end)?;
                 self.st.after_left = self.st.after_left.saturating_sub(1);
             }
             position = end;
             if watch_stop {
                 self.stop_at(end);
-            } else if self.st.after_left == 0 && !plan.passthru {
+            } else if self.st.after_left == 0 && !plan.passthru() {
                 break;
             }
         }

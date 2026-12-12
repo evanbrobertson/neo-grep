@@ -45,54 +45,154 @@ pub(crate) enum EncodingPlan {
     Named(&'static Encoding),
 }
 
-/// Everything the loops read from the configuration, resolved once.
+/// The yes/no decisions of a `Plan`, one bit each.
+mod bit {
+    pub const CRLF: u16 = 1 << 0;
+    pub const INVERT: u16 = 1 << 1;
+    pub const MULTILINE: u16 = 1 << 2;
+    pub const SPANS_LINES: u16 = 1 << 3;
+    pub const PASSTHRU: u16 = 1 << 4;
+    pub const STOP_ON_NONMATCH: u16 = 1 << 5;
+    pub const NEED_CAPTURES: u16 = 1 << 6;
+    pub const NEED_LINE_NUMBERS: u16 = 1 << 7;
+    pub const NULL_DATA: u16 = 1 << 8;
+    pub const TEXT_ANCHORS: u16 = 1 << 9;
+    pub const SEARCH_ZIP: u16 = 1 << 10;
+    pub const EMIT_LINES: u16 = 1 << 11;
+    pub const QUIT_ON_FIRST: u16 = 1 << 12;
+    pub const AUTO_ENCODING: u16 = 1 << 13;
+    pub const SPLIT_PROBE: u16 = 1 << 14;
+}
+
+/// Stands for "no limit" in `max_count` and `max_bytes`.
+const NO_LIMIT: u64 = u64::MAX;
+
+/// Everything the loops read from the configuration, resolved once. The flags are packed
+/// and read through methods, so the plan stays small enough to sit beside the hot state.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Plan {
     pub line_term: u8,
-    pub crlf: bool,
-    pub invert: bool,
-    pub multiline: bool,
-    /// `-U` with a pattern that can match a line terminator or has an anchor, which `rg`
-    /// searches as blocks.
-    pub spans_lines: bool,
-    pub passthru: bool,
-    pub stop_on_nonmatch: bool,
-    pub need_captures: bool,
-    pub need_line_numbers: bool,
-    pub null_data: bool,
-    /// The pattern names `\A` or `\z`, which `rg` applies to a whole buffer, not to a line.
-    pub text_anchors: bool,
-    /// `-z`: plain files go through `rg`'s decompression reader.
-    pub search_zip: bool,
-    pub before: u64,
-    pub after: u64,
-    pub max_count: Option<u64>,
-    pub max_bytes: Option<u64>,
     pub mode: Mode,
-    pub encoding: EncodingPlan,
-    /// `false` for the summary modes, which never print lines.
-    pub emit_lines: bool,
-    /// Stop after the first matching line (`-l`, `-q`, `--files-without-match`).
-    pub quit_on_first: bool,
+    /// Threads that may split one large file, from `SearchRunner::set_file_threads`.
+    pub file_threads: u16,
+    flags: u16,
+    before: u32,
+    after: u32,
+    max_count: u64,
+    max_bytes: u64,
+    /// The encoding `-E` names, if any.
+    named: Option<&'static Encoding>,
 }
 
+const _: () = assert!(size_of::<Plan>() <= 40);
+
 impl Plan {
+    fn has(&self, bit: u16) -> bool {
+        self.flags & bit != 0
+    }
+
+    pub fn crlf(&self) -> bool {
+        self.has(bit::CRLF)
+    }
+
+    pub fn invert(&self) -> bool {
+        self.has(bit::INVERT)
+    }
+
+    pub fn multiline(&self) -> bool {
+        self.has(bit::MULTILINE)
+    }
+
+    /// `-U` with a pattern that can match a line terminator or has an anchor, which `rg`
+    /// searches as blocks.
+    pub fn spans_lines(&self) -> bool {
+        self.has(bit::SPANS_LINES)
+    }
+
+    pub fn passthru(&self) -> bool {
+        self.has(bit::PASSTHRU)
+    }
+
+    pub fn stop_on_nonmatch(&self) -> bool {
+        self.has(bit::STOP_ON_NONMATCH)
+    }
+
+    pub fn need_captures(&self) -> bool {
+        self.has(bit::NEED_CAPTURES)
+    }
+
+    pub fn need_line_numbers(&self) -> bool {
+        self.has(bit::NEED_LINE_NUMBERS)
+    }
+
+    pub fn null_data(&self) -> bool {
+        self.has(bit::NULL_DATA)
+    }
+
+    /// The pattern names `\A` or `\z`, which `rg` applies to a whole buffer, not to a line.
+    pub fn text_anchors(&self) -> bool {
+        self.has(bit::TEXT_ANCHORS)
+    }
+
+    /// `-z`: plain files go through `rg`'s decompression reader.
+    pub fn search_zip(&self) -> bool {
+        self.has(bit::SEARCH_ZIP)
+    }
+
+    /// `false` for the summary modes, which never print lines.
+    pub fn emit_lines(&self) -> bool {
+        self.has(bit::EMIT_LINES)
+    }
+
+    /// Stop after the first matching line (`-l`, `-q`, `--files-without-match`).
+    pub fn quit_on_first(&self) -> bool {
+        self.has(bit::QUIT_ON_FIRST)
+    }
+
+    /// Lines of context before a sunk line.
+    pub fn before(&self) -> u64 {
+        u64::from(self.before)
+    }
+
+    /// Lines of context after a sunk line.
+    pub fn after(&self) -> u64 {
+        u64::from(self.after)
+    }
+
+    /// `-m`, if set.
+    pub fn max_count(&self) -> Option<u64> {
+        (self.max_count != NO_LIMIT).then_some(self.max_count)
+    }
+
+    /// `--max-bytes`, if set.
+    pub fn max_bytes(&self) -> Option<u64> {
+        (self.max_bytes != NO_LIMIT).then_some(self.max_bytes)
+    }
+
+    pub fn encoding(&self) -> EncodingPlan {
+        match self.named {
+            Some(encoding) => EncodingPlan::Named(encoding),
+            None if self.has(bit::AUTO_ENCODING) => EncodingPlan::Auto,
+            None => EncodingPlan::Raw,
+        }
+    }
+
     /// True when lines go through `write_batch` instead of `write_match_line`.
     pub fn uses_batches(&self) -> bool {
-        self.before > 0 || self.after > 0 || self.passthru || self.multiline
+        self.before > 0 || self.after > 0 || self.passthru() || self.multiline()
     }
 
     /// True when `-m` makes `rg` skip to the end of the buffer: a block search always does,
     /// and so does `-v`, whose fast loop looks for the next matching line. A pattern with
     /// `\A` or `\z` takes its slow loop instead, which goes on line by line.
     pub fn skips_buffer(&self) -> bool {
-        self.spans_lines || (self.invert && !self.text_anchors)
+        self.spans_lines() || (self.invert() && !self.text_anchors())
     }
 
     /// True for `-v` with a pattern that has `\A` or `\z`: after `-m`, `rg` shows the
     /// lines that follow as context, whether they match or not.
     pub fn slow_invert(&self) -> bool {
-        self.invert && self.text_anchors
+        self.invert() && self.text_anchors()
     }
 
     /// True when the whole input is read into one buffer and searched by regions. `rg`
@@ -100,14 +200,49 @@ impl Plan {
     /// gets its line loop, which under `-z` sees a plain file in the reads of the
     /// decompression reader, so lines before a late NUL are searched.
     pub fn searches_regions(&self) -> bool {
-        self.multiline && (self.spans_lines || !self.search_zip)
+        self.multiline() && (self.spans_lines() || !self.search_zip())
     }
 
     /// True when a large file may be read ahead by helper threads: the scan buffer is then
     /// replaced at a refill, which the line ring of `-B` and `--passthru` cannot follow, and
     /// `--max-bytes` is counted by the reads of the feed.
     pub fn can_prefetch(&self) -> bool {
-        !self.multiline && self.before == 0 && !self.passthru && self.max_bytes.is_none()
+        !self.multiline() && self.before == 0 && !self.passthru() && self.max_bytes().is_none()
+    }
+
+    /// True when a file is split only if a look at its first bytes says the search costs
+    /// more than the read does.
+    pub fn split_probe(&self) -> bool {
+        self.has(bit::SPLIT_PROBE)
+    }
+
+    pub fn set_split_probe(&mut self, on: bool) {
+        if on {
+            self.flags |= bit::SPLIT_PROBE;
+        } else {
+            self.flags &= !bit::SPLIT_PROBE;
+        }
+    }
+
+    /// True when a large regular file may be cut into line-aligned chunks that threads
+    /// search apart. Every setting whose result depends on the lines before a line (context,
+    /// `-m`, `--stop-on-nonmatch`, `-U`, `--max-bytes`), and every input that is decoded or
+    /// read through a decompressor, stays on the sequential loop.
+    pub fn splits_files(&self) -> bool {
+        self.file_threads > 1
+            && !self.multiline()
+            && !self.has_context()
+            && !self.passthru()
+            && !self.stop_on_nonmatch()
+            && !self.search_zip()
+            && self.max_count().is_none()
+            && self.max_bytes().is_none()
+            && self.named.is_none()
+    }
+
+    /// Lines of context after a sunk line, as the counter the state keeps.
+    pub fn after_count(&self) -> u32 {
+        self.after
     }
 
     /// True when separators and context lines can appear.
@@ -202,30 +337,42 @@ impl Plan {
             cfg.fast_path,
             SearchFastPath::Exists | SearchFastPath::CountMatches | SearchFastPath::CountLines
         );
+        let flags = [
+            (cfg.crlf && !cfg.null_data, bit::CRLF),
+            (cfg.invert_match, bit::INVERT),
+            (cfg.multiline, bit::MULTILINE),
+            (cfg.multiline && spans_lines(props), bit::SPANS_LINES),
+            (cfg.passthru, bit::PASSTHRU),
+            (cfg.stop_on_nonmatch, bit::STOP_ON_NONMATCH),
+            (cfg.need_captures, bit::NEED_CAPTURES),
+            (cfg.need_line_numbers, bit::NEED_LINE_NUMBERS),
+            (cfg.null_data, bit::NULL_DATA),
+            (names_text_anchor(cfg), bit::TEXT_ANCHORS),
+            (cfg.search_zip, bit::SEARCH_ZIP),
+            (!summary, bit::EMIT_LINES),
+            (cfg.fast_path == SearchFastPath::Exists, bit::QUIT_ON_FIRST),
+        ]
+        .into_iter()
+        .filter(|(set, _)| *set)
+        .fold(0, |acc, (_, bit)| acc | bit);
+        let (named, auto) = match resolve_encoding(cfg)? {
+            EncodingPlan::Raw => (None, 0),
+            EncodingPlan::Auto => (None, bit::AUTO_ENCODING),
+            EncodingPlan::Named(encoding) => (Some(encoding), 0),
+        };
         let plan = Self {
             line_term: cfg.line_terminator(),
-            crlf: cfg.crlf && !cfg.null_data,
-            invert: cfg.invert_match,
-            multiline: cfg.multiline,
-            spans_lines: cfg.multiline && spans_lines(props),
-            passthru: cfg.passthru,
-            stop_on_nonmatch: cfg.stop_on_nonmatch,
-            need_captures: cfg.need_captures,
-            need_line_numbers: cfg.need_line_numbers,
-            null_data: cfg.null_data,
-            text_anchors: names_text_anchor(cfg),
-            search_zip: cfg.search_zip,
-            before: cfg.context.before,
-            after: cfg.context.after,
-            max_count: cfg.max_count,
-            max_bytes: cfg.max_bytes,
             mode,
-            encoding: resolve_encoding(cfg)?,
-            emit_lines: !summary,
-            quit_on_first: cfg.fast_path == SearchFastPath::Exists,
+            file_threads: 1,
+            flags: flags | auto | bit::SPLIT_PROBE,
+            before: u32::try_from(cfg.context.before).unwrap_or(u32::MAX),
+            after: u32::try_from(cfg.context.after).unwrap_or(u32::MAX),
+            max_count: cfg.max_count.unwrap_or(NO_LIMIT),
+            max_bytes: cfg.max_bytes.unwrap_or(NO_LIMIT),
+            named,
         };
-        assert!(plan.mode == Mode::General || !plan.multiline);
-        assert!(plan.mode != Mode::InvertBulk || plan.invert);
+        assert!(plan.mode == Mode::General || !plan.multiline());
+        assert!(plan.mode != Mode::InvertBulk || plan.invert());
         Ok(plan)
     }
 }

@@ -11,7 +11,7 @@ use crate::emit::{Line, Role};
 use crate::error::SearchError;
 use crate::lines::{count_terminators, line_end_after, preceding_lines};
 
-impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
+impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
     /// Outputs a sunk line `[start, end)`, with the context before it, and updates `-m`.
     /// `first` is the first match in the line, `None` under `-v`.
     pub fn emit_sunk(
@@ -27,7 +27,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             return Ok(());
         }
         let located = self.line_at(buf, start, end);
-        let spans = if self.plan.emit_lines {
+        let spans = if self.plan.emit_lines() {
             self.emit_match_line(buf, located, first)?
         } else {
             self.count_spans(buf, located, first)
@@ -42,12 +42,12 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     /// `rg` checks this once per buffer, which is why a `-v` search that hit the limit has
     /// read to the end of that buffer.
     pub fn end_window_at_limit(&mut self) {
-        if !self.st.limit_hit || self.st.stop || self.plan.passthru {
+        if !self.st.limit_hit || self.st.stop || self.plan.passthru() {
             return;
         }
         if self.st.trail_left == 0 {
             self.st.stop = true;
-            self.st.stopped_at = Some(self.st.limit_end_abs);
+            self.st.stopped_at.set(self.st.limit_end_abs);
         } else {
             // The context goes on in the next buffer, which `rg` starts from the end of this.
             self.st.limit_end_abs = self.st.limit_end_abs.max(self.st.window_end_abs);
@@ -59,7 +59,6 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         self.st.visited_abs = self.st.abs_base + end as u64;
         self.st.pos_abs = self.st.visited_abs;
         self.st.has_sunk = true;
-        self.st.has_matched = true;
         self.st.sunk_total += 1;
         self.after_sunk(end);
     }
@@ -72,11 +71,11 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         end: usize,
     ) -> Result<(), SearchError> {
         let plan = self.plan;
-        if self.st.after_left > 0 || plan.passthru {
+        if self.st.after_left > 0 || plan.passthru() {
             self.emit_context(buf, start, end)?;
             self.st.after_left = self.st.after_left.saturating_sub(1);
         }
-        if plan.stop_on_nonmatch && self.st.has_matched {
+        if plan.stop_on_nonmatch() && self.st.has_matched() {
             self.stop_at(end);
         }
         Ok(())
@@ -86,7 +85,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     /// reports as the bytes searched.
     pub fn stop_at(&mut self, end: usize) {
         self.st.stop = true;
-        self.st.stopped_at = Some(self.st.abs_base + end as u64);
+        self.st.stopped_at.set(self.st.abs_base + end as u64);
     }
 
     /// Updates the after-context and `-m` state once a sunk line ending at `end` is written.
@@ -98,9 +97,9 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         if self.st.limit_hit {
             return;
         }
-        self.st.after_left = plan.after;
+        self.st.after_left = plan.after_count();
         if plan
-            .max_count
+            .max_count()
             .is_some_and(|limit| self.st.sunk_total >= limit)
         {
             self.st.limit_hit = true;
@@ -110,8 +109,8 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             } else {
                 self.st.abs_base + end as u64
             };
-            self.st.trail_left = plan.after;
-            if plan.after == 0 && !plan.passthru && !plan.skips_buffer() {
+            self.st.trail_left = plan.after_count();
+            if plan.after() == 0 && !plan.passthru() && !plan.skips_buffer() {
                 self.stop_at(end);
             }
         }
@@ -158,7 +157,9 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             return false;
         }
         self.st.stop = true;
-        self.st.stopped_at = Some(self.st.pos_abs.max(self.st.window_start_abs));
+        self.st
+            .stopped_at
+            .set(self.st.pos_abs.max(self.st.window_start_abs));
         true
     }
 
@@ -173,7 +174,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         if self.refuses_context_after_binary() {
             return Ok(());
         }
-        let first = if self.plan.invert {
+        let first = if self.plan.invert() {
             self.first_match(buf, start, end)
         } else {
             None
@@ -204,17 +205,17 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         if skips {
             self.st.limit_end_abs = self.st.window_end_abs;
         }
-        let skipped_to = if skips && plan.invert && !plan.passthru {
+        let skipped_to = if skips && plan.invert() && !plan.passthru() {
             self.first_unsunk_end(buf, from, to)
         } else {
             None
         };
         let mut position = from;
-        while position < to && !self.st.stop && (plan.passthru || self.st.trail_left > 0) {
+        while position < to && !self.st.stop && (plan.passthru() || self.st.trail_left > 0) {
             if self.st.abs_base + position as u64 >= self.st.window_end_abs {
                 // A partial last line is a buffer of its own for `rg`, and under `-v` it skips
                 // to the end of that one too.
-                let reached = if plan.invert {
+                let reached = if plan.invert() {
                     self.st.abs_base + to as u64
                 } else {
                     self.st.window_end_abs
@@ -224,7 +225,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             let end = line_end_after(buf, position, to, plan.line_term);
             let tail = end - self.trailing_terminator(buf, position, end);
             let hit = self.first_match(buf, position, tail);
-            if hit.is_some() != plan.invert && !plan.passthru && !plan.slow_invert() {
+            if hit.is_some() != plan.invert() && !plan.passthru() && !plan.slow_invert() {
                 self.emit_sunk(buf, (position, end), hit)?;
                 // Under `-v`, `rg` goes back to the end of the buffer after the `-A` lines
                 // that come before the first line it skipped. Only the later ones stay counted.
@@ -238,11 +239,11 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
                 }
             }
             position = end;
-            if !plan.passthru {
+            if !plan.passthru() {
                 self.st.trail_left = self.st.trail_left.saturating_sub(1);
             }
         }
-        if plan.passthru || self.st.stop || self.st.trail_left > 0 {
+        if plan.passthru() || self.st.stop || self.st.trail_left > 0 {
             return Ok(());
         }
         if let Some(skipped) = skipped_to.filter(|&skipped| position < skipped) {
@@ -250,7 +251,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         }
         if !self.st.stop {
             self.st.stop = true;
-            self.st.stopped_at = Some(self.st.limit_end_abs);
+            self.st.stopped_at.set(self.st.limit_end_abs);
         }
         Ok(())
     }
@@ -278,10 +279,10 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         let (from, target) = range;
         let plan = self.plan;
         assert!(from < target);
-        if plan.before == 0 {
+        if plan.before() == 0 {
             return Ok(());
         }
-        let (first, _) = preceding_lines(buf, from, target, plan.before, plan.line_term);
+        let (first, _) = preceding_lines(buf, from, target, plan.before(), plan.line_term);
         self.break_context(buf, self.st.abs_base + first as u64)?;
         let mut position = first;
         while position < target && !self.st.stop {
@@ -304,15 +305,15 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     pub fn before_context(&mut self, buf: &[u8], start: usize) -> Result<(), SearchError> {
         let plan = self.plan;
         let line_start_abs = self.st.abs_base + start as u64;
-        if plan.before == 0 {
+        if plan.before() == 0 {
             return self.break_context(buf, line_start_abs);
         }
         let floor = usize::try_from(self.st.visited_abs.saturating_sub(self.st.abs_base))
             .unwrap_or(usize::MAX)
             .min(start);
-        let (first, found) = preceding_lines(buf, floor, start, plan.before, plan.line_term);
-        let ring_from = if found < plan.before && first == 0 {
-            self.ring_lines_needed(plan.before - found)
+        let (first, found) = preceding_lines(buf, floor, start, plan.before(), plan.line_term);
+        let ring_from = if found < plan.before() && first == 0 {
+            self.ring_lines_needed(plan.before() - found)
         } else {
             None
         };
@@ -364,7 +365,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         let mut position = from;
         while position < ring.len() {
             let end = line_end_after(&ring, position, ring.len(), term);
-            let first = if self.plan.invert {
+            let first = if self.plan.invert() {
                 self.first_match(&ring, position, end)
             } else {
                 None
@@ -398,15 +399,15 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             self.line_number_at(buf, consumed);
         }
         let plan = self.plan;
-        if plan.before == 0 {
+        if plan.before() == 0 {
             return;
         }
         let abs_end = self.st.abs_base + consumed as u64;
         let floor = usize::try_from(self.st.visited_abs.saturating_sub(self.st.abs_base))
             .unwrap_or(usize::MAX)
             .min(consumed);
-        let (first, found) = preceding_lines(buf, floor, consumed, plan.before, plan.line_term);
-        let keep_old = plan.before - found;
+        let (first, found) = preceding_lines(buf, floor, consumed, plan.before(), plan.line_term);
+        let keep_old = plan.before() - found;
         let old_start = self.old_ring_tail(keep_old);
         self.io.ring.drain(..old_start);
         self.io.ring.extend_from_slice(&buf[first..consumed]);
