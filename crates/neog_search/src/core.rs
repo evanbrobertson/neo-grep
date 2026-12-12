@@ -31,8 +31,18 @@ pub(crate) struct State {
     pub line_no: u64,
     pub count_pos: usize,
     pub visited_abs: u64,
+    /// File offset where the last sunk line ends, which is where `rg` has read to.
+    pub pos_abs: u64,
     pub after_left: u64,
     pub trail_left: u64,
+    /// File offset where the line that reached the `-m` limit ends. `rg` counts the bytes
+    /// searched up to there, not up to the context lines that follow.
+    pub limit_end_abs: u64,
+    /// File offset where the window being searched ends, which is how far `rg` has read
+    /// when it skips ahead.
+    pub window_end_abs: u64,
+    /// File offset where the new lines of the window being searched start.
+    pub window_start_abs: u64,
     pub sunk_total: u64,
     pub has_sunk: bool,
     pub has_matched: bool,
@@ -55,8 +65,12 @@ impl State {
             line_no: 1,
             count_pos: 0,
             visited_abs: 0,
+            pos_abs: 0,
             after_left: 0,
             trail_left: 0,
+            limit_end_abs: 0,
+            window_end_abs: 0,
+            window_start_abs: 0,
             sunk_total: 0,
             has_sunk: false,
             has_matched: false,
@@ -166,6 +180,8 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
     ) -> Result<(), SearchError> {
         let (start, end) = lines;
         assert!(start < end && end <= sniff_end && sniff_end <= buf.len());
+        self.st.window_end_abs = self.st.abs_base + self.read_end(buf, start, end) as u64;
+        self.st.window_start_abs = self.st.abs_base + start as u64;
         if self.sniff(buf, start, sniff_end) {
             return Ok(());
         }
@@ -175,6 +191,7 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
             self.search_subwindow(buf, sub_start, sub_end)?;
             sub_start = sub_end;
         }
+        self.end_window_at_limit();
         self.flush_batch(buf)
     }
 
@@ -189,6 +206,16 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
             Some(index) => start + index + 1,
             None => line_end_after(buf, candidate, end, term),
         }
+    }
+
+    /// Where the buffer `rg` searches ends: at the last line terminator of the window, since a
+    /// partial last line waits for the next read, unless it is the only line.
+    fn read_end(&self, buf: &[u8], start: usize, end: usize) -> usize {
+        let term = self.plan.line_term;
+        if buf[end - 1] == term {
+            return end;
+        }
+        memchr::memrchr(term, &buf[start..end]).map_or(end, |index| start + index + 1)
     }
 
     /// Looks for NUL in the window. Returns true when the search must stop.

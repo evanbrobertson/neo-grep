@@ -256,6 +256,9 @@ where
         plan.encoding,
         plan.max_bytes,
     );
+    if plan.search_zip {
+        feed.peek_zip_header();
+    }
     if plan.multiline {
         feed.for_multiline();
     } else if plan.can_prefetch() {

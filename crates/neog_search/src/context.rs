@@ -22,10 +22,10 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     ) -> Result<(), SearchError> {
         let (start, end) = line;
         assert!(start < end && end <= buf.len());
-        if self.suppress_after_binary() {
+        self.before_context(buf, start)?;
+        if self.st.stop || self.suppress_after_binary(buf, line, first) {
             return Ok(());
         }
-        self.before_context(buf, start)?;
         let located = self.line_at(buf, start, end);
         let spans = if self.plan.emit_lines {
             self.emit_match_line(buf, located, first)?
@@ -38,9 +38,26 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         Ok(())
     }
 
+    /// At the end of a window, ends a search that hit the `-m` limit and owes no more context.
+    /// `rg` checks this once per buffer, which is why a `-v` search that hit the limit has
+    /// read to the end of that buffer.
+    pub fn end_window_at_limit(&mut self) {
+        if !self.st.limit_hit || self.st.stop || self.plan.passthru {
+            return;
+        }
+        if self.st.trail_left == 0 {
+            self.st.stop = true;
+            self.st.stopped_at = Some(self.st.limit_end_abs);
+        } else {
+            // The context goes on in the next buffer, which `rg` starts from the end of this.
+            self.st.limit_end_abs = self.st.limit_end_abs.max(self.st.window_end_abs);
+        }
+    }
+
     /// Marks the sunk line that ends at `end` as shown and updates `-A` and `-m`.
     pub fn finish_sunk(&mut self, end: usize) {
         self.st.visited_abs = self.st.abs_base + end as u64;
+        self.st.pos_abs = self.st.visited_abs;
         self.st.has_sunk = true;
         self.st.has_matched = true;
         self.st.sunk_total += 1;
@@ -87,24 +104,61 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             .is_some_and(|limit| self.st.sunk_total >= limit)
         {
             self.st.limit_hit = true;
+            // A `-v` or block search skips to the end of the buffer once the limit is hit.
+            self.st.limit_end_abs = if plan.spans_lines || plan.invert {
+                self.st.window_end_abs
+            } else {
+                self.st.abs_base + end as u64
+            };
             self.st.trail_left = plan.after;
-            if plan.after == 0 && !plan.passthru {
+            if plan.after == 0 && !plan.passthru && !plan.spans_lines && !plan.invert {
                 self.stop_at(end);
             }
         }
     }
 
     /// Under `--binary`, a printer that wants to stop sees its first match counted and then
-    /// the search ends.
-    pub fn suppress_after_binary(&mut self) -> bool {
+    /// the search ends. `rg` has read up to the end of that line by then.
+    pub fn suppress_after_binary(
+        &mut self,
+        buf: &[u8],
+        line: (usize, usize),
+        first: Option<MatchRange>,
+    ) -> bool {
         if self.st.binary_mode != BinaryMode::Convert
             || self.st.binary_offset.is_none()
             || !self.printer.stop_after_binary_match()
         {
             return false;
         }
-        self.stats.record_matched_line(1);
+        let (start, end) = line;
+        let counted = if self.spans_needed {
+            let counted = Line {
+                start,
+                end,
+                abs: 0,
+                number: None,
+            };
+            self.count_spans(buf, counted, first)
+        } else {
+            1
+        };
+        self.stats.record_matched_line(counted);
+        self.stop_at(end);
+        true
+    }
+
+    /// Under `--binary`, a printer that wants to stop refuses its first context line once NUL
+    /// was seen, and the search ends without that line or its match counted.
+    fn refuses_context_after_binary(&mut self) -> bool {
+        if self.st.binary_mode != BinaryMode::Convert
+            || self.st.binary_offset.is_none()
+            || !self.printer.stop_after_binary_match()
+        {
+            return false;
+        }
         self.st.stop = true;
+        self.st.stopped_at = Some(self.st.pos_abs.max(self.st.window_start_abs));
         true
     }
 
@@ -116,6 +170,9 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         end: usize,
     ) -> Result<(), SearchError> {
         assert!(start < end && end <= buf.len());
+        if self.refuses_context_after_binary() {
+            return Ok(());
+        }
         let first = if self.plan.invert {
             self.first_match(buf, start, end)
         } else {
@@ -138,25 +195,95 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     }
 
     /// Writes the lines after the `-m` limit: up to `-A` of them, or all under `--passthru`.
+    ///
+    /// `rg` counts the bytes searched up to the last line it sank as a match. A `-v` or block
+    /// search skips to the end of the buffer first, so that is where it counts from.
     pub fn trail(&mut self, buf: &[u8], from: usize, to: usize) -> Result<(), SearchError> {
         let plan = self.plan;
+        if plan.spans_lines || plan.invert {
+            self.st.limit_end_abs = self.st.window_end_abs;
+        }
+        let skipped_to = if plan.invert && !plan.passthru {
+            self.first_unsunk_end(buf, from, to)
+        } else {
+            None
+        };
         let mut position = from;
-        while position < to && !self.st.stop {
+        while position < to && !self.st.stop && (plan.passthru || self.st.trail_left > 0) {
+            if self.st.abs_base + position as u64 >= self.st.window_end_abs {
+                // A partial last line is a buffer of its own for `rg`, and under `-v` it skips
+                // to the end of that one too.
+                let reached = if plan.invert {
+                    self.st.abs_base + to as u64
+                } else {
+                    self.st.window_end_abs
+                };
+                self.st.limit_end_abs = self.st.limit_end_abs.max(reached);
+            }
             let end = line_end_after(buf, position, to, plan.line_term);
             let tail = end - self.trailing_terminator(buf, position, end);
             let hit = self.first_match(buf, position, tail);
             if hit.is_some() != plan.invert && !plan.passthru {
                 self.emit_sunk(buf, (position, end), hit)?;
+                // Under `-v`, `rg` goes back to the end of the buffer after the `-A` lines
+                // that come before the first line it skipped. Only the later ones stay counted.
+                if skipped_to.is_none_or(|skipped| end > skipped) {
+                    self.st.limit_end_abs = self.st.abs_base + end as u64;
+                }
             } else {
                 self.emit_context(buf, position, end)?;
             }
             position = end;
             if !plan.passthru {
                 self.st.trail_left = self.st.trail_left.saturating_sub(1);
-                if self.st.trail_left == 0 {
-                    self.stop_at(end);
-                }
             }
+        }
+        if plan.passthru || self.st.stop || self.st.trail_left > 0 {
+            return Ok(());
+        }
+        if let Some(skipped) = skipped_to.filter(|&skipped| position < skipped) {
+            self.invert_tail(buf, (position, skipped))?;
+        }
+        if !self.st.stop {
+            self.st.stop = true;
+            self.st.stopped_at = Some(self.st.limit_end_abs);
+        }
+        Ok(())
+    }
+
+    /// Under `-v`, the end of the first line in `[from, to)` that matches, where `rg` has
+    /// already skipped to when the limit is hit. `None` when there is none, or when it ends
+    /// the buffer, since then `rg` has nothing left to skip.
+    fn first_unsunk_end(&mut self, buf: &[u8], from: usize, to: usize) -> Option<usize> {
+        let buffer_end = self.st.window_end_abs.saturating_sub(self.st.abs_base);
+        let to = to.min(usize::try_from(buffer_end).unwrap_or(to));
+        let mut position = from;
+        while position < to {
+            let end = line_end_after(buf, position, to, self.plan.line_term);
+            let tail = end - self.trailing_terminator(buf, position, end);
+            if self.first_match(buf, position, tail).is_some() {
+                return (end < to).then_some(end);
+            }
+            position = end;
+        }
+        None
+    }
+
+    /// The `-B` lines before the point `rg` skipped to that the `-A` lines did not reach.
+    fn invert_tail(&mut self, buf: &[u8], range: (usize, usize)) -> Result<(), SearchError> {
+        let (from, target) = range;
+        let plan = self.plan;
+        assert!(from < target);
+        if plan.before == 0 {
+            return Ok(());
+        }
+        let (first, _) = preceding_lines(buf, from, target, plan.before, plan.line_term);
+        self.break_context(buf, self.st.abs_base + first as u64)?;
+        let mut position = first;
+        while position < target && !self.st.stop {
+            let end = line_end_after(buf, position, target, plan.line_term);
+            self.emit_context(buf, position, end)?;
+            position = end;
         }
         Ok(())
     }
@@ -194,7 +321,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             self.emit_ring(from)?;
         }
         let mut position = first;
-        while position < start {
+        while position < start && !self.st.stop {
             let end = line_end_after(buf, position, start, plan.line_term);
             self.emit_context(buf, position, end)?;
             position = end;
@@ -219,6 +346,9 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     #[cold]
     #[inline(never)]
     fn emit_ring(&mut self, from: usize) -> Result<(), SearchError> {
+        if self.refuses_context_after_binary() {
+            return Ok(());
+        }
         let ring = std::mem::take(&mut *self.io.ring);
         // A separator may already wait in the batch. It comes before the ring lines, and an
         // empty range is valid in any chunk.

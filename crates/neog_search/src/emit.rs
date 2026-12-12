@@ -30,6 +30,8 @@ pub(crate) struct BatchLine {
     line: Line,
     role: Role,
     crlf: bool,
+    /// Where the line starts in the haystack the spans are found in; 0 for a lone line.
+    base: usize,
     start_index: usize,
     chunk_index: u32,
     count: u64,
@@ -112,25 +114,16 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         self.plan.crlf && chunk[line.start..line.end].ends_with(b"\r\n")
     }
 
-    /// Appends the capture groups of the match `next_match` just returned. For a multi-line
-    /// region only group 0 is known, so the others stay empty.
-    fn push_group_slots(&mut self, whole: MatchRange) {
+    /// Appends the capture groups of the match `next_match` just returned, relative to `base`.
+    fn push_group_slots(&mut self, whole: MatchRange, base: usize) {
         let groups = self.scratch.group_ranges();
         assert_eq!(groups.len(), usize::from(self.io.captures.group_count));
-        let known = groups.first().copied().flatten() == Some(whole);
-        if known {
-            self.io
-                .captures
-                .slots
-                .extend(groups.iter().map(|group| group.map(to_span)));
-        } else {
-            let first = Some(to_span(whole));
-            let rest = std::iter::repeat_n(None, groups.len() - 1);
-            self.io
-                .captures
-                .slots
-                .extend(std::iter::once(first).chain(rest));
-        }
+        assert_eq!(groups.first().copied().flatten(), Some(whole));
+        self.io.captures.slots.extend(
+            groups
+                .iter()
+                .map(|group| group.map(|g| to_span(relative(g, base)))),
+        );
     }
 
     /// Writes one chunk of a matching line through `write_match_line`.
@@ -199,7 +192,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
                 self.io.spans.push(span);
             }
             if captures {
-                self.push_group_slots(range);
+                self.push_group_slots(range, 0);
             }
         }
         let flags = chunk_flags(chunk_index, true, crlf);
@@ -207,7 +200,9 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         Ok(count)
     }
 
-    /// Counts the matches in a line without writing anything, for the summary modes.
+    /// Counts the matches in a line without writing anything, for the summary modes. A line
+    /// the search found counts at least once, even when every match in it is an empty one at
+    /// the end of an unterminated line, which `SpanIter` drops.
     pub fn count_spans(&mut self, chunk: &[u8], line: Line, first: Option<MatchRange>) -> u64 {
         let Some(found) = first else {
             return 0;
@@ -221,7 +216,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         {
             count += 1;
         }
-        count
+        count.max(1)
     }
 
     /// Hands every pending record to `write_batch` and clears the slabs.
@@ -273,9 +268,9 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             batch.start_index = 0;
             batch.chunk_index += 1;
         }
-        self.io.spans.push(to_span(range));
+        self.io.spans.push(to_span(relative(range, batch.base)));
         if self.plan.need_captures {
-            self.push_group_slots(range);
+            self.push_group_slots(range, batch.base);
         }
         batch.count += 1;
         Ok(())
@@ -302,6 +297,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             line,
             role,
             crlf: self.crlf_terminated(chunk, line),
+            base: 0,
             start_index: self.io.spans.len(),
             chunk_index: 0,
             count: 0,
@@ -338,19 +334,29 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         Ok(batch.count)
     }
 
-    /// Writes a multi-line block as one record, with every match in it. The spans are
-    /// relative to the start of the block. Returns the number of matches.
+    /// Writes a multi-line block as one record, with every match in it. The spans and capture
+    /// groups are relative to the start of the block. `found` is the first match, in chunk
+    /// coordinates, or `None` to search from the start of the block. Returns the number of
+    /// matches.
     pub fn emit_block(
         &mut self,
         chunk: &[u8],
         line: Line,
-        mut iter: SpanIter,
+        found: Option<MatchRange>,
     ) -> Result<u64, SearchError> {
         let mut batch = self.begin_batch_line(chunk, line, Role::MATCH)?;
+        batch.base = line.start;
+        let captures = self.plan.need_captures;
         let hay = &chunk[..line.end];
-        while let Some(range) = iter.next_match(self.engine, self.scratch, hay, false) {
+        let crlf = self.plan.crlf;
+        let mut iter = match found {
+            Some(found) if !captures => SpanIter::seeded(found, crlf),
+            Some(found) => SpanIter::starting_at(found.start, crlf),
+            None => SpanIter::starting_at(line.start, crlf),
+        };
+        while let Some(range) = iter.next_match(self.engine, self.scratch, hay, captures) {
             assert!(range.start >= line.start && range.end <= line.end);
-            self.push_span(chunk, &mut batch, relative(range, line.start))?;
+            self.push_span(chunk, &mut batch, range)?;
         }
         self.finish_batch_line(&batch);
         Ok(batch.count)
@@ -383,6 +389,11 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         first: Option<MatchRange>,
     ) -> Result<u64, SearchError> {
         assert!(line.start <= line.end && line.end <= chunk.len());
+        if self.plan.spans_lines && first.is_some() {
+            // A line sunk by itself in `-U` mode still finds its matches in the whole buffer,
+            // where one can cover the line terminator.
+            return self.emit_block(chunk, line, None);
+        }
         if self.plan.uses_batches() {
             self.emit_batched(chunk, line, Role::MATCH, first)
         } else {

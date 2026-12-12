@@ -12,7 +12,6 @@ use crate::core::Core;
 use crate::error::SearchError;
 use crate::feed::Feed;
 use crate::lines::{count_terminators, line_end_after, line_start_before};
-use crate::spans::SpanIter;
 
 impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
     /// Reads the whole input and searches it as one buffer.
@@ -24,6 +23,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             return Ok(());
         }
         let buf = &feed.buf[..len];
+        self.st.window_end_abs = self.st.abs_base + len as u64;
         if self.sniff_first_window(buf) {
             return Ok(());
         }
@@ -126,7 +126,12 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
                 break;
             };
             if found.is_empty() && found.start == len && buf[len - 1] == term {
-                break;
+                // `rg` never reports this match, but it shows the lines before it first.
+                self.finish_range(buf, cursor, len)?;
+                if !self.st.stop && !self.st.limit_hit {
+                    self.before_context(buf, len)?;
+                }
+                return Ok(());
             }
             let line_start = line_start_before(buf, cursor, found.start, term);
             let (line_end, after) = self.extend_region(buf, found, self.region_end(buf, found));
@@ -184,12 +189,12 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         found: MatchRange,
     ) -> Result<(), SearchError> {
         let (start, end) = region;
-        if self.suppress_after_binary() {
+        self.before_context(buf, start)?;
+        if self.st.stop || self.suppress_after_binary(buf, region, Some(found)) {
             return Ok(());
         }
-        self.before_context(buf, start)?;
         let line = self.line_at(buf, start, end);
-        let matches = self.emit_block(buf, line, SpanIter::seeded(found, self.plan.crlf))?;
+        let matches = self.emit_block(buf, line, Some(found))?;
         let lines = count_terminators(&buf[start..end], self.plan.line_term)
             + u64::from(buf[end - 1] != self.plan.line_term);
         assert!(lines > 0, "a region holds a line");
