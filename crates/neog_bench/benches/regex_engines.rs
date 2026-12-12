@@ -53,6 +53,9 @@ fn count_with(compiled: &CompiledEngine, haystack: &[u8], scratch: &mut SearchSc
         }
         SearchEngine::MultiLiteral(engine) => count_matches(&**engine, haystack, scratch),
         SearchEngine::RegexAutomata(engine) => count_matches(&**engine, haystack, scratch),
+        SearchEngine::ShortBitap(engine) => count_matches(&**engine, haystack, scratch),
+        SearchEngine::CustomFlatDfa(engine) => count_matches(&**engine, haystack, scratch),
+        SearchEngine::CustomBoundedNfa(engine) => count_matches(&**engine, haystack, scratch),
     }
 }
 
@@ -70,7 +73,7 @@ fn engines(criterion: &mut Criterion) {
             &["-e", "ERROR", "-e", "WARN", "-e", "fox", "x"],
             "multi-literal",
         ),
-        ("regex_class", &["code=[0-9]{3}", "x"], "regex-automata"),
+        ("regex_class", &["code=[0-9]{3}", "x"], "short-bitap"),
         ("regex_email", &["\\w+@\\w+\\.com", "x"], "regex-automata"),
         (
             "regex_alternation",
