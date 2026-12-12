@@ -338,24 +338,27 @@ fn parallel_workers_never_interleave_the_output_of_one_file() {
 }
 
 #[test]
-fn a_closed_pipe_ends_the_run_with_status_0() {
+fn a_closed_pipe_stops_the_run_and_the_status_follows_what_matched() {
     let tree = Tree::new("pipe");
     let body = "needle in a haystack\n".repeat(200_000);
     tree.write("big.txt", body.as_bytes());
     for file in 0..4_000 {
         tree.write(&format!("many/file_with_a_long_name_{file:05}.txt"), b"x\n");
     }
-    for args in [
-        vec!["needle"],
-        vec!["-j", "4", "needle", "."],
-        vec!["--files"],
-    ] {
+    // `rg` writes while it searches with one worker, so the file whose output is lost has not
+    // matched yet. With several workers it prints a finished file, so it has.
+    let cases = [
+        (vec!["-j", "1", "needle", "big.txt"], 1),
+        (vec!["-j", "4", "needle", "."], 0),
+        (vec!["--files"], 0),
+    ];
+    for (args, code) in cases {
         let mut child = tree.command(&args).stdout(Stdio::piped()).spawn().unwrap();
         let mut stdout = child.stdout.take().unwrap();
         let mut first = [0_u8; 4];
         stdout.read_exact(&mut first).unwrap();
         drop(stdout);
-        assert_eq!(child.wait().unwrap().code(), Some(0), "{args:?}");
+        assert_eq!(child.wait().unwrap().code(), Some(code), "{args:?}");
     }
 }
 

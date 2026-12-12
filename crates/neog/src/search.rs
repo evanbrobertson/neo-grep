@@ -26,26 +26,6 @@ fn fatal(errors: &ErrorSink, message: impl Into<String>) -> u8 {
     EXIT_ERROR
 }
 
-/// `rg` treats a lone path that does not exist as a file to open, and its message names the
-/// path twice. Reports it and returns true when that is the case, so the walk is skipped.
-pub fn report_missing_single_root(walk: &WalkConfig, errors: &ErrorSink) -> bool {
-    let [path] = walk.paths.as_slice() else {
-        return false;
-    };
-    if !walk.in_files.is_empty() || walk.search_stdin || path.as_os_str() == "-" {
-        return false;
-    }
-    let Err(error) = std::fs::metadata(path) else {
-        return false;
-    };
-    if error.kind() != std::io::ErrorKind::NotFound {
-        return false;
-    }
-    let message = format!("IO error for operation on {}: {error}", path.display());
-    errors.report(&Diagnostic::with_path(Severity::NonFatal, path, message));
-    true
-}
-
 /// Rejects an unknown type name or a bad `--type-add` before anything is searched, as `rg`
 /// does. Building the type table costs thousands of allocations, so a command line that names
 /// no type leaves that to the walk, which builds it once.
@@ -95,6 +75,7 @@ pub fn run(mut parsed: ParsedArgs, errors: &ErrorSink, started: Instant) -> u8 {
         matched: CachePadded::new(AtomicBool::new(false)),
         quiet: parsed.printer.output_mode == OutputMode::Summary(SummaryKind::Quiet),
         files_without_match: parsed.files_without_match,
+        parallel: parsed.walk.threads > 1,
     };
     drive(&shared, &parsed.walk, || StdoutSink::new(&shared.output));
     report_nothing_searched(&shared, &parsed.walk);
@@ -102,7 +83,6 @@ pub fn run(mut parsed: ParsedArgs, errors: &ErrorSink, started: Instant) -> u8 {
     let outcome = Outcome {
         matched: shared.matched.load(std::sync::atomic::Ordering::Relaxed),
         quiet: shared.quiet,
-        broken_pipe: shared.is_broken_pipe(),
     };
     exit_code(outcome, errors)
 }
@@ -114,7 +94,7 @@ fn drive<O: OutputSink>(shared: &Shared<'_>, walk: &WalkConfig, make_sink: impl 
         worker.visit(SearchTarget::stdin());
     }
     let walks = !walk.paths.is_empty() || !walk.in_files.is_empty() || !walk.search_stdin;
-    if !walks || shared.is_stopped() || report_missing_single_root(walk, shared.errors) {
+    if !walks || shared.is_stopped() {
         return;
     }
     neog_walk::walk_parallel(
@@ -128,7 +108,11 @@ fn drive<O: OutputSink>(shared: &Shared<'_>, walk: &WalkConfig, make_sink: impl 
 /// `rg` treats a walk of the working directory that searched nothing as a mistake, since a
 /// filter the user did not expect has probably removed every file.
 fn report_nothing_searched(shared: &Shared<'_>, walk: &WalkConfig) {
-    if !walk.strip_cwd_prefix || shared.is_broken_pipe() || lock(&shared.totals).searches > 0 {
+    if !walk.strip_cwd_prefix
+        || shared.errors.has_fatal_error()
+        || shared.is_broken_pipe()
+        || lock(&shared.totals).searches > 0
+    {
         return;
     }
     let message = "No files were searched, which means ripgrep probably applied a filter you \

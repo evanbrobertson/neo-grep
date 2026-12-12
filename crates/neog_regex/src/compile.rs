@@ -103,7 +103,12 @@ fn build_regex(hir: &Hir, cfg: &SearchConfig) -> Result<Regex, CompileError> {
     Regex::builder()
         .configure(config)
         .build_from_hir(hir)
-        .map_err(|error| CompileError::Build(error.to_string()))
+        .map_err(|error| match error.size_limit() {
+            Some(limit) => {
+                CompileError::Build(format!("compiled regex exceeds size limit of {limit}"))
+            }
+            None => CompileError::Build(error.to_string()),
+        })
 }
 
 /// The literal bytes of `hir` when it is exactly one non-empty literal.

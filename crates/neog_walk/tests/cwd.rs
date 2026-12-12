@@ -163,7 +163,8 @@ fn check_messages_keep_their_dot() {
     let mut lines: Vec<&str> = messages.lines().collect();
     lines.sort_unstable();
     let expected = [
-        "neog: ./broken: No such file or directory (os error 2)",
+        "neog: ./broken: IO error for operation on ./broken: \
+         No such file or directory (os error 2)",
         "neog: File system loop found: ./real/sub/up points to an ancestor ./real",
     ];
     assert_eq!(lines, expected);

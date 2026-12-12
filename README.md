@@ -18,6 +18,7 @@ The spec calls the project `rgx`. The code uses `neog` everywhere the spec says 
 
 - `-z` runs `gzip`, `bzip2`, `xz`, `lz4`, `zstd`, `brotli`, or `uncompress` on a file whose extension or first bytes name a format. A missing tool means the file is searched as it is. `--pre CMD` runs `CMD PATH` with the file as stdin. The later of `-z` and `--pre` wins.
 - Exit status: 0 for a match, 1 for none, 2 for any error (also with `--no-messages`), and 0 for a match under `-q` whatever else failed. A closed stdout ends the run with 0. A walk of the working directory that searches no file is an error, as in `rg`.
+- With one thread (`-j1`, `--sort`, or one file) the walk is sequential: depth first, directories entered where the listing reaches them, and walk errors worded as `rg` words them (`IO error for operation on PATH: ...`). With several threads the order is unspecified.
 - `cargo test -p neog_bench --test alloc_budget` fails when a search hot path allocates, or when the walk allocates per file.
 
 ## Commands

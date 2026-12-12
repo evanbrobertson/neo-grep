@@ -190,7 +190,8 @@ impl<B: Backend, E: Emit> DirCx<'_, B, E> {
     fn report_unreadable_file(&mut self, index: usize, error: &io::Error) {
         self.push_name(index);
         assert!(self.pushed && !self.scratch.as_bytes().is_empty());
-        self.shared.report(self.scratch.as_path(), error);
+        self.shared
+            .report_unreadable_file(self.scratch.as_path(), error);
     }
 
     /// Stats the entry when `d_type` is not enough. `None` means skip it.

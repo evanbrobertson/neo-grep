@@ -9,8 +9,6 @@ pub struct Outcome {
     pub matched: bool,
     /// `-q`: the first match ends the run with success, whatever else went wrong.
     pub quiet: bool,
-    /// Stdout closed before the run finished.
-    pub broken_pipe: bool,
 }
 
 pub const EXIT_MATCH: u8 = 0;
@@ -19,11 +17,10 @@ pub const EXIT_ERROR: u8 = 2;
 
 /// 0 for a match, 1 for none, and 2 for any error that a quiet match does not outrank.
 ///
-/// `--no-messages` hides the text of an error but not the error, so the status is still 2.
+/// `--no-messages` hides the text of an error but not the error, so the status is still 2. A
+/// closed stdout is not an error: the search stops and the status says what matched so far.
 pub fn exit_code(outcome: Outcome, errors: &ErrorSink) -> u8 {
-    let code = if outcome.broken_pipe {
-        EXIT_MATCH
-    } else if errors.has_fatal_error() {
+    let code = if errors.has_fatal_error() {
         EXIT_ERROR
     } else if outcome.matched && outcome.quiet {
         EXIT_MATCH
@@ -35,7 +32,7 @@ pub fn exit_code(outcome: Outcome, errors: &ErrorSink) -> u8 {
         EXIT_NO_MATCH
     };
     assert!(code <= EXIT_ERROR);
-    assert!(!outcome.broken_pipe || code == EXIT_MATCH);
+    assert!(code != EXIT_NO_MATCH || !outcome.matched);
     code
 }
 
@@ -45,33 +42,24 @@ mod tests {
 
     use super::*;
 
-    fn code(matched: bool, quiet: bool, broken_pipe: bool, severity: Option<Severity>) -> u8 {
+    fn code(matched: bool, quiet: bool, severity: Option<Severity>) -> u8 {
         let errors = ErrorSink::with_writer(true, Box::new(Vec::new()));
         if let Some(severity) = severity {
             errors.report(&Diagnostic::new(severity, "problem"));
         }
-        exit_code(
-            Outcome {
-                matched,
-                quiet,
-                broken_pipe,
-            },
-            &errors,
-        )
+        exit_code(Outcome { matched, quiet }, &errors)
     }
 
     #[test]
     fn the_matrix_follows_rg() {
-        assert_eq!(code(true, false, false, None), 0);
-        assert_eq!(code(false, false, false, None), 1);
-        assert_eq!(code(true, false, false, Some(Severity::NonFatal)), 2);
-        assert_eq!(code(false, false, false, Some(Severity::NonFatal)), 2);
-        assert_eq!(code(true, true, false, Some(Severity::NonFatal)), 0);
-        assert_eq!(code(false, true, false, Some(Severity::NonFatal)), 2);
-        assert_eq!(code(true, false, false, Some(Severity::Warning)), 0);
-        assert_eq!(code(false, false, false, Some(Severity::Fatal)), 2);
-        assert_eq!(code(true, true, false, Some(Severity::Fatal)), 2);
-        assert_eq!(code(false, false, true, Some(Severity::NonFatal)), 0);
-        assert_eq!(code(false, false, true, None), 0);
+        assert_eq!(code(true, false, None), 0);
+        assert_eq!(code(false, false, None), 1);
+        assert_eq!(code(true, false, Some(Severity::NonFatal)), 2);
+        assert_eq!(code(false, false, Some(Severity::NonFatal)), 2);
+        assert_eq!(code(true, true, Some(Severity::NonFatal)), 0);
+        assert_eq!(code(false, true, Some(Severity::NonFatal)), 2);
+        assert_eq!(code(true, false, Some(Severity::Warning)), 0);
+        assert_eq!(code(false, false, Some(Severity::Fatal)), 2);
+        assert_eq!(code(true, true, Some(Severity::Fatal)), 2);
     }
 }

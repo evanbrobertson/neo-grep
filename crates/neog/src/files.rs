@@ -67,22 +67,19 @@ pub fn run(parsed: &ParsedArgs, errors: &ErrorSink) -> u8 {
         broken_pipe: CachePadded::new(AtomicBool::new(false)),
     };
     assert!(parsed.walk.files_only);
-    if !crate::search::report_missing_single_root(&parsed.walk, errors) {
-        neog_walk::walk_parallel(
-            &parsed.walk,
-            errors,
-            |_| Lister {
-                shared: &shared,
-                printer: FilesPrinter::new(&parsed.printer),
-                buffer: Vec::with_capacity(FLUSH_BYTES * 2),
-            },
-            |lister, target| lister.visit(&target),
-        );
-    }
+    neog_walk::walk_parallel(
+        &parsed.walk,
+        errors,
+        |_| Lister {
+            shared: &shared,
+            printer: FilesPrinter::new(&parsed.printer),
+            buffer: Vec::with_capacity(FLUSH_BYTES * 2),
+        },
+        |lister, target| lister.visit(&target),
+    );
     let outcome = Outcome {
         matched: shared.found.load(Ordering::Relaxed),
         quiet: false,
-        broken_pipe: shared.broken_pipe.load(Ordering::Relaxed),
     };
     exit_code(outcome, errors)
 }

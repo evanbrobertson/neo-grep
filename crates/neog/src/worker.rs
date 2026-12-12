@@ -13,6 +13,7 @@ use neog_printer::Printer;
 use neog_search::{ReaderInput, SearchError, SearchRunner, WorkerContext};
 
 use crate::external::{ChildReader, External, Route};
+use crate::observed::Observed;
 use crate::sink::{Output, lock};
 
 /// The run-wide state that every worker reads or updates.
@@ -31,6 +32,8 @@ pub struct Shared<'a> {
     pub quiet: bool,
     /// `--files-without-match`: a file without a match is the success.
     pub files_without_match: bool,
+    /// More than one worker searches.
+    pub parallel: bool,
 }
 
 impl Shared<'_> {
@@ -47,9 +50,15 @@ impl Shared<'_> {
         self.broken_pipe.load(Ordering::Relaxed)
     }
 
+    /// Stops the run because stdout closed. `rg` buffers a whole file when it runs several
+    /// workers and prints it after the search, so a file whose output cannot be written still
+    /// counts as a match; a single worker prints while it searches, and the file does not.
     fn stop_for_broken_pipe(&self) {
         self.broken_pipe.store(true, Ordering::Relaxed);
         self.stop.store(true, Ordering::Relaxed);
+        if self.parallel && !self.files_without_match {
+            self.matched.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -57,7 +66,7 @@ impl Shared<'_> {
 pub struct Worker<'a, 'b, O: OutputSink> {
     shared: &'b Shared<'a>,
     context: CachePadded<WorkerContext>,
-    printer: Printer,
+    printer: Observed,
     sink: O,
     stats: SearchStats,
 }
@@ -68,6 +77,7 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
         let mut printer = Printer::new(shared.printer_config, shared.search);
         // The output writes the separator between files, since it sees every worker's files.
         printer.take_file_separator();
+        let printer = Observed::new(printer, shared.printer_config);
         Self {
             shared,
             context,
@@ -128,7 +138,7 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
 
     fn record(&mut self, stats: &FileStats) -> WalkControl {
         self.stats.add_file(stats);
-        if !self.shared.counts(stats) {
+        if !self.shared.counts(stats) || self.printer.count_discarded() {
             return WalkControl::Continue;
         }
         self.shared.matched.store(true, Ordering::Relaxed);

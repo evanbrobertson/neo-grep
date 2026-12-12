@@ -116,7 +116,8 @@ fn follow_walks_through_links_and_reports_loops_and_broken_links() {
     let mut lines: Vec<&str> = outcome.messages.lines().collect();
     lines.sort_unstable();
     let expected = [
-        "neog: <root>/broken: No such file or directory (os error 2)",
+        "neog: <root>/broken: IO error for operation on <root>/broken: \
+         No such file or directory (os error 2)",
         "neog: File system loop found: <root>/dirlink/sub/up points to an ancestor <root>/dirlink",
         "neog: File system loop found: <root>/real/sub/up points to an ancestor <root>/real",
     ];
@@ -197,13 +198,14 @@ fn missing_explicit_paths_are_reported_and_the_rest_still_walk() {
     assert_eq!(outcome.paths, ["a"]);
     assert_eq!(
         outcome.messages,
-        "neog: <root>/nope: No such file or directory (os error 2)\n"
+        "neog: <root>/nope: IO error for operation on <root>/nope: \
+         No such file or directory (os error 2)\n"
     );
     assert!(outcome.has_error);
 }
 
 #[test]
-fn in_lists_add_paths_after_the_positional_ones() {
+fn in_lists_add_paths_before_the_positional_ones() {
     let tree = Tree::new("in_list");
     tree.files(&["a", "b", "dir/c", "dir/d"]);
     let list = format!(
@@ -220,12 +222,17 @@ fn in_lists_add_paths_after_the_positional_ones() {
         delimiter: InFileDelimiter::Newline,
     }];
     let outcome = run(tree.root(), &cfg);
-    assert_eq!(outcome.paths[..2], ["a", "b"]);
+    assert_eq!(
+        outcome.paths[0], "b",
+        "the list comes before the positional path"
+    );
+    assert_eq!(outcome.paths.last().map(String::as_str), Some("a"));
     assert_eq!(outcome.sorted(), ["a", "b", "dir/c", "dir/d"]);
     assert_eq!(
         outcome.messages,
-        "neog: <root>/missing: No such file or directory (os error 2)\n\
-         neog: : No such file or directory (os error 2)\n"
+        "neog: <root>/missing: IO error for operation on <root>/missing: No such file or directory \
+         (os error 2)\n\
+         neog: : IO error for operation on : No such file or directory (os error 2)\n"
     );
 }
 
@@ -471,7 +478,8 @@ fn unreadable_entries_are_reported_and_do_not_stop_the_walk() {
     assert_eq!(
         lines,
         [
-            "neog: <root>/locked: Permission denied (os error 13)",
+            "neog: <root>/locked: IO error for operation on <root>/locked: \
+             Permission denied (os error 13)",
             "neog: <root>/secret: Permission denied (os error 13)",
         ]
     );
@@ -571,4 +579,59 @@ fn one_file_system_does_not_cross_into_proc() {
         "{confined:?}"
     );
     assert!(confined.len() < crossing.len());
+}
+
+/// The files below `directory` in listing order, entering each subdirectory where the listing
+/// reaches it. This is the order `rg` walks with one thread and no `--sort`.
+fn listing_order(directory: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            listing_order(&path, found);
+        } else {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn one_thread_without_sort_walks_in_listing_order_with_directories_in_place() {
+    let tree = Tree::new("listing_order");
+    tree.files(&[
+        "a.txt",
+        "b.txt",
+        "c/one",
+        "c/two",
+        "d/e/three",
+        "d/four",
+        "f.txt",
+        "g/five",
+    ]);
+    let mut expected = Vec::new();
+    listing_order(tree.root(), &mut expected);
+    let expected: Vec<String> = expected
+        .iter()
+        .map(|path| {
+            let relative = path.strip_prefix(tree.root()).unwrap();
+            relative.display().to_string()
+        })
+        .collect();
+    let outcome = run(tree.root(), &config(&tree));
+    assert_eq!(outcome.paths, expected);
+    assert_eq!(outcome.paths.len(), 8);
+}
+
+#[test]
+fn several_threads_word_walk_errors_without_the_operation() {
+    let tree = Tree::new("parallel_errors");
+    tree.files(&["a"]);
+    let mut cfg = config(&tree);
+    cfg.threads = 2;
+    cfg.paths = vec![tree.path("nope"), tree.path("a")];
+    let outcome = run(tree.root(), &cfg);
+    assert_eq!(outcome.paths, ["a"]);
+    assert_eq!(
+        outcome.messages,
+        "neog: <root>/nope: No such file or directory (os error 2)\n"
+    );
 }

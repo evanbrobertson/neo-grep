@@ -78,18 +78,17 @@ fn read_in_file(spec: &InFileSpec) -> io::Result<Vec<u8>> {
 }
 
 /// Every root in order: `paths`, then the entries of each `--in` list. A list that cannot be
+/// Every root in order: the entries of each `--in` list, then `paths`. A list that cannot be
 /// read is reported and contributes nothing. With no root at all, the root is `.`.
+///
+/// `rg` keeps the position of `--in` among the positional paths; the configuration does not,
+/// so the lists come first, which is where they usually are on a command line.
 pub(crate) fn collect_roots(cfg: &WalkConfig, sink: &ErrorSink) -> Vec<RootSpec> {
     let named = |path: &PathBuf| RootSpec {
         path: path.clone(),
         implicit: false,
     };
-    let mut roots: Vec<RootSpec> = cfg
-        .paths
-        .iter()
-        .filter(|path| path.as_os_str() != "-")
-        .map(named)
-        .collect();
+    let mut roots: Vec<RootSpec> = Vec::new();
     for spec in &cfg.in_files {
         match read_in_file(spec) {
             Ok(data) => {
@@ -106,6 +105,19 @@ pub(crate) fn collect_roots(cfg: &WalkConfig, sink: &ErrorSink) -> Vec<RootSpec>
             }
         }
     }
+    let lists_only = !cfg.in_files.is_empty() && roots.is_empty() && cfg.paths.is_empty();
+    if lists_only && !cfg.search_stdin && !sink.has_nonfatal_error() {
+        sink.report(&Diagnostic::new(
+            Severity::Fatal,
+            "when --in or --in0 are used, ripgrep requires at least one path",
+        ));
+    }
+    roots.extend(
+        cfg.paths
+            .iter()
+            .filter(|path| path.as_os_str() != "-")
+            .map(named),
+    );
     let implicit = cfg.paths.is_empty() && cfg.in_files.is_empty() && !cfg.search_stdin;
     if implicit {
         roots.push(RootSpec {
@@ -267,7 +279,7 @@ mod tests {
             let found: Vec<&Path> = roots.iter().map(|root| root.path.as_path()).collect();
             assert_eq!(
                 found,
-                [Path::new("first"), Path::new("a b"), Path::new("c")]
+                [Path::new("a b"), Path::new("c"), Path::new("first")]
             );
             assert!(roots.iter().all(|root| !root.implicit));
             return;
