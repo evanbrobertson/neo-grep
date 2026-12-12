@@ -40,6 +40,7 @@ mod prefetch;
 mod runner;
 mod spans;
 mod split;
+mod stage;
 
 pub use error::SearchError;
 pub use runner::{ReaderInput, SearchRunner, WorkerContext};

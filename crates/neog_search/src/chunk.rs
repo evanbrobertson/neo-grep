@@ -68,10 +68,52 @@ pub(crate) struct Caps {
     pub quit_after_first: bool,
 }
 
-/// A printer that writes nothing and remembers the matching lines it is given.
+/// How a worker writes a matching line itself, when the printer's output for it is only a
+/// prefix, the line, and its terminator.
+#[derive(Debug, Clone)]
+pub(crate) struct DirectFormat {
+    prefix: Vec<u8>,
+    line_term: u8,
+    /// What ends a line that lacks its terminator: `\r\n` under `--crlf`, else `line_term`.
+    terminator: Vec<u8>,
+}
+
+impl DirectFormat {
+    pub fn new(prefix: &[u8], plan: &Plan) -> Self {
+        let terminator: &[u8] = if plan.crlf() {
+            b"\r\n"
+        } else {
+            &[plan.line_term]
+        };
+        Self {
+            prefix: prefix.to_vec(),
+            line_term: plan.line_term,
+            terminator: terminator.to_vec(),
+        }
+    }
+
+    /// Bytes in front of every line.
+    pub fn prefix_len(&self) -> u64 {
+        self.prefix.len() as u64
+    }
+
+    /// Appends the line as the printer would: a line that ends in the terminator byte is
+    /// written as it is, as `--crlf` and mixed input need, and any other gets the terminator.
+    fn write(&self, line: &[u8], out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.prefix);
+        out.extend_from_slice(line);
+        if line.last() != Some(&self.line_term) {
+            out.extend_from_slice(&self.terminator);
+        }
+    }
+}
+
+/// A printer that remembers the matching lines it is given, or writes them itself when it has
+/// a `DirectFormat`.
 struct Recorder {
     caps: Caps,
     rec: Recorded,
+    direct: Option<DirectFormat>,
 }
 
 fn to_u32(value: usize) -> u32 {
@@ -88,8 +130,15 @@ impl PrinterSink for Recorder {
         &mut self,
         view: &MatchLineView<'_>,
         captures: &CaptureSlots,
-        _out: &mut Vec<u8>,
+        out: &mut Vec<u8>,
     ) {
+        if let Some(direct) = &self.direct {
+            // A plain printer ignores the continuation chunks of a line.
+            if !view.is_continuation() {
+                direct.write(view.line, out);
+            }
+            return;
+        }
         let rec = &mut self.rec;
         let zero = MatchSpan::new(ByteOffset(0), ByteOffset(0));
         rec.events.push(Event {
@@ -225,6 +274,8 @@ pub(crate) struct Job<'a, E> {
     pub groups: u16,
     /// Look for NUL in each chunk, because nothing has cleared the file of it.
     pub scan_nul: bool,
+    /// Write matching lines in the worker, when the printer allows it.
+    pub direct: Option<&'a DirectFormat>,
 }
 
 /// The buffers one worker's loops write into, and its engine scratch.
@@ -239,7 +290,21 @@ pub(crate) struct Worker {
     ring: Vec<u8>,
 }
 
-impl<E: EngineOps + Sync> Job<'_, E> {
+impl<'a, E: EngineOps + Sync> Job<'a, E> {
+    /// The same job for chunks that no longer need a look for NUL, because the rest of the file
+    /// was found clean.
+    pub fn streaming(&self) -> Job<'a, E> {
+        Job {
+            scan_nul: false,
+            file: self.file,
+            plan: self.plan,
+            engine: self.engine,
+            compiled: self.compiled,
+            direct: self.direct,
+            ..*self
+        }
+    }
+
     /// Allocates one worker's state.
     pub fn worker(&self) -> Worker {
         let mut scratch = SearchScratch::new(self.compiled);
@@ -249,6 +314,7 @@ impl<E: EngineOps + Sync> Job<'_, E> {
             recorder: Recorder {
                 caps: self.caps,
                 rec: Recorded::default(),
+                direct: self.direct.cloned(),
             },
             sink: KeepSink::default(),
             output: Vec::new(),
@@ -408,9 +474,15 @@ impl<E: EngineOps + Sync> Job<'_, E> {
             piece.lines = core.chunk_lines(body);
         }
         searched?;
-        sink.output.append(output);
         std::mem::swap(&mut piece.rec, &mut recorder.rec);
-        std::mem::swap(&mut piece.output, &mut sink.output);
+        if sink.output.is_empty() {
+            // Nothing was flushed in between, so the piece takes the output buffer whole and
+            // the worker keeps the one the piece had.
+            std::mem::swap(&mut piece.output, output);
+        } else {
+            sink.output.append(output);
+            std::mem::swap(&mut piece.output, &mut sink.output);
+        }
         Ok(())
     }
 }

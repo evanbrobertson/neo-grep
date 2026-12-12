@@ -1,18 +1,23 @@
 //! Searching one large regular file on several threads.
 //!
 //! Workers `pread` line-aligned chunks and search them in parallel (`chunk`). The searching
-//! thread takes the chunks in file order and replays what each worker recorded into the real
+//! thread takes the chunks in file order and reports what each worker found into the real
 //! printer, so the printer sees exactly the calls of a sequential search, with line numbers
-//! from a running count of the terminators in the chunks before. Neither `PrinterSink` nor
-//! `OutputSink` changes, and the printer never leaves the searching thread.
+//! from a running count of the terminators in the chunks before. A printer that writes plain
+//! lines lets the workers write them (`PrinterSink::plain_chunk_prefix`), and the searching
+//! thread then only passes the bytes on. Neither `PrinterSink` nor `OutputSink` changes the
+//! order of what is written, and the printer never leaves the searching thread.
 //!
 //! The windows the sequential loop sniffs for NUL, and where it stops after a match, depend
 //! on the lines before them, which a chunk does not know. So a search whose result would
-//! depend on that never starts here. A file that holds a NUL is searched sequentially: a
-//! search that prints lines first reads the whole file for NUL in parallel, and a counting or
-//! existence search watches the chunks as it takes them and falls back before it has told the
-//! printer anything. `-l` and `-q` fall back at their first match for the same reason: the
-//! bytes searched they report end at a sequential window.
+//! depend on that never starts here. Every worker looks for NUL in the chunk it reads. A file
+//! that holds a NUL is searched sequentially. A search that prints lines holds back what it
+//! finds (`stage`) until the last chunk is clean, and falls back before it has told the
+//! printer anything. When the held output grows past its limit, the rest of the file is read
+//! once more for NUL alone, and if it is clean the held output goes out and the remaining
+//! chunks are reported as they arrive. A counting search tells the printer nothing before
+//! the end, and `-l` and `-q` fall back at their first match, because the bytes searched they
+//! report end at a sequential window.
 
 use std::fs::File;
 use std::num::NonZeroU64;
@@ -24,12 +29,14 @@ use neog_common::{BinaryMode, FileOffset, FileStats, MatchLineView, OutputSink, 
 use neog_regex::{CompiledEngine, EngineOps, SearchEngine};
 use std::time::Instant;
 
-use crate::chunk::{CHUNK_BYTES, Caps, Job, Piece};
+use crate::chunk::{CHUNK_BYTES, Caps, DirectFormat, Job, Piece};
 use crate::core::Core;
 use crate::error::SearchError;
 use crate::feed::Feed;
 use crate::lines::{count_terminators, line_end_after};
+use crate::plan::Mode;
 use crate::prefetch::read_full_at;
+use crate::stage::ChunkStager;
 
 /// What the chunk search takes from the runner.
 #[derive(Debug, Clone, Copy)]
@@ -78,12 +85,13 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(chunks: usize, window: usize) -> Self {
-        assert!(window > 0 && chunks > 0);
+    /// The queue for chunks `first..chunks`, with room for `window` in flight.
+    fn new(first: usize, chunks: usize, window: usize) -> Self {
+        assert!(window > 0 && first < chunks);
         Self {
             queue: Mutex::new(Queue {
-                next_claim: 0,
-                next_take: 0,
+                next_claim: first,
+                next_take: first,
                 ready: (0..window).map(|_| None).collect(),
                 spare: Vec::new(),
                 stop: false,
@@ -215,15 +223,88 @@ struct Watch {
     first_match: bool,
 }
 
-/// True when some chunk-sized range of `file` holds a NUL. Several threads read the ranges.
-fn prescan_has_nul(file: &File, len: u64, threads: usize) -> Result<bool, SearchError> {
+/// How far taking the chunks of one pass got.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    /// Every chunk was taken.
+    Finished,
+    /// The sequential loop must search the file.
+    Decline,
+    /// The held output is full and chunks remain.
+    Overflow,
+}
+
+/// What the searching thread has taken from the chunks so far.
+#[derive(Default)]
+struct Pass {
+    /// The next chunk to take.
+    next: usize,
+    /// Line terminators in the chunks before `next`.
+    lines: u64,
+    totals: FileStats,
+    /// Bytes the workers wrote themselves.
+    direct_bytes: u64,
+}
+
+impl Pass {
+    /// Counts one more chunk in.
+    fn add(&mut self, piece: &Piece) {
+        self.next += 1;
+        self.lines += piece.lines;
+        add_stats(&mut self.totals, &piece.stats);
+        self.direct_bytes += piece.output.len() as u64;
+    }
+}
+
+/// The matching lines of the first bytes of a file.
+#[derive(Debug, Default, Clone, Copy)]
+struct Sample {
+    bytes: u64,
+    matched_bytes: u64,
+    matched_lines: u64,
+}
+
+impl Sample {
+    /// The bytes of output a file of `len` bytes would give if it were all like the sample:
+    /// each matching line plus `per_line` bytes in front of it, or, when `inverted`, every
+    /// line that does not match. An empty sample says nothing, so the answer is 0.
+    fn output_estimate(&self, len: u64, per_line: u64, inverted: bool) -> u64 {
+        if self.bytes == 0 {
+            return 0;
+        }
+        let kept = if inverted {
+            self.bytes - self.matched_bytes
+        } else {
+            self.matched_bytes + per_line * self.matched_lines
+        };
+        let scaled = u128::from(len) * u128::from(kept) / u128::from(self.bytes);
+        u64::try_from(scaled).unwrap_or(u64::MAX)
+    }
+}
+
+/// A pass over the chunks: what to watch for, what is held back, and how far it got.
+struct Take {
+    watch: Watch,
+    stage: Option<ChunkStager>,
+    pass: Pass,
+}
+
+/// Bytes of output held for a file whose NUL check is not done. A search whose output stays
+/// under it reads the file once. A smaller limit keeps less in memory and sends more files to
+/// the second read of the rest.
+const MAX_STAGED_BYTES: usize = 8 * 1024 * 1024;
+
+/// True when some byte of `file` from chunk `first` on holds a NUL. Several threads read the
+/// chunk-sized ranges.
+fn rest_has_nul(file: &File, len: u64, first: usize, threads: usize) -> Result<bool, SearchError> {
     let chunks = usize::try_from(len.div_ceil(CHUNK_BYTES as u64)).unwrap_or(usize::MAX);
     let found = AtomicBool::new(false);
     let flag = &found;
     let results: Vec<std::io::Result<()>> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
-            .map(|first| {
-                scope.spawn(move || scan_stride(file, (first, threads, chunks), len, flag))
+            .map(|lane| {
+                let stride = (first + lane, threads, chunks);
+                scope.spawn(move || scan_stride(file, stride, len, flag))
             })
             .collect();
         handles
@@ -332,6 +413,43 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         self.looks_costly(first)
     }
 
+    /// True when the output of the whole file is not expected to pass what the stager holds,
+    /// judging by the matching lines of the first bytes. Without the probe the answer is yes, and
+    /// a file that proves it wrong is handled when the stager fills.
+    fn fits_the_stager(&mut self, first: &[u8], len: u64, per_line: u64) -> bool {
+        if !self.plan.split_probe() {
+            return true;
+        }
+        let sampled = self.sample_output(first);
+        let inverted = self.mode == Mode::InvertBulk;
+        sampled.output_estimate(len, per_line, inverted) <= MAX_STAGED_BYTES as u64
+    }
+
+    /// Finds the matching lines of the whole lines in `first`, and what they are worth.
+    fn sample_output(&mut self, first: &[u8]) -> Sample {
+        let term = self.plan.line_term;
+        let Some(last) = memrchr(term, first) else {
+            return Sample::default();
+        };
+        let hay = &first[..=last];
+        let mut sample = Sample {
+            bytes: hay.len() as u64,
+            ..Sample::default()
+        };
+        self.engine.begin_window(hay, self.scratch);
+        let mut at = 0;
+        while let Some(hit) = self.engine.find_line_hit(hay, at, self.scratch) {
+            let start = memrchr(term, &hay[at..hit.start]).map_or(at, |found| at + found + 1);
+            at = line_end_after(hay, hit.start, hay.len(), term);
+            sample.matched_bytes += (at - start) as u64;
+            sample.matched_lines += 1;
+            if at >= hay.len() {
+                break;
+            }
+        }
+        sample
+    }
+
     /// Searches the open file in chunks on several threads when that gives the result of the
     /// sequential loop. Returns false when it did nothing, so the caller searches in place.
     pub fn search_split(
@@ -348,7 +466,20 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         let text = self.st.binary_mode == BinaryMode::Text;
         let prints = self.plan.emit_lines() && !self.quit_on_first;
         let threads = usize::from(self.plan.file_threads).min(MAX_THREADS);
-        if !text && prints && prescan_has_nul(file, len, threads)? {
+        let mut direct = self.direct_format(prints);
+        let per_line = direct.as_ref().map_or(0, DirectFormat::prefix_len);
+        // Output that comes as bytes can be held back until the file is clean. Output the
+        // printer formats from recorded lines cannot: it would keep every chunk.
+        let bytes_out = direct.is_some() || self.mode == Mode::InvertBulk;
+        let fits = prints && bytes_out && self.fits_the_stager(feed.first_bytes(), len, per_line);
+        if !fits {
+            // Written by the workers, a file's lines pass through two more copies than the
+            // printer's own. That pays only when the output is small.
+            direct = None;
+        }
+        let hold = !text && fits;
+        let prescan = !text && prints && !hold;
+        if prescan && rest_has_nul(file, len, 0, threads)? {
             return Ok(false);
         }
         let job = Job {
@@ -363,14 +494,18 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
                 quit_after_first: self.quit_on_first,
             },
             groups: self.io.captures.group_count,
-            scan_nul: !text && !prints,
+            scan_nul: !text && !prescan,
+            direct: direct.as_ref(),
         };
-        let watch = Watch {
-            nul: job.scan_nul,
-            first_match: self.quit_on_first,
+        let take = Take {
+            watch: Watch {
+                nul: !text && !prescan,
+                first_match: self.quit_on_first,
+            },
+            stage: hold.then(|| ChunkStager::new(MAX_STAGED_BYTES)),
+            pass: Pass::default(),
         };
-        let verdict = self.search_chunks(&job, threads, watch)?;
-        match verdict {
+        match self.search_chunks(&job, threads, take)? {
             Verdict::Done => {
                 env.files.fetch_add(1, Ordering::Relaxed);
                 feed.finish_split(len);
@@ -380,67 +515,136 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         }
     }
 
+    /// How the workers write the matching lines themselves, when the printer lets them.
+    fn direct_format(&mut self, prints: bool) -> Option<DirectFormat> {
+        if !prints || self.mode != Mode::General {
+            return None;
+        }
+        let prefix = self.printer.plain_chunk_prefix()?;
+        Some(DirectFormat::new(prefix, self.plan))
+    }
+
+    /// Runs the passes over the chunks: all of them while the output is held back, and the
+    /// rest, once the held output is out, with the output reported as it comes.
     fn search_chunks(
         &mut self,
         job: &Job<'_, E>,
         threads: usize,
-        watch: Watch,
+        mut take: Take,
     ) -> Result<Verdict, SearchError> {
+        let mut phase = self.run_pass(job, threads, &mut take)?;
+        if phase == Phase::Overflow {
+            let first = take.pass.next;
+            if rest_has_nul(job.file, job.len, first, threads)? {
+                return Ok(Verdict::Declined);
+            }
+            self.report_held(&mut take)?;
+            take.watch.nul = false;
+            phase = self.run_pass(&job.streaming(), threads, &mut take)?;
+        }
+        if phase != Phase::Finished {
+            return Ok(Verdict::Declined);
+        }
+        self.report_held(&mut take)?;
+        // A search that is sent back to the sequential loop counts nothing of its own.
+        add_stats(&mut self.stats, &take.pass.totals);
+        let direct = take.pass.direct_bytes;
+        if direct > 0 && self.mode != Mode::InvertBulk {
+            self.printer.account_direct_bytes(direct);
+        }
+        Ok(Verdict::Done)
+    }
+
+    /// Starts the workers on the chunks from `take.pass.next` and takes what they deliver.
+    fn run_pass(
+        &mut self,
+        job: &Job<'_, E>,
+        threads: usize,
+        take: &mut Take,
+    ) -> Result<Phase, SearchError> {
         let chunks = job.chunk_count();
-        let workers = threads.min(chunks);
-        let shared = Shared::new(chunks, workers + 2);
+        let first = take.pass.next;
+        let workers = threads.min(chunks - first);
+        let shared = Shared::new(first, chunks, workers + 2);
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| work(job, &shared));
             }
-            stop_when_done(&shared, || self.take_chunks(&shared, watch))
+            stop_when_done(&shared, || self.take_chunks(&shared, take))
         })
     }
 
-    /// Takes the chunks in file order, reports each, and adds up the counters.
-    fn take_chunks(&mut self, shared: &Shared, watch: Watch) -> Result<Verdict, SearchError> {
-        let mut lines_before = 0_u64;
-        let mut totals = FileStats::default();
-        for index in 0..shared.chunks {
-            let Some(mut piece) = shared.take(index) else {
-                return Ok(Verdict::Declined);
+    /// Takes the chunks in file order. Each is reported, or held back while the file's NUL
+    /// check is open, and its counters are added up.
+    fn take_chunks(&mut self, shared: &Shared, take: &mut Take) -> Result<Phase, SearchError> {
+        while take.pass.next < shared.chunks {
+            let Some(mut piece) = shared.take(take.pass.next) else {
+                return Ok(Phase::Decline);
             };
-            let step = self.accept(&mut piece, lines_before, watch);
-            lines_before += piece.lines;
-            add_stats(&mut totals, &piece.stats);
+            if let Some(phase) = Self::screen(&mut piece, take)? {
+                return Ok(phase);
+            }
+            let lines_before = take.pass.lines;
+            take.pass.add(&piece);
+            let Some(stage) = take.stage.as_mut() else {
+                self.replay(&mut piece, lines_before)?;
+                shared.recycle(piece);
+                continue;
+            };
+            stage.keep(&mut piece);
             shared.recycle(piece);
-            if !step? {
-                return Ok(Verdict::Declined);
+            if stage.is_full() && take.pass.next < shared.chunks {
+                return Ok(Phase::Overflow);
             }
         }
-        // A search that is sent back to the sequential loop counts nothing of its own.
-        add_stats(&mut self.stats, &totals);
-        Ok(Verdict::Done)
+        Ok(Phase::Finished)
     }
 
-    /// Reports one chunk. Returns false when the sequential loop must take over.
-    fn accept(
-        &mut self,
-        piece: &mut Piece,
-        lines_before: u64,
-        watch: Watch,
-    ) -> Result<bool, SearchError> {
+    /// Checks a chunk before it is reported. A phase comes back when the pass must end: a
+    /// chunk that fails sends a held-back search to the sequential loop, which meets the same
+    /// failure after the output before it, and ends any other search with the error.
+    fn screen(piece: &mut Piece, take: &Take) -> Result<Option<Phase>, SearchError> {
         if let Some(error) = piece.failure.take() {
-            return Err(error);
+            return if take.stage.is_some() {
+                Ok(Some(Phase::Decline))
+            } else {
+                Err(error)
+            };
         }
-        let stats = piece.stats;
-        if (watch.nul && piece.nul) || (watch.first_match && stats.matched_lines > 0) {
-            return Ok(false);
+        let nul = take.watch.nul && piece.nul;
+        let first_match = take.watch.first_match && piece.stats.matched_lines > 0;
+        Ok((nul || first_match).then_some(Phase::Decline))
+    }
+
+    /// Passes on what the stager holds, in file order, and drops the stager.
+    fn report_held(&mut self, take: &mut Take) -> Result<(), SearchError> {
+        let Some(stage) = take.stage.take() else {
+            return Ok(());
+        };
+        for mut bytes in stage.into_held() {
+            self.pass_on(&mut bytes)?;
         }
-        self.replay(piece, lines_before)?;
-        Ok(true)
+        Ok(())
+    }
+
+    /// Passes bytes a worker wrote on to the sink, and clears `bytes`. Nothing is copied when
+    /// the output buffer holds nothing that must go first.
+    fn pass_on(&mut self, bytes: &mut Vec<u8>) -> Result<(), SearchError> {
+        if !self.io.output.is_empty() {
+            self.io.output.extend_from_slice(bytes);
+            bytes.clear();
+            return self.maybe_flush();
+        }
+        self.st.flushed_bytes += bytes.len() as u64;
+        self.sink
+            .flush_chunk(bytes)
+            .map_err(SearchError::from_write)
     }
 
     /// Tells the printer what the worker saw, as the sequential loop would have.
-    fn replay(&mut self, piece: &Piece, lines_before: u64) -> Result<(), SearchError> {
+    fn replay(&mut self, piece: &mut Piece, lines_before: u64) -> Result<(), SearchError> {
         if !piece.output.is_empty() {
-            self.io.output.extend_from_slice(&piece.output);
-            self.maybe_flush()?;
+            self.pass_on(&mut piece.output)?;
         }
         let body = piece.body();
         let rec = &piece.rec;
@@ -475,18 +679,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_nul_in_any_range_is_found() {
+    fn a_nul_in_any_range_from_a_chunk_on_is_found() {
         let path = std::env::temp_dir().join(format!("neog-split-nul-{}", std::process::id()));
         let mut data = vec![b'a'; 5 * CHUNK_BYTES + 17];
         std::fs::write(&path, &data).unwrap();
         let file = File::open(&path).unwrap();
         let len = data.len() as u64;
-        assert!(!prescan_has_nul(&file, len, 3).unwrap());
+        assert!(!rest_has_nul(&file, len, 0, 3).unwrap());
         let last = data.len() - 1;
         data[last] = 0;
         std::fs::write(&path, &data).unwrap();
         let file = File::open(&path).unwrap();
-        assert!(prescan_has_nul(&file, len, 3).unwrap());
+        assert!(rest_has_nul(&file, len, 0, 3).unwrap());
+        assert!(rest_has_nul(&file, len, 5, 3).unwrap(), "the last chunk");
+        data[last] = b'a';
+        data[CHUNK_BYTES + 5] = 0;
+        std::fs::write(&path, &data).unwrap();
+        let file = File::open(&path).unwrap();
+        assert!(rest_has_nul(&file, len, 1, 4).unwrap());
+        assert!(
+            !rest_has_nul(&file, len, 2, 4).unwrap(),
+            "chunk 1 is not read"
+        );
         std::fs::remove_file(&path).unwrap();
     }
 
@@ -494,7 +708,7 @@ mod tests {
     fn a_panic_on_the_searching_thread_releases_the_workers() {
         let (done, finished) = std::sync::mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let shared = Shared::new(100, 2);
+            let shared = Shared::new(0, 100, 2);
             std::thread::scope(|scope| {
                 for _ in 0..3 {
                     // A worker that never publishes fills the window, then waits on `space`.
