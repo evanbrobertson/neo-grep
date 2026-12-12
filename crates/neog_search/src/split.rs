@@ -21,7 +21,7 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use memchr::{memchr, memrchr};
 use neog_common::{BinaryMode, FileOffset, FileStats, MatchLineView, OutputSink, PrinterSink};
-use neog_regex::{CompiledEngine, EngineOps};
+use neog_regex::{CompiledEngine, EngineOps, SearchEngine};
 use std::time::Instant;
 
 use crate::chunk::{CHUNK_BYTES, Caps, Job, Piece};
@@ -42,6 +42,11 @@ pub(crate) struct SplitEnv<'a> {
 
 /// Files smaller than this are searched in place: starting threads costs more than it saves.
 pub(crate) const MIN_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// A search with a literal engine runs at about the speed of reading the file, so threads pay
+/// for their start only on a file this large. A file below it is searched in place, unless the
+/// split probe is off, which forces every file the settings allow.
+const LITERAL_MIN_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The probe times a pass over the first read this many times and keeps the fastest.
 const PROBE_PASSES: usize = 2;
@@ -311,6 +316,22 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         fastest >= PROBE_COSTLY_NANOS
     }
 
+    /// True when threads should finish a file of `len` bytes sooner than the read-ahead path:
+    /// not for a literal search on a file below `LITERAL_MIN_FILE_BYTES`, otherwise when the
+    /// probe of `first` finds the search slow.
+    fn worth_splitting(&mut self, first: &[u8], len: u64, env: SplitEnv<'_>) -> bool {
+        let literal = matches!(
+            env.compiled.engine(),
+            SearchEngine::SingleLiteral(_)
+                | SearchEngine::AsciiCaseInsensitiveLiteral(_)
+                | SearchEngine::MultiLiteral(_)
+        );
+        if literal && len < LITERAL_MIN_FILE_BYTES {
+            return false;
+        }
+        self.looks_costly(first)
+    }
+
     /// Searches the open file in chunks on several threads when that gives the result of the
     /// sequential loop. Returns false when it did nothing, so the caller searches in place.
     pub fn search_split(
@@ -321,7 +342,7 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         let Some((file, len)) = feed.split_file() else {
             return Ok(false);
         };
-        if self.plan.split_probe() && !self.looks_costly(feed.first_bytes()) {
+        if self.plan.split_probe() && !self.worth_splitting(feed.first_bytes(), len, env) {
             return Ok(false);
         }
         let text = self.st.binary_mode == BinaryMode::Text;

@@ -466,3 +466,29 @@ fn the_probe_never_changes_what_is_printed() {
         );
     }
 }
+
+/// With the probe on, a literal search of a file below 8 MiB runs in place, since it reads at
+/// the speed of the file. The same search with the probe off is split.
+#[test]
+fn a_literal_search_of_a_mid_size_file_is_not_split_by_the_probe() {
+    let path = write("literal-mid", &big());
+    for pattern in ["needle", "NEEDLE-XYZ"] {
+        let mut cfg = config(&[pattern]);
+        if pattern.starts_with("NEEDLE") {
+            cfg.case_mode = neog_common::CaseMode::Insensitive;
+        }
+        let (engine, mut context) = crate::support::worker(&cfg);
+        for (probe, expected) in [(true, 0), (false, 1)] {
+            let mut runner = neog_search::SearchRunner::new(&cfg, &engine).expect("runner");
+            runner.set_file_threads(THREADS);
+            runner.set_split_probe(probe);
+            let mut recorder = Recorder::default();
+            let mut collector = crate::support::Collector::default();
+            let target = neog_common::SearchTarget::explicit(&path);
+            context
+                .search_target(&runner, target, &mut recorder, &mut collector)
+                .expect("search");
+            assert_eq!(runner.split_files(), expected, "{pattern} probe={probe}");
+        }
+    }
+}
