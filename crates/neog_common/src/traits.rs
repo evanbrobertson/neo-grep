@@ -73,9 +73,10 @@ pub trait PrinterSink {
 
 /// Where a worker's output goes once it fills `IoArena::output_buffer`.
 ///
-/// When several threads run, an implementation takes the stdout lock on the first
-/// `flush_chunk` and releases it in `finish_file`, so a file's output never interleaves with
-/// another file's.
+/// When several threads run, a file's output never interleaves with another file's. An
+/// implementation takes the stdout lock on the first `flush_chunk` and releases it in
+/// `finish_file`, or keeps the output of the file in memory and writes it under the lock in
+/// `finish_file`.
 pub trait OutputSink {
     /// Writes `out` and clears it. The searcher calls it when `out` is at least 75% full,
     /// including between continuation chunks of one line. A `BrokenPipe` error means stop
