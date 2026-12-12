@@ -1,0 +1,10 @@
+{
+  "crates/neog": "0.1.0",
+  "crates/neog_common": "0.1.0",
+  "crates/neog_flags": "0.1.0",
+  "crates/neog_ignore": "0.1.0",
+  "crates/neog_walk": "0.1.0",
+  "crates/neog_regex": "0.1.0",
+  "crates/neog_search": "0.1.0",
+  "crates/neog_printer": "0.1.0"
+}

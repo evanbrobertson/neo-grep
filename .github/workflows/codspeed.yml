@@ -1,0 +1,57 @@
+name: CodSpeed
+
+on:
+  push:
+    branches:
+      - "main"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  codspeed:
+    name: Run benchmarks
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up the Rust toolchain and cargo-codspeed
+        uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          bins: cargo-codspeed@6.1.0
+
+      - name: Build the benchmark target(s)
+        run: cargo codspeed build -p neog_bench
+
+      - name: Run the benchmarks
+        uses: CodSpeedHQ/action@v5
+        with:
+          mode: simulation
+          run: cargo codspeed run -p neog_bench
+
+  codspeed-memory:
+    name: Run benchmarks (memory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up the Rust toolchain and cargo-codspeed
+        uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+          bins: cargo-codspeed@6.1.0
+
+      - name: Build the benchmark target(s)
+        run: cargo codspeed build -m memory -p neog_bench
+
+      - name: Run the benchmarks
+        uses: CodSpeedHQ/action@v5
+        with:
+          mode: memory
+          run: cargo codspeed run -p neog_bench
