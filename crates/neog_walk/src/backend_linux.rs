@@ -104,6 +104,11 @@ impl Backend for RustixBackend {
         let fd = openat(dir, name, flags, Mode::empty()).map_err(io::Error::from)?;
         Ok(File::from(fd))
     }
+
+    #[cfg(feature = "io-uring")]
+    fn dir_fd(dir: &OwnedFd) -> Option<std::os::fd::BorrowedFd<'_>> {
+        Some(std::os::fd::AsFd::as_fd(dir))
+    }
 }
 
 #[cfg(test)]

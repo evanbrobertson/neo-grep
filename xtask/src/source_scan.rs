@@ -206,9 +206,15 @@ fn identifiers(line: &str) -> Vec<(&str, usize)> {
     found
 }
 
-fn check_code_line(path: &str, number: usize, code: &str, out: &mut Vec<Violation>) {
+/// True when the text after an `allow` names only `unsafe_code`.
+fn allows_only_unsafe_code(rest: &str) -> bool {
+    let compact: String = rest.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.starts_with("(unsafe_code)")
+}
+
+fn check_code_line(path: &str, number: usize, code: &str, audited: bool, out: &mut Vec<Violation>) {
     for (identifier, end) in identifiers(code) {
-        if identifier == "unsafe" {
+        if identifier == "unsafe" && !audited {
             let message = "`unsafe` is forbidden in every workspace crate".to_owned();
             out.push(Violation {
                 path: path.to_owned(),
@@ -216,7 +222,9 @@ fn check_code_line(path: &str, number: usize, code: &str, out: &mut Vec<Violatio
                 message,
             });
         }
-        if identifier == "allow" && code[end..].trim_start().starts_with('(') {
+        let rest = code[end..].trim_start();
+        let exempt = audited && allows_only_unsafe_code(rest);
+        if identifier == "allow" && rest.starts_with('(') && !exempt {
             let message = "`allow(...)` hides a lint; fix the code instead".to_owned();
             out.push(Violation {
                 path: path.to_owned(),
@@ -229,6 +237,27 @@ fn check_code_line(path: &str, number: usize, code: &str, out: &mut Vec<Violatio
 
 /// Checks one Rust source file. `path` is only used in messages.
 pub fn check_source(path: &str, source: &str) -> Vec<Violation> {
+    check_source_as(path, source, false)
+}
+
+/// Checks the one audited file that may hold `unsafe` and `allow(unsafe_code)`. Every other
+/// rule applies to it, and it must deny `unsafe_op_in_unsafe_fn`.
+pub fn check_audited_source(path: &str, source: &str) -> Vec<Violation> {
+    let mut violations = check_source_as(path, source, true);
+    let denies = source
+        .lines()
+        .any(|line| line.trim() == "#![deny(unsafe_op_in_unsafe_fn)]");
+    if !denies {
+        violations.push(Violation {
+            path: path.to_owned(),
+            line: 0,
+            message: "the audited file must contain `#![deny(unsafe_op_in_unsafe_fn)]`".to_owned(),
+        });
+    }
+    violations
+}
+
+fn check_source_as(path: &str, source: &str, audited: bool) -> Vec<Violation> {
     let mut violations = Vec::new();
     let blanked = blank_non_code(source);
     for (index, (raw, code)) in source.lines().zip(blanked.lines()).enumerate() {
@@ -242,7 +271,7 @@ pub fn check_source(path: &str, source: &str) -> Vec<Violation> {
                 message,
             });
         }
-        check_code_line(path, number, code, &mut violations);
+        check_code_line(path, number, code, audited, &mut violations);
     }
     assert!(violations.iter().all(|violation| violation.line >= 1));
     violations

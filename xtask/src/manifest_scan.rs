@@ -6,6 +6,9 @@ use crate::source_scan::Violation;
 /// The attribute every crate root must carry.
 pub const DENY_UNSAFE_ATTRIBUTE: &str = "#![deny(unsafe_code)]";
 
+/// The one file in the workspace that may hold `unsafe`, behind the `io-uring` feature.
+pub const AUDITED_UNSAFE_FILE: &str = "crates/neog_uring/src/ring.rs";
+
 /// Crates that may not declare a dependency of any kind.
 pub const DEPENDENCY_FREE_CRATES: [&str; 2] = ["neog_common", "xtask"];
 

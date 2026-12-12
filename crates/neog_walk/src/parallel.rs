@@ -93,7 +93,7 @@ struct ParEmit<'a, W, V> {
 
 impl<W, V> Emit for ParEmit<'_, W, V>
 where
-    V: Fn(&mut W, SearchTarget<'_>) -> WalkControl,
+    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl,
 {
     fn child(&mut self, task: DirTask) {
         assert!(
@@ -134,11 +134,25 @@ where
     }
 
     fn visit(&mut self, target: SearchTarget<'_>) -> WalkControl {
+        self.visit_with(target, None)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "io-uring"))]
+    fn visit_bytes(&mut self, target: SearchTarget<'_>, bytes: &[u8]) -> WalkControl {
+        self.visit_with(target, Some(bytes))
+    }
+}
+
+impl<W, V> ParEmit<'_, W, V>
+where
+    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl,
+{
+    fn visit_with(&mut self, target: SearchTarget<'_>, bytes: Option<&[u8]>) -> WalkControl {
         assert!(self.deque.len() <= LOCAL_DEQUE_MAX_ITEMS);
         if self.pool.peers.stop.load(Ordering::Relaxed) {
             return WalkControl::Quit;
         }
-        let control = (self.visit)(self.state, target);
+        let control = (self.visit)(self.state, target, bytes);
         if control == WalkControl::Quit {
             self.pool.peers.stop.store(true, Ordering::Release);
         }
@@ -159,7 +173,7 @@ struct WorkerCx<'a, W, V> {
 
 impl<W, V> WorkerCx<'_, W, V>
 where
-    V: Fn(&mut W, SearchTarget<'_>) -> WalkControl,
+    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl,
 {
     fn run_task(&mut self, task: Task) {
         assert!(
@@ -214,6 +228,21 @@ where
     }
 }
 
+/// A worker's walk buffers, with a prefetcher when the walk reads small files through `io_uring`.
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+fn new_local(shared: &Shared<'_>, workers: usize) -> Local {
+    let mut local = Local::new();
+    if shared.prefetch {
+        local.prefetch = Some(crate::prefetch::Prefetcher::new(workers));
+    }
+    local
+}
+
+#[cfg(not(all(target_os = "linux", feature = "io-uring")))]
+fn new_local(_shared: &Shared<'_>, _workers: usize) -> Local {
+    Local::new()
+}
+
 fn back_off(idle: u32) {
     assert!(idle > 0, "the caller backs off after a miss");
     if idle < 64 {
@@ -233,7 +262,7 @@ fn worker_main<W, M, V>(
     visit: &V,
 ) where
     M: Fn(usize) -> W + Sync,
-    V: Fn(&mut W, SearchTarget<'_>) -> WalkControl + Sync,
+    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl + Sync,
 {
     let (shared, pool) = walk;
     assert!(
@@ -246,7 +275,7 @@ fn worker_main<W, M, V>(
         pool,
         deque,
         overflow: Vec::new(),
-        local: Local::new(),
+        local: new_local(shared, pool.peers.stealers.len()),
         state: make_worker(index),
         visit,
     };
@@ -279,7 +308,7 @@ pub(crate) fn run_parallel<W, M, V>(
     visit: &V,
 ) where
     M: Fn(usize) -> W + Sync,
-    V: Fn(&mut W, SearchTarget<'_>) -> WalkControl + Sync,
+    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl + Sync,
 {
     assert!((1..=MAX_WORKERS).contains(&threads));
     let deques: Vec<Worker<Task>> = (0..threads).map(|_| Worker::new_lifo()).collect();

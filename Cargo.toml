@@ -8,6 +8,7 @@ members = [
     "crates/neog_regex",
     "crates/neog_search",
     "crates/neog_printer",
+    "crates/neog_uring",
     "crates/neog",
     "crates/neog_bench",
     "xtask",
@@ -28,6 +29,7 @@ neog_walk = { path = "crates/neog_walk" }
 neog_regex = { path = "crates/neog_regex" }
 neog_search = { path = "crates/neog_search" }
 neog_printer = { path = "crates/neog_printer" }
+neog_uring = { path = "crates/neog_uring" }
 
 # Vetted external crates (docs/SPEC.txt section 1.3).
 memchr = "2.8.4"
@@ -41,6 +43,9 @@ pulp = "0.22.3"
 bytecount = "0.6.9"
 itoa = "1.0.19"
 crossbeam-deque = "0.8.8"
+# Linux `io_uring` bindings; only `neog_uring` uses them, behind the `io-uring` feature.
+io-uring = "0.7"
+libc = "0.2"
 rustix = { version = "1.1.6", features = ["fs"] }
 mimalloc = "0.1.52"
 stats_alloc = "0.1.10"
