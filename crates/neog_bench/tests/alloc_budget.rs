@@ -401,11 +401,10 @@ fn measure_walk(tree: &Tree) -> (usize, usize) {
 /// makes it grow with the number of files must fail here.
 const WALK_FIXTURE_FILES: usize = 1_000;
 
-/// 2,879 allocator calls observed on Linux with one worker, plus the 0.5% ratchet. About
-/// 2,270 of them build the built-in file type table, which `--type-list` needs but a search
-/// without `-t` does not; the rest are directory listings and the ignore tree. Lower this
-/// when that setup shrinks.
-const WALK_BUDGET: usize = 2_893;
+/// 611 allocator calls observed on Linux with one worker, plus the 0.5% ratchet (it was 2,879
+/// while every search built the built-in file type table). What is left is directory listings,
+/// the ignore tree, and one task and buffer set per directory. Lower this when that shrinks.
+const WALK_BUDGET: usize = 614;
 
 /// The walk reuses one buffer set per directory depth, and a buffer doubles when a directory
 /// is bigger than any listed before it, so doubling the files adds a step or two, not a call
