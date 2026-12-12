@@ -2,6 +2,7 @@
 //! that is removed, with its permissions restored first, when the `Fixture` is dropped.
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,8 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub mod content;
 
 use content::{
-    FUZZ_FILES, LONG_LINE_BYTES, MANY_LINES, ZIP_NUL_OFFSETS, fuzz_file, nul_file, parallel_file,
-    utf8_text, utf16_text, wide_text, zip_nul_file,
+    FUZZ_FILES, LONG_LINE_BYTES, MANY_LINES, ZIP_NUL_OFFSETS, ZSTD_DICTIONARY_FRAME,
+    ZSTD_SKIPPABLE_FRAME, fuzz_file, noisy_foo_lines, nul_file, parallel_file, utf8_text,
+    utf16_text, wide_text, zip_nul_file,
 };
 
 /// Files that are made unreadable (mode 000) and the directory that is made untraversable.
@@ -391,7 +393,47 @@ impl Fixture {
             assert!(output.status.success(), "{tool} compresses a file");
             self.put(&format!("comp/data.txt.{extension}"), &output.stdout)?;
         }
+        if self.has_tool("zstd") {
+            self.build_zstd_edges()?;
+        }
         Ok(())
+    }
+
+    /// `.zst` files that `neog` decodes in process only when it can, and hands to `zstd` when
+    /// not: no data, only a skippable frame, trailing bytes, a skippable frame between two, a
+    /// dictionary, a large window, a corrupt payload, and files above each size limit.
+    fn build_zstd_edges(&mut self) -> Result<(), String> {
+        let lines: Vec<u8> = (0..200)
+            .flat_map(|line| format!("foo {line} alpha beta gamma\n").into_bytes())
+            .collect();
+        let frame = zstd_frame(&lines, &["--check"])?;
+        let mut multi = zstd_frame(b"foo first\n", &["--check"])?;
+        multi.extend_from_slice(&ZSTD_SKIPPABLE_FRAME);
+        multi.extend(zstd_frame(b"foo second\n", &["--check"])?);
+        let mut corrupt = frame.clone();
+        // A byte in the literals: the blocks still decode, so only the checksum notices.
+        corrupt[40] ^= 1;
+        let mut trailing = frame.clone();
+        trailing.extend_from_slice(b"junk");
+        self.put("zst/empty.zst", b"")?;
+        self.put("zst/skippable.zst", &ZSTD_SKIPPABLE_FRAME)?;
+        self.put("zst/trailing.zst", &trailing)?;
+        self.put("zst/plain.zst", &frame)?;
+        self.put("zst/multi.zst", &multi)?;
+        self.put("zst/dictionary.zst", &ZSTD_DICTIONARY_FRAME)?;
+        self.put(
+            "zst/window.zst",
+            &zstd_frame(b"foo wide\n", &["--long=24"])?,
+        )?;
+        self.put("zst/payload.zst", &corrupt)?;
+        self.put(
+            "zst/big.zst",
+            &zstd_frame(&noisy_foo_lines(400 * 1024), &[])?,
+        )?;
+        self.put(
+            "zst/repeat.zst",
+            &zstd_frame(&b"foo\n".repeat(150_000), &[])?,
+        )
     }
 
     fn build_permissions(&mut self) -> Result<(), String> {
@@ -405,6 +447,26 @@ impl Fixture {
         self.locked_works = fs::read(self.root.join("perm/unreadable.txt")).is_err();
         Ok(())
     }
+}
+
+/// `data` compressed by `zstd` from a pipe, so the frame does not declare a window that fits
+/// the data.
+fn zstd_frame(data: &[u8], args: &[&str]) -> Result<Vec<u8>, String> {
+    let mut child = Command::new("zstd")
+        .args(["-q", "-c"])
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("zstd: {error}"))?;
+    let mut input = child.stdin.take().ok_or("zstd has no standard input")?;
+    let output = std::thread::scope(|scope| {
+        scope.spawn(move || input.write_all(data));
+        child.wait_with_output()
+    });
+    let output = output.map_err(|error| format!("zstd: {error}"))?;
+    assert!(output.status.success(), "zstd compresses a pipe");
+    Ok(output.stdout)
 }
 
 /// Restores the locked modes, then removes the tree.

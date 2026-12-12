@@ -17,6 +17,7 @@ neog_regex.workspace = true
 neog_search.workspace = true
 neog_printer.workspace = true
 flate2.workspace = true
+ruzstd.workspace = true
 # `no_thp`: with transparent hugepages in `madvise` mode, mimalloc asks for huge pages and every
 # new worker thread zero-fills 2 MiB pages, which cost 10 ms of kernel time at `-j12`.
 mimalloc = { workspace = true, features = ["no_thp"] }

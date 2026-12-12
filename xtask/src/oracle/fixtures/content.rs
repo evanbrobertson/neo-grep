@@ -137,3 +137,27 @@ pub fn parallel_file(index: usize, lines: usize) -> Vec<u8> {
         .collect();
     rows.concat().into_bytes()
 }
+
+/// A frame that names dictionary 7 and holds `foo in a raw block\n` as one raw block, so a
+/// decoder without that dictionary must refuse it. Single segment, one byte of content size
+/// (19), a last raw block header of 19 bytes (`19 << 3 | 1`), then the text.
+pub const ZSTD_DICTIONARY_FRAME: [u8; 29] = [
+    0x28, 0xb5, 0x2f, 0xfd, 0x21, 0x07, 19, 0x99, 0, 0, b'f', b'o', b'o', b' ', b'i', b'n', b' ',
+    b'a', b' ', b'r', b'a', b'w', b' ', b'b', b'l', b'o', b'c', b'k', b'\n',
+];
+
+/// A skippable `zstd` frame that carries three bytes.
+pub const ZSTD_SKIPPABLE_FRAME: [u8; 11] = [0x5a, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, b'f', b'o', b'o'];
+
+/// Lines of pseudo-random hex ending in `foo`, which `zstd` shrinks to about half.
+pub fn noisy_foo_lines(bytes: usize) -> Vec<u8> {
+    let mut rng = Rng::new(0x257D_0000);
+    let mut text = Vec::with_capacity(bytes + 80);
+    while text.len() < bytes {
+        for _ in 0..4 {
+            text.extend_from_slice(format!("{:016x}", rng.next()).as_bytes());
+        }
+        text.extend_from_slice(b" foo\n");
+    }
+    text
+}

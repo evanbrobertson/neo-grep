@@ -5,10 +5,14 @@
 //! file as its standard input. If a decompressor is not installed the file is searched as it
 //! is.
 
+use std::cell::RefCell;
 use std::fs::File;
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+
+use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
 use neog_common::{GlobPattern, SearchConfig, SearchTarget};
 use neog_ignore::Glob;
@@ -224,15 +228,147 @@ pub struct ChildReader {
 /// Read size for in-process decoders, so they do not issue tiny reads.
 const DECODE_BUFFER_BYTES: usize = 64 * 1024;
 
-/// The output of a decompressor. `.gz` decodes in process; a stream error is replaced by the
-/// standard error of the real tool, which keeps the message identical. Every other format,
-/// `.zst` included, runs the real tool, which handles all frames and verifies checksums.
+/// A `.zst` file decodes in process only below two sizes, because `ruzstd` needs about 3 ms per
+/// megabyte of text where `libzstd` needs 1 ms, and the `zstd` child costs 1.6 ms to start. On
+/// text the two paths take equally long at 320 to 380 KB of decoded output, for one file and for
+/// a directory of 40, so the limit is 320 KiB.
+///
+/// The decoded size is what costs time, so it is the first limit: the first frame header
+/// declares it unless the file was compressed from a pipe, and a file that decodes to more than
+/// this is given up and sent to the child. The file length is the second limit: every file has
+/// one, it covers all frames, and it is checked before anything is read. Text shrinks four to
+/// eight times, so 80 KiB is roughly the same crossover.
+const ZSTD_IN_PROCESS_MAX_CONTENT_BYTES: u64 = 320 * 1024;
+const ZSTD_IN_PROCESS_MAX_FILE_BYTES: u64 = 80 * 1024;
+
+/// The largest window a frame may declare and still decode in process. A larger frame goes to
+/// the `zstd` child, which sizes its own memory. This covers `zstd` levels up to 19, so every
+/// ordinary file stays in process.
+const ZSTD_WINDOW_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+thread_local! {
+    /// The decoder of the last `.zst` file this thread read, so the next file reuses its
+    /// buffers instead of allocating a window and tables again.
+    static SPARE_DECODER: RefCell<Option<FrameDecoder>> = const { RefCell::new(None) };
+    /// The decoded bytes of the last `.zst` file this thread read, for the same reason.
+    static SPARE_OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// A `.zst` file decoded to the end, as `zstd -d -c` would write it: every frame, skippable
+/// frames skipped, every content checksum verified.
+///
+/// The file is decoded before the first byte is handed out, and anything unusual (no frame,
+/// a dictionary, a large window, a corrupt or truncated frame, a checksum mismatch, a size
+/// above the limits) is an error that sends the caller to the `zstd` child. `libzstd` withholds
+/// the output of the frame it is decoding when the checksum fails, so only the real tool gives
+/// the same output and the same error text as `rg` for a damaged file.
+pub struct DecodedZstd {
+    bytes: Vec<u8>,
+    position: usize,
+}
+
+impl DecodedZstd {
+    pub fn decode<R: BufRead>(mut source: R) -> io::Result<Self> {
+        let mut decoder = SPARE_DECODER
+            .with(|spare| spare.borrow_mut().take())
+            .unwrap_or_default();
+        decoder.set_max_window_size(ZSTD_WINDOW_MAX_BYTES);
+        let mut bytes = SPARE_OUTPUT.with(|spare| std::mem::take(&mut *spare.borrow_mut()));
+        bytes.clear();
+        let result = decode_frames(&mut source, &mut decoder, &mut bytes);
+        SPARE_DECODER.with(|spare| *spare.borrow_mut() = Some(decoder));
+        let output = Self { bytes, position: 0 };
+        result.map(|()| output)
+    }
+}
+
+impl Drop for DecodedZstd {
+    fn drop(&mut self) {
+        let bytes = std::mem::take(&mut self.bytes);
+        SPARE_OUTPUT.with(|spare| *spare.borrow_mut() = bytes);
+    }
+}
+
+impl Read for DecodedZstd {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let rest = &self.bytes[self.position..];
+        let count = rest.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&rest[..count]);
+        self.position += count;
+        Ok(count)
+    }
+}
+
+/// Decodes every frame of `source` into `out`. At least one frame must hold data.
+fn decode_frames<R: BufRead>(
+    source: &mut R,
+    decoder: &mut FrameDecoder,
+    out: &mut Vec<u8>,
+) -> io::Result<()> {
+    let mut frames = 0_u32;
+    while next_frame(source, decoder)? {
+        frames += 1;
+        if decoder.content_size() > ZSTD_IN_PROCESS_MAX_CONTENT_BYTES {
+            return Err(io::Error::other("the frame declares too much output"));
+        }
+        loop {
+            let finished = decoder
+                .decode_blocks(&mut *source, BlockDecodingStrategy::UptoBlocks(1))
+                .map_err(io::Error::other)?;
+            decoder
+                .collect_to_writer(&mut *out)
+                .map_err(io::Error::other)?;
+            if out.len() as u64 > ZSTD_IN_PROCESS_MAX_CONTENT_BYTES {
+                return Err(io::Error::other("the file decodes to too much output"));
+            }
+            if finished {
+                break;
+            }
+        }
+        let stored = decoder.get_checksum_from_data();
+        if stored.is_some_and(|stored| Some(stored) != decoder.get_calculated_checksum()) {
+            return Err(io::Error::other("content checksum mismatch"));
+        }
+    }
+    if frames == 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
+}
+
+/// Moves to the next frame that holds data, skipping skippable frames. Returns false at the end
+/// of the input.
+fn next_frame<R: BufRead>(source: &mut R, decoder: &mut FrameDecoder) -> io::Result<bool> {
+    while !source.fill_buf()?.is_empty() {
+        match decoder.reset(&mut *source) {
+            Ok(()) => return Ok(true),
+            Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                length,
+                ..
+            })) => {
+                let wanted = u64::from(length);
+                let skipped = io::copy(&mut source.take(wanted), &mut io::sink())?;
+                if skipped != wanted {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+            }
+            Err(error) => return Err(io::Error::other(error)),
+        }
+    }
+    Ok(false)
+}
+
+/// The output of a decompressor. `.gz` decodes in process, and a stream error is replaced by
+/// the standard error of the real tool, which keeps the message identical. Small, ordinary
+/// `.zst` files decode in process too (see `DecodedZstd`). Every other format, and every `.zst`
+/// file the in-process decoder is not made for, runs the real tool.
 pub enum Unpacked {
     Child(ChildReader),
     Gzip {
         decoder: flate2::read::MultiGzDecoder<BufReader<File>>,
         path: PathBuf,
     },
+    Zstd(DecodedZstd),
 }
 
 impl Unpacked {
@@ -252,7 +388,27 @@ impl Unpacked {
                     path: owned,
                 })
             }
+            Tool::Zstd => Self::open_zstd(path),
             _ => ChildReader::decompress(tool, path).map(Self::Child),
+        }
+    }
+
+    /// Decodes `path` in process when it is small and plain, else runs the `zstd` child. The
+    /// child, not an error, is the answer to anything the decoder rejects, so that `zstd` words
+    /// the error and writes whatever it writes before it fails.
+    fn open_zstd(path: &Path) -> io::Result<Self> {
+        let child = || ChildReader::decompress(Tool::Zstd, path).map(Self::Child);
+        let Ok(file) = File::open(path) else {
+            return child();
+        };
+        match file.metadata() {
+            Ok(metadata) if metadata.len() <= ZSTD_IN_PROCESS_MAX_FILE_BYTES => {}
+            _ => return child(),
+        }
+        let file = BufReader::with_capacity(DECODE_BUFFER_BYTES, file);
+        match DecodedZstd::decode(file) {
+            Ok(decoded) => Ok(Self::Zstd(decoded)),
+            Err(_) => child(),
         }
     }
 
@@ -275,6 +431,7 @@ impl Read for Unpacked {
             Self::Gzip { decoder, path } => decoder
                 .read(buffer)
                 .map_err(|error| Self::failure(Tool::Gzip, path, error)),
+            Self::Zstd(decoded) => decoded.read(buffer),
         }
     }
 }

@@ -6,6 +6,7 @@
 
 #![cfg(test)]
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -45,7 +46,18 @@ impl Tree {
     }
 
     fn run(&self, args: &[&str]) -> Run {
-        let output = self.command(args).stdin(Stdio::null()).output().unwrap();
+        Self::finish(self.command(args))
+    }
+
+    /// Runs with `path` as the whole of `PATH`, which decides which `zstd` the search finds.
+    fn run_with_path(&self, args: &[&str], path: &OsStr) -> Run {
+        let mut command = self.command(args);
+        command.env("PATH", path);
+        Self::finish(command)
+    }
+
+    fn finish(mut command: Command) -> Run {
+        let output = command.stdin(Stdio::null()).output().unwrap();
         Run {
             stdout: output.stdout,
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
@@ -403,18 +415,26 @@ fn a_failing_decompressor_is_reported_with_its_standard_error() {
 }
 
 fn zstd(data: &[u8], checksum: bool) -> Vec<u8> {
-    let mut command = Command::new("zstd");
-    command.args(["-q", "-c"]);
-    if checksum {
-        command.arg("--check");
-    }
-    let mut child = command
+    zstd_with(data, if checksum { &["--check"] } else { &[] })
+}
+
+fn zstd_with(data: &[u8], args: &[&str]) -> Vec<u8> {
+    let mut child = Command::new("zstd")
+        .args(["-q", "-c"])
+        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(data).unwrap();
-    child.wait_with_output().unwrap().stdout
+    let mut input = child.stdin.take().unwrap();
+    // The tool writes while it reads, so a large input needs a writer of its own.
+    let writer = std::thread::spawn({
+        let data = data.to_vec();
+        move || input.write_all(&data).unwrap()
+    });
+    let output = child.wait_with_output().unwrap().stdout;
+    writer.join().unwrap();
+    output
 }
 
 #[test]
@@ -444,6 +464,208 @@ fn search_zip_reports_a_zstd_checksum_mismatch() {
              Restored data doesn't match checksum\n{rule}\n"
         )
     );
+}
+
+/// A `PATH` whose `zstd` appends a line to `zstd.log` and then runs the real tool, so a test
+/// can tell whether the search started the tool at all.
+#[cfg(unix)]
+fn spy_on_zstd(tree: &Tree) -> OsString {
+    use std::os::unix::fs::PermissionsExt;
+    let search = std::env::var_os("PATH").unwrap();
+    let real = std::env::split_paths(&search)
+        .map(|directory| directory.join("zstd"))
+        .find(|candidate| candidate.is_file())
+        .unwrap();
+    let log = tree.0.join("zstd.log");
+    let script = format!(
+        "#!/bin/sh\necho started >> '{}'\nexec '{}' \"$@\"\n",
+        log.display(),
+        real.display()
+    );
+    tree.write("spy/zstd", script.as_bytes());
+    let spy = tree.0.join("spy/zstd");
+    fs::set_permissions(&spy, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut paths = vec![tree.0.join("spy")];
+    paths.extend(std::env::split_paths(&search));
+    std::env::join_paths(paths).unwrap()
+}
+
+/// How many times the spy `zstd` ran.
+#[cfg(unix)]
+fn zstd_starts(tree: &Tree) -> usize {
+    fs::read_to_string(tree.0.join("zstd.log")).map_or(0, |log| log.lines().count())
+}
+
+/// A frame that names dictionary 7 and holds `alpha needle\n` in one raw block.
+const DICTIONARY_FRAME: [u8; 23] = [
+    0x28, 0xb5, 0x2f, 0xfd, 0x21, 0x07, 13, 0x69, 0, 0, b'a', b'l', b'p', b'h', b'a', b' ', b'n',
+    b'e', b'e', b'd', b'l', b'e', b'\n',
+];
+
+/// Lines of pseudo-random hex, which compress to about half their size.
+fn noisy_text(bytes: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut text = Vec::with_capacity(bytes + 40);
+    while text.len() < bytes {
+        for _ in 0..4 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            text.extend_from_slice(format!("{:016x}", state >> 7).as_bytes());
+        }
+        text.extend_from_slice(b" needle\n");
+    }
+    text
+}
+
+fn framed_error(name: &str, message: &str) -> String {
+    let rule = "-".repeat(79);
+    format!("neog: {name}: \n{rule}\n{name} : {message}\n{rule}\n")
+}
+
+/// `zstd` calls a file with no frame truncated, and so does `rg`, so the tool words the error.
+#[cfg(unix)]
+#[test]
+fn search_zip_reports_an_empty_zstd_file_like_the_tool() {
+    let tree = Tree::new("zstempty");
+    tree.write("empty.zst", b"");
+    let path = spy_on_zstd(&tree);
+    let run = tree.run_with_path(&["-z", "needle", "empty.zst"], &path);
+    let rule = "-".repeat(79);
+    let message =
+        format!("neog: empty.zst: \n{rule}\nzstd: empty.zst: unexpected end of file\n{rule}\n");
+    assert_eq!((run.out().as_str(), run.stderr, run.code), ("", message, 2));
+    assert_eq!(zstd_starts(&tree), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_skips_a_skippable_zstd_frame() {
+    let tree = Tree::new("zstskip");
+    let mut packed = zstd(b"alpha needle\n", true);
+    packed.extend([0x5a, 0x2a, 0x4d, 0x18, 3, 0, 0, 0, b'n', b'e', b'e']);
+    packed.extend(zstd(b"beta needle\n", true));
+    tree.write("skip.zst", &packed);
+    let path = spy_on_zstd(&tree);
+    let run = tree.run_with_path(&["-z", "needle", "skip.zst"], &path);
+    assert_eq!(run.out(), "alpha needle\nbeta needle\n");
+    assert_eq!(run.code, 0);
+    assert_eq!(zstd_starts(&tree), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_sends_a_dictionary_zstd_file_to_the_tool() {
+    let tree = Tree::new("zstdict");
+    tree.write("dict.zst", &DICTIONARY_FRAME);
+    let path = spy_on_zstd(&tree);
+    let run = tree.run_with_path(&["-z", "needle", "dict.zst"], &path);
+    assert_eq!(run.code, 2);
+    assert_eq!(
+        run.stderr,
+        framed_error("dict.zst", "Decoding error (36) : Dictionary mismatch")
+    );
+    assert_eq!(zstd_starts(&tree), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_sends_a_zstd_file_with_a_large_window_to_the_tool() {
+    let tree = Tree::new("zstwindow");
+    tree.write("wide.zst", &zstd_with(b"alpha needle\n", &["--long=24"]));
+    let path = spy_on_zstd(&tree);
+    let run = tree.run_with_path(&["-z", "needle", "wide.zst"], &path);
+    assert_eq!((run.out().as_str(), run.code), ("alpha needle\n", 0));
+    assert_eq!(zstd_starts(&tree), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_sends_a_large_zstd_file_to_the_tool() {
+    let tree = Tree::new("zstlarge");
+    let text = noisy_text(210 * 1024);
+    let packed = zstd(&text, true);
+    assert!(packed.len() > 80 * 1024 && text.len() < 320 * 1024);
+    tree.write("large.zst", &packed);
+    let path = spy_on_zstd(&tree);
+    let run = tree.run_with_path(&["-z", "-c", "needle", "large.zst"], &path);
+    let lines = text.len() / 72;
+    assert_eq!((run.out(), run.code), (format!("{lines}\n"), 0));
+    assert_eq!(zstd_starts(&tree), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_sends_a_zstd_file_with_a_large_decoded_size_to_the_tool() {
+    let tree = Tree::new("zstcontent");
+    let text = b"needle\n".repeat(100_000);
+    let packed = zstd_with(&text, &["--stream-size=700000"]);
+    assert!(packed.len() < 80 * 1024);
+    tree.write("repeat.zst", &packed);
+    let path = spy_on_zstd(&tree);
+    let run = tree.run_with_path(&["-z", "-c", "needle", "repeat.zst"], &path);
+    assert_eq!((run.out().as_str(), run.code), ("100000\n", 0));
+    assert_eq!(zstd_starts(&tree), 1);
+}
+
+/// A file from a pipe declares no size, so the search finds out only while it decodes.
+#[cfg(unix)]
+#[test]
+fn search_zip_sends_a_zstd_file_that_decodes_to_a_large_size_to_the_tool() {
+    let tree = Tree::new("zstundeclared");
+    let packed = zstd(&b"needle\n".repeat(100_000), true);
+    assert!(packed.len() < 80 * 1024);
+    tree.write("repeat.zst", &packed);
+    let path = spy_on_zstd(&tree);
+    let run = tree.run_with_path(&["-z", "-c", "needle", "repeat.zst"], &path);
+    assert_eq!((run.out().as_str(), run.code), ("100000\n", 0));
+    assert_eq!(zstd_starts(&tree), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_reports_a_corrupt_zstd_payload_like_the_tool() {
+    let tree = Tree::new("zstpayload");
+    let text: Vec<u8> = (0..200)
+        .flat_map(|line| format!("needle {line} alpha beta gamma\n").into_bytes())
+        .collect();
+    let mut packed = zstd(&text, true);
+    // A byte in the literals: the blocks still decode, so only the checksum notices.
+    packed[40] ^= 1;
+    tree.write("bad.zst", &packed);
+    let path = spy_on_zstd(&tree);
+    let run = tree.run_with_path(&["-z", "needle", "bad.zst"], &path);
+    assert_eq!(run.code, 2);
+    // `zstd` writes none of the frame it fails to verify, so no match is printed.
+    assert_eq!(run.out(), "");
+    let message = "Decoding error (36) : Restored data doesn't match checksum";
+    assert_eq!(run.stderr, framed_error("bad.zst", message));
+    assert_eq!(zstd_starts(&tree), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_decodes_zstd_when_the_tool_is_missing() {
+    let tree = Tree::new("zstnotool");
+    let mut packed = zstd(b"alpha needle\n", true);
+    packed.extend(zstd(b"beta needle\n", true));
+    tree.write("multi.zst", &packed);
+    tree.write("empty/keep", b"");
+    let nowhere = tree.0.join("empty");
+    let run = tree.run_with_path(&["-z", "needle", "multi.zst"], nowhere.as_os_str());
+    assert_eq!(run.out(), "alpha needle\nbeta needle\n");
+    assert_eq!(run.code, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_searches_a_dictionary_zstd_file_as_it_is_when_the_tool_is_missing() {
+    let tree = Tree::new("zstnotooldict");
+    tree.write("dict.zst", &DICTIONARY_FRAME);
+    tree.write("empty/keep", b"");
+    let nowhere = tree.0.join("empty");
+    let run = tree.run_with_path(&["-z", "-a", "needle", "dict.zst"], nowhere.as_os_str());
+    assert_eq!((run.stdout, run.code), (DICTIONARY_FRAME.to_vec(), 0));
 }
 
 #[cfg(unix)]
