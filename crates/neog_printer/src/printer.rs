@@ -53,6 +53,15 @@ impl Printer {
         built
     }
 
+    /// Hands the separator between files to the caller, so that several printers can share one
+    /// output. Only the standard printer has one; the others return `None`.
+    pub fn take_file_separator(&mut self) -> Option<Vec<u8>> {
+        match self {
+            Self::Standard(printer) => printer.take_file_separator(),
+            Self::Summary(_) | Self::Json(_) => None,
+        }
+    }
+
     /// Sets the instant that "seconds total" and `elapsed_total` count from.
     pub fn set_run_start(&mut self, started: Instant) {
         match self {
@@ -191,6 +200,35 @@ mod tests {
         let printer = Printer::new(&config, &search);
         assert!(matches!(printer, Printer::Summary(_)));
         assert!(!printer.stop_after_binary_match());
+    }
+
+    #[test]
+    fn the_file_separator_moves_to_the_caller() {
+        let search = SearchConfig {
+            context: neog_common::ContextConfig {
+                before: 1,
+                after: 1,
+            },
+            ..SearchConfig::default()
+        };
+        let mut printer = Printer::new(&PrinterConfig::default(), &search);
+        assert_eq!(printer.take_file_separator(), Some(b"--\n".to_vec()));
+        assert_eq!(
+            printer.take_file_separator(),
+            None,
+            "it is handed over once"
+        );
+        let heading = PrinterConfig {
+            heading: true,
+            ..PrinterConfig::default()
+        };
+        let mut headed = Printer::new(&heading, &SearchConfig::default());
+        assert_eq!(headed.take_file_separator(), Some(b"\n".to_vec()));
+        let json = PrinterConfig {
+            output_mode: OutputMode::Json,
+            ..PrinterConfig::default()
+        };
+        assert_eq!(Printer::new(&json, &search).take_file_separator(), None);
     }
 
     #[test]

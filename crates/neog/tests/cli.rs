@@ -1,0 +1,489 @@
+//! Black-box tests of the `neog` binary: arguments in, bytes and exit status out.
+//!
+//! Every expectation was checked against `rg 16.0.0`. The tests build their own trees under
+//! the target directory and never read the repository, so they do not depend on where they
+//! run.
+
+#![cfg(test)]
+
+use std::fs;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// A directory with a `.git` marker, so ignore files apply, removed when dropped.
+struct Tree(PathBuf);
+
+impl Tree {
+    fn new(label: &str) -> Self {
+        let base = Path::new(env!("CARGO_TARGET_TMPDIR"));
+        let unique = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = base.join(format!("cli_{label}_{}_{unique}", std::process::id()));
+        fs::remove_dir_all(&root).ok();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        Self(root)
+    }
+
+    fn write(&self, relative: &str, contents: &[u8]) -> &Self {
+        let path = self.0.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+        self
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_neog"));
+        command
+            .current_dir(&self.0)
+            .env_remove("RIPGREP_CONFIG_PATH")
+            .env_remove("RIPGREP_THREADS")
+            .args(args);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Run {
+        let output = self.command(args).stdin(Stdio::null()).output().unwrap();
+        Run {
+            stdout: output.stdout,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            code: output.status.code().unwrap(),
+        }
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+struct Run {
+    stdout: Vec<u8>,
+    stderr: String,
+    code: i32,
+}
+
+impl Run {
+    fn out(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).into_owned()
+    }
+}
+
+fn sample() -> Tree {
+    let tree = Tree::new("sample");
+    tree.write(
+        "src/lib.rs",
+        b"pub fn foo() -> u32 {\n    42\n}\n// foo bar baz\n",
+    )
+    .write("src/main.rs", b"fn main() {\n    let foo = 1;\n}\n")
+    .write("docs/readme.md", b"Title\nfoo is here.\n")
+    .write(".gitignore", b"target/\n*.log\n")
+    .write("target/out.txt", b"build foo\n")
+    .write("a.log", b"noise foo\n")
+    .write(".hidden/h.txt", b"secret foo\n");
+    tree
+}
+
+#[test]
+fn lines_come_back_with_numbers_and_paths_in_sorted_order() {
+    let run = sample().run(&["-n", "foo", "--sort", "path"]);
+    assert_eq!(
+        run.out(),
+        "docs/readme.md:2:foo is here.\n\
+         src/lib.rs:1:pub fn foo() -> u32 {\n\
+         src/lib.rs:4:// foo bar baz\n\
+         src/main.rs:2:    let foo = 1;\n"
+    );
+    assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+}
+
+#[test]
+fn exit_status_is_0_for_a_match_and_1_for_none() {
+    let tree = sample();
+    assert_eq!(tree.run(&["foo"]).code, 0);
+    let none = tree.run(&["zzz-not-here"]);
+    assert_eq!((none.code, none.out().as_str()), (1, ""));
+}
+
+#[test]
+fn a_missing_file_makes_the_status_2_even_with_matches() {
+    let tree = sample();
+    let run = tree.run(&["foo", "src/lib.rs", "nonexistent"]);
+    assert_eq!(
+        run.out(),
+        "src/lib.rs:pub fn foo() -> u32 {\nsrc/lib.rs:// foo bar baz\n"
+    );
+    assert_eq!(run.code, 2);
+    assert_eq!(
+        run.stderr,
+        "neog: nonexistent: No such file or directory (os error 2)\n"
+    );
+}
+
+#[test]
+fn no_messages_hides_the_text_but_not_the_status() {
+    let tree = sample();
+    let run = tree.run(&["--no-messages", "foo", "src/lib.rs", "nonexistent"]);
+    assert_eq!((run.code, run.stderr.as_str()), (2, ""));
+    assert!(!run.stdout.is_empty());
+}
+
+#[test]
+fn quiet_prints_nothing_and_a_match_outranks_errors() {
+    let tree = sample();
+    let run = tree.run(&["-q", "foo", "src/lib.rs", "nonexistent"]);
+    assert_eq!((run.code, run.out().as_str()), (0, ""));
+    assert_eq!(
+        tree.run(&["-q", "zzz", "src/lib.rs", "nonexistent"]).code,
+        2
+    );
+}
+
+#[test]
+fn a_bad_pattern_or_flag_or_type_is_a_status_2_error() {
+    let tree = sample();
+    let bad_regex = tree.run(&["("]);
+    assert_eq!(bad_regex.code, 2);
+    assert!(
+        bad_regex.stderr.starts_with("neog: regex parse error:"),
+        "{}",
+        bad_regex.stderr
+    );
+    let bad_type = tree.run(&["-t", "nonsense", "foo"]);
+    assert_eq!(bad_type.code, 2);
+    assert_eq!(bad_type.stderr, "neog: unrecognized file type: nonsense\n");
+    assert_eq!(tree.run(&["--no-such-flag", "foo"]).code, 2);
+}
+
+#[test]
+fn files_lists_paths_and_exits_1_when_there_are_none() {
+    let tree = sample();
+    let run = tree.run(&["--files", "--sort", "path"]);
+    assert_eq!(run.out(), "docs/readme.md\nsrc/lib.rs\nsrc/main.rs\n");
+    assert_eq!(run.code, 0);
+    let none = tree.run(&["--files", "-g", "*.nothing"]);
+    assert_eq!((none.code, none.out().as_str()), (1, ""));
+}
+
+#[test]
+fn type_list_prints_the_table() {
+    let run = sample().run(&["--type-list"]);
+    assert_eq!(run.code, 0);
+    assert!(
+        run.out().starts_with("ada: *.adb, *.ads\n"),
+        "{}",
+        run.out()
+    );
+    assert!(run.out().contains("\nrust: *.rs\n"));
+}
+
+#[test]
+fn help_and_version_exit_0() {
+    let tree = sample();
+    let version = tree.run(&["--version"]);
+    assert_eq!(version.code, 0);
+    assert!(
+        version
+            .out()
+            .starts_with("neog 0.0.0 (rg 16.0.0 compatible)\n")
+    );
+    for flag in ["-h", "--help"] {
+        let run = tree.run(&[flag]);
+        assert_eq!(run.code, 0);
+        assert!(run.out().contains("USAGE:"));
+    }
+}
+
+#[test]
+fn stdin_is_searched_when_asked_and_when_piped() {
+    let tree = sample();
+    let mut child = tree
+        .command(&["-n", "foo"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"no\nfoo here\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "2:foo here\n");
+    let mut dash = tree
+        .command(&["foo", "-", "src/main.rs"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    dash.stdin.take().unwrap().write_all(b"foo\n").unwrap();
+    let output = dash.wait_with_output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "<stdin>:foo\nsrc/main.rs:    let foo = 1;\n"
+    );
+}
+
+#[test]
+fn stats_and_json_end_with_their_summary() {
+    let tree = sample();
+    let stats = tree.run(&["--stats", "foo", "src/lib.rs"]).out();
+    assert!(
+        stats.contains(
+            "\n2 matches\n2 matched lines\n1 files contained matches\n1 files searched\n"
+        )
+    );
+    let json = tree.run(&["--json", "foo", "src/lib.rs"]).out();
+    let lines: Vec<&str> = json.lines().collect();
+    assert!(lines[0].starts_with("{\"type\":\"begin\""));
+    assert!(lines[lines.len() - 1].starts_with("{\"data\":{\"elapsed_total\""));
+    assert!(lines[lines.len() - 1].ends_with("\"type\":\"summary\"}"));
+}
+
+#[test]
+fn a_walk_that_searches_nothing_is_an_error() {
+    let tree = sample();
+    let run = tree.run(&["foo", "-g", "*.nothing"]);
+    assert_eq!(run.code, 2);
+    assert!(
+        run.stderr.starts_with("neog: No files were searched"),
+        "{}",
+        run.stderr
+    );
+    let explicit = tree.run(&["foo", "-g", "*.nothing", "."]);
+    assert_eq!(explicit.code, 1);
+}
+
+#[test]
+fn files_without_match_decides_the_status_even_when_quiet() {
+    let tree = sample();
+    assert_eq!(
+        tree.run(&["-q", "--files-without-match", "foo", "src/lib.rs"])
+            .code,
+        1
+    );
+    assert_eq!(
+        tree.run(&["-q", "--files-without-match", "zzz", "src/lib.rs"])
+            .code,
+        0
+    );
+    assert_eq!(
+        tree.run(&["--files-without-match", "zzz", "src/lib.rs"])
+            .out(),
+        "src/lib.rs\n"
+    );
+}
+
+#[test]
+fn replacement_resolves_named_groups() {
+    let run = sample().run(&["-r", "<${word}>", "(?P<word>fo+)", "src/main.rs"]);
+    assert_eq!(run.out(), "    let <foo> = 1;\n");
+}
+
+#[test]
+fn ignore_flags_follow_rg() {
+    let tree = sample();
+    tree.write(".rgignore", b"docs/\n")
+        .write(".git/info/exclude", b"excluded.txt\n")
+        .write("excluded.txt", b"foo\n");
+    let list = |flags: &[&str]| {
+        let mut args = flags.to_vec();
+        args.extend(["-l", "foo", "--sort", "path"]);
+        tree.run(&args).out()
+    };
+    assert_eq!(list(&[]), "src/lib.rs\nsrc/main.rs\n");
+    assert_eq!(
+        list(&["--no-ignore-dot"]),
+        "docs/readme.md\nsrc/lib.rs\nsrc/main.rs\n"
+    );
+    let vcs = "a.log\nexcluded.txt\nsrc/lib.rs\nsrc/main.rs\ntarget/out.txt\n";
+    assert_eq!(list(&["--no-ignore-vcs"]), vcs);
+    assert_eq!(
+        list(&["--no-ignore-vcs", "--ignore-exclude"]),
+        vcs,
+        "vcs turns the exclude file off"
+    );
+    assert_eq!(
+        list(&["--no-ignore-vcs", "--ignore-vcs"]),
+        "src/lib.rs\nsrc/main.rs\n"
+    );
+}
+
+#[test]
+fn parallel_workers_never_interleave_the_output_of_one_file() {
+    let tree = Tree::new("parallel");
+    let line = "needle padding padding padding padding padding padding padding\n";
+    let body = line.repeat(20_000);
+    for file in 0..6 {
+        tree.write(&format!("f{file}.txt"), body.as_bytes());
+    }
+    let run = tree.run(&["-j", "4", "needle"]);
+    assert_eq!(run.code, 0);
+    assert_eq!(run.stdout.len(), 6 * 20_000 * (line.len() + 6 + 1));
+    let text = run.out();
+    let mut names: Vec<&str> = text
+        .lines()
+        .map(|row| row.split(':').next().unwrap())
+        .collect();
+    names.dedup();
+    assert_eq!(
+        names.len(),
+        6,
+        "each file is one contiguous block: {names:?}"
+    );
+}
+
+#[test]
+fn a_closed_pipe_ends_the_run_with_status_0() {
+    let tree = Tree::new("pipe");
+    let body = "needle in a haystack\n".repeat(200_000);
+    tree.write("big.txt", body.as_bytes());
+    for file in 0..4_000 {
+        tree.write(&format!("many/file_with_a_long_name_{file:05}.txt"), b"x\n");
+    }
+    for args in [
+        vec!["needle"],
+        vec!["-j", "4", "needle", "."],
+        vec!["--files"],
+    ] {
+        let mut child = tree.command(&args).stdout(Stdio::piped()).spawn().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let mut first = [0_u8; 4];
+        stdout.read_exact(&mut first).unwrap();
+        drop(stdout);
+        assert_eq!(child.wait().unwrap().code(), Some(0), "{args:?}");
+    }
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut child = Command::new("gzip")
+        .arg("-c")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(data).unwrap();
+    child.wait_with_output().unwrap().stdout
+}
+
+#[test]
+fn search_zip_decompresses_by_extension_and_by_content() {
+    let tree = Tree::new("zip");
+    let packed = gzip(b"hello world\nbye\n");
+    tree.write("a.gz", &packed)
+        .write("b.txt", &packed)
+        .write("plain.txt", b"hello plain\n");
+    let run = tree.run(&["-z", "hello", "--sort", "path"]);
+    assert_eq!(
+        run.out(),
+        "a.gz:hello world\nb.txt:hello world\nplain.txt:hello plain\n"
+    );
+    let raw = tree.run(&["hello", "a.gz"]);
+    assert_eq!((raw.code, raw.out().as_str()), (1, ""));
+}
+
+#[test]
+fn a_failing_decompressor_is_reported_with_its_standard_error() {
+    let tree = Tree::new("zipfail");
+    tree.write("bad.gz", b"not gzip data\n");
+    let run = tree.run(&["-z", "hello", "bad.gz"]);
+    assert_eq!(run.code, 2);
+    let rule = "-".repeat(79);
+    assert_eq!(
+        run.stderr,
+        format!("neog: bad.gz: \n{rule}\ngzip: bad.gz: not in gzip format\n{rule}\n")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn pre_runs_the_command_with_the_path_and_searches_its_output() {
+    use std::os::unix::fs::PermissionsExt;
+    let tree = Tree::new("pre");
+    tree.write("upper.sh", b"#!/bin/sh\ntr a-z A-Z < \"$1\"\n")
+        .write("data.txt", b"hello world\n")
+        .write("data.skip", b"hello skip\n");
+    fs::set_permissions(tree.0.join("upper.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let run = tree.run(&["--pre", "./upper.sh", "HELLO", "data.txt"]);
+    assert_eq!(run.out(), "HELLO WORLD\n");
+    let globbed = tree.run(&[
+        "--pre",
+        "./upper.sh",
+        "--pre-glob",
+        "*.txt",
+        "-i",
+        "hello",
+        "--sort",
+        "path",
+        "data.txt",
+        "data.skip",
+    ]);
+    assert_eq!(
+        globbed.out(),
+        "data.txt:HELLO WORLD\ndata.skip:hello skip\n"
+    );
+    let missing = tree.run(&["--pre", "./nonexistent", "hello", "data.txt"]);
+    assert_eq!(missing.code, 2);
+    assert!(
+        missing
+            .stderr
+            .contains("preprocessor command could not start"),
+        "{}",
+        missing.stderr
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_file_is_named_without_a_dot_prefix_and_makes_the_status_2() {
+    use std::os::unix::fs::PermissionsExt;
+    let tree = sample();
+    tree.write("locked.txt", b"foo\n");
+    let locked = tree.0.join("locked.txt");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&locked).is_ok() {
+        eprintln!("running with privileges that ignore file modes; nothing to check");
+        return;
+    }
+    let implicit = tree.run(&["-l", "foo", "--sort", "path"]);
+    assert_eq!(implicit.out(), "docs/readme.md\nsrc/lib.rs\nsrc/main.rs\n");
+    assert_eq!(
+        implicit.stderr,
+        "neog: locked.txt: Permission denied (os error 13)\n"
+    );
+    assert_eq!(implicit.code, 2);
+    let quiet = tree.run(&["--no-messages", "-l", "foo", "locked.txt"]);
+    assert_eq!((quiet.stderr.as_str(), quiet.code), ("", 2));
+}
+
+#[test]
+fn files_are_separated_once_whatever_the_worker_count() {
+    let tree = Tree::new("separators");
+    for file in 0..8 {
+        tree.write(&format!("f{file}.txt"), b"before\nneedle\nafter\n");
+    }
+    for threads in ["1", "2", "4"] {
+        let context = tree.run(&["-j", threads, "-A1", "needle"]).out();
+        assert_eq!(
+            context.lines().filter(|line| *line == "--").count(),
+            7,
+            "-j{threads}"
+        );
+        let heading = tree.run(&["-j", threads, "--heading", "needle"]).out();
+        assert_eq!(
+            heading.lines().filter(|line| line.is_empty()).count(),
+            7,
+            "-j{threads}"
+        );
+        let plain = tree.run(&["-j", threads, "needle"]).out();
+        assert_eq!(
+            plain.lines().count(),
+            8,
+            "no separator without context or heading"
+        );
+    }
+}

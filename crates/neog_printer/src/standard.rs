@@ -106,6 +106,17 @@ impl StandardPrinter {
         self.started = started;
     }
 
+    /// Stops this printer from writing the separator between files and returns the separator
+    /// with its line terminator. A caller that merges the output of several printers writes it
+    /// once, between the outputs of two files, in the order the files reach the output.
+    pub fn take_file_separator(&mut self) -> Option<Vec<u8>> {
+        let mut separator = self.cfg.file_separator.take()?;
+        separator.extend_from_slice(self.cfg.term.bytes);
+        assert!(!separator.is_empty(), "a separator ends with a terminator");
+        assert!(self.cfg.file_separator.is_none());
+        Some(separator)
+    }
+
     /// Bytes this printer has written over all files.
     pub fn bytes_printed(&self) -> u64 {
         self.bytes_printed

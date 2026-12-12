@@ -168,6 +168,28 @@ fn unrestricted_interacts_with_later_flags() {
 fn no_ignore_family_toggles_each_source() {
     let flags = parse(&["--no-ignore-dot", "x"]).walk.ignore_flags;
     assert!(!flags.dot && !flags.rgignore && flags.vcs);
+    let flags = parse(&["--no-ignore-vcs", "x"]).walk.ignore_flags;
+    assert!(!flags.vcs && !flags.exclude && !flags.global && flags.dot && flags.parent);
+    let flags = parse(&[
+        "--no-ignore-vcs",
+        "--ignore-exclude",
+        "--ignore-global",
+        "x",
+    ])
+    .walk
+    .ignore_flags;
+    assert!(
+        !flags.exclude && !flags.global,
+        "--no-ignore-vcs outranks them"
+    );
+    let flags = parse(&["--no-ignore-vcs", "--ignore-vcs", "x"])
+        .walk
+        .ignore_flags;
+    assert!(flags.vcs && flags.exclude && flags.global);
+    let flags = parse(&["--no-ignore-vcs", "--ignore", "x"])
+        .walk
+        .ignore_flags;
+    assert!(flags.vcs && flags.exclude && flags.global);
     let flags = parse(&["--no-ignore", "--ignore-vcs", "x"])
         .walk
         .ignore_flags;
@@ -363,6 +385,12 @@ fn simple_toggles_have_negations() {
     assert!(!parsed.search.unicode);
     assert!(parse(&["--no-unicode", "--unicode", "x"]).search.unicode);
     assert!(!parse(&["-z", "--no-search-zip", "x"]).search.search_zip);
+    let zip_then_pre = parse(&["-z", "--pre", "cat", "x"]).search;
+    assert!(!zip_then_pre.search_zip && zip_then_pre.pre_command.is_some());
+    let pre_then_zip = parse(&["--pre", "cat", "-z", "x"]).search;
+    assert!(pre_then_zip.search_zip && pre_then_zip.pre_command.is_none());
+    let empty_pre = parse(&["-z", "--pre", "", "x"]).search;
+    assert!(empty_pre.search_zip && empty_pre.pre_command.is_none());
     assert!(
         parse(&["-U", "--multiline-dotall", "x"])
             .search

@@ -185,6 +185,14 @@ impl<B: Backend, E: Emit> DirCx<'_, B, E> {
         self.shared.report(path, error);
     }
 
+    /// A file that cannot be opened is named as `rg` names it when its own search fails: with
+    /// no `./` in front, even under the implicit root.
+    fn report_unreadable_file(&mut self, index: usize, error: &io::Error) {
+        self.push_name(index);
+        assert!(self.pushed && !self.scratch.as_bytes().is_empty());
+        self.shared.report(self.scratch.as_path(), error);
+    }
+
     /// Stats the entry when `d_type` is not enough. `None` means skip it.
     fn resolve(&mut self, index: usize, kind: FileKind) -> Option<Resolved> {
         assert!(index < self.entries.len());
@@ -312,7 +320,7 @@ impl<B: Backend, E: Emit> DirCx<'_, B, E> {
             match opened {
                 Ok(opened) => file = Some(opened),
                 Err(error) => {
-                    self.report_entry(index, &error);
+                    self.report_unreadable_file(index, &error);
                     return WalkControl::Continue;
                 }
             }

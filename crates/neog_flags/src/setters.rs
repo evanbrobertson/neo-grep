@@ -22,9 +22,11 @@ pub(crate) fn set_threads(low: &mut LowArgs, value: &OsStr) -> Result<(), String
     Ok(())
 }
 
-/// `--pre`: an empty command turns the preprocessor off.
+/// `--pre`: an empty command turns the preprocessor off. A command also turns `-z` off, as it
+/// does in `rg`, where the later of `-z` and `--pre` wins.
 pub(crate) fn set_pre(low: &mut LowArgs, value: &OsStr) {
     low.search.pre_command = (!value.is_empty()).then(|| value.into());
+    low.search.search_zip &= value.is_empty();
     assert_eq!(low.search.pre_command.is_none(), value.is_empty());
 }
 

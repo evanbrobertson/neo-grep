@@ -24,8 +24,9 @@
 //!   needs the type table. The type names given to `-t` and `-T` are not checked here.
 //! - `SearchConfig::fast_path` reflects the command line only. The searcher still checks the
 //!   regex-dependent rules and falls back to the general loop.
-//! - `-q` with `--files-without-match` becomes `SummaryKind::Quiet`, which cannot say that the
-//!   exit status follows the files without a match.
+//! - `-q` with `--files-without-match` becomes `SummaryKind::Quiet`, and
+//!   `ParsedArgs::files_without_match` tells the binary that the exit status follows the files
+//!   without a match.
 
 #![deny(unsafe_code)]
 
@@ -88,6 +89,9 @@ pub struct ParsedArgs {
     pub debug: bool,
     /// `--trace`.
     pub trace: bool,
+    /// `--files-without-match` is the last listing mode, even under `-q`, which prints
+    /// nothing. The exit status then follows the files without a match.
+    pub files_without_match: bool,
 }
 
 /// Reads `RIPGREP_CONFIG_PATH` unless `--no-config` appears before `--`, and returns the
