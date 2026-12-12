@@ -76,3 +76,4 @@ pub const fn root_bin() -> Input {
 
 pub const ML: &[u8] = include_bytes!("../fixtures/ml.txt");
 pub const M: &[u8] = include_bytes!("../fixtures/m.txt");
+pub const E: &[u8] = include_bytes!("../fixtures/e.txt");

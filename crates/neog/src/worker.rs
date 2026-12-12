@@ -42,6 +42,14 @@ impl Shared<'_> {
         stats.has_match() != self.files_without_match
     }
 
+    /// True when `-U` prints blocks line by line: `rg` does so unless the pattern can neither
+    /// match a line terminator nor holds an anchor, which lets it take the line path.
+    fn blocks(&self) -> bool {
+        let props = self.runner.engine().props();
+        self.search.multiline
+            && (props.can_match_line_term || props.has_line_anchors || props.has_text_anchors)
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
@@ -77,6 +85,7 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
     pub fn new(shared: &'b Shared<'a>, sink: O) -> Self {
         let context = WorkerContext::new(shared.search, shared.runner.engine());
         let mut printer = Printer::new(shared.printer_config, shared.search);
+        printer.set_block_output(shared.blocks());
         // The output writes the separator between files, since it sees every worker's files.
         printer.take_file_separator();
         let printer = Observed::new(printer, shared.printer_config);
@@ -152,7 +161,7 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
             return WalkControl::Continue;
         }
         self.shared.matched.store(true, Ordering::Relaxed);
-        if self.shared.quiet {
+        if self.shared.quiet && !self.shared.printer_config.stats {
             self.shared.stop.store(true, Ordering::Relaxed);
             return WalkControl::Quit;
         }

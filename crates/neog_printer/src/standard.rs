@@ -104,6 +104,14 @@ impl StandardPrinter {
         }
     }
 
+    /// Turns block output on or off. With `-U`, `rg` prints every matching block line by line
+    /// when the pattern can match a line terminator or holds an anchor, even a block of one line:
+    /// a replacement is split into lines, and `-o` skips empty matches.
+    pub fn set_block_output(&mut self, on: bool) {
+        self.cfg.block_output = on;
+        assert_eq!(self.cfg.block_output, on);
+    }
+
     /// Sets the instant that `--stats` measures "seconds total" from.
     pub fn set_run_start(&mut self, started: Instant) {
         self.started = started;
@@ -335,9 +343,10 @@ impl StandardPrinter {
         if !self.cfg.term.is_suffix(view.line) {
             out.extend_from_slice(self.cfg.term.bytes);
         }
-        assert!(
-            out.ends_with(self.cfg.term.bytes),
-            "a line ends with its terminator"
+        assert_eq!(
+            out.last(),
+            Some(&self.cfg.term.byte),
+            "a line ends with its terminator byte"
         );
         true
     }
@@ -395,7 +404,6 @@ impl StandardPrinter {
                 continue;
             };
             let context = record.kind == LineKind::Context;
-            let body = &line[..self.cfg.term.content_len(line)];
             let item = Item {
                 context,
                 line,
@@ -404,7 +412,7 @@ impl StandardPrinter {
                 offset: record.absolute_offset_bytes.0,
                 spans: SpanList::from_slice(spans),
                 caps_base: usize::try_from(record.submatch_start_index).unwrap_or(0),
-                multi: !context && body.contains(&self.cfg.term.byte),
+                multi: !context && self.cfg.block_output,
             };
             self.emit(&item, batch.captures, out);
         }

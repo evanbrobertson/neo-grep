@@ -34,6 +34,10 @@
 //!   that a match can span with `FileStats::record_spanning_block`, and the summary printer
 //!   prints `FileStats::counted_lines`. For `-c --count-matches -v` the summary printer expects
 //!   at least one match per matched line, as `rg` counts.
+//! * Under `-U`, `rg` prints every matching block line by line when the pattern can match a
+//!   line terminator or holds an anchor, even a block of one line: a replacement is split into
+//!   lines and `-o` skips empty matches. The caller turns this on with
+//!   `Printer::set_block_output`, since only the compiled pattern knows.
 //! * `MatchLineView::line_number` is ignored unless `PrinterConfig::line_number` is set, as in
 //!   `rg`, so a searcher may always count lines.
 //! * `ColorValue::Ansi(0..=7)` prints as a named colour (`\x1b[31m`), which is what `--colors

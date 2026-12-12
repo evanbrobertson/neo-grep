@@ -137,7 +137,10 @@ impl StandardPrinter {
             self.write_prelude(out, &prelude(view, meta, meta.offset, Some(column)));
             Text::new(&self.cfg).write_colored_line(out, view);
         }
-        assert!(out.len() > before, "every line writes something");
+        assert!(
+            meta.multi || out.len() > before,
+            "every line writes something; a block may be empty after a replacement"
+        );
     }
 
     /// `-o`: one line per match, with the match alone as its text.
