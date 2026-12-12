@@ -14,9 +14,12 @@ This directory contains the self-contained harness used to measure `neog`, `neog
 cargo build --release -p neog
 cargo xtask build-pgo
 
-# Optional: the opt-in io-uring build, kept next to the others (xtask build-pgo does not build it)
+# Optional: the opt-in io-uring build, kept next to the others
 cargo build --release -p neog --features io-uring --target-dir target/uring-build
 cp target/uring-build/release/neog target/release/neog-uring
+
+# Optional: the same feature, PGO-trained (writes target/release/neog-uring-pgo)
+cargo xtask build-pgo --features io-uring
 
 # Run the built-in 41-case xtask benchmark suite against rg 16.0.0
 cargo xtask bench --bin target/release/neog --bin target/release/neog-pgo --bin target/release/neog-uring --runs 7
