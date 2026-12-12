@@ -425,6 +425,10 @@ fn styled_number(out: &mut Vec<u8>, color: bool, style: &crate::style::Style, va
 }
 
 impl PrinterSink for StandardPrinter {
+    fn needs_match_spans(&self) -> bool {
+        self.cfg.granular
+    }
+
     fn begin_file(&mut self, target: &SearchTarget<'_>, _out: &mut Vec<u8>) {
         assert!(
             !self.pending.active,

@@ -120,6 +120,13 @@ impl PrinterSink for Printer {
         }
     }
 
+    fn needs_match_spans(&self) -> bool {
+        match self {
+            Self::Standard(printer) => printer.needs_match_spans(),
+            Self::Summary(_) | Self::Json(_) => true,
+        }
+    }
+
     fn stop_after_binary_match(&self) -> bool {
         match self {
             Self::Standard(printer) => printer.stop_after_binary_match(),
