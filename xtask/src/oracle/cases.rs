@@ -4,9 +4,11 @@ mod binary;
 mod context;
 mod errors;
 mod filtering;
+mod fuzz;
 mod output;
 mod parallel_cases;
 mod patterns;
+mod regressions;
 
 use crate::oracle::parallel::Shape;
 
@@ -210,6 +212,8 @@ pub fn all() -> Vec<Case> {
     cases.extend(filtering::cases());
     cases.extend(errors::cases());
     cases.extend(parallel_cases::cases());
+    cases.extend(regressions::cases());
+    cases.extend(fuzz::cases());
     assert!(!cases.is_empty());
     cases
 }

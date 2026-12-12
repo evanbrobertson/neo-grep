@@ -180,7 +180,7 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
     ) -> Result<(), SearchError> {
         let (start, end) = lines;
         assert!(start < end && end <= sniff_end && sniff_end <= buf.len());
-        self.st.window_end_abs = self.st.abs_base + end as u64;
+        self.st.window_end_abs = self.st.abs_base + self.read_end(buf, start, end) as u64;
         self.st.window_start_abs = self.st.abs_base + start as u64;
         if self.sniff(buf, start, sniff_end) {
             return Ok(());
@@ -206,6 +206,16 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
             Some(index) => start + index + 1,
             None => line_end_after(buf, candidate, end, term),
         }
+    }
+
+    /// Where the buffer `rg` searches ends: at the last line terminator of the window, since a
+    /// partial last line waits for the next read, unless it is the only line.
+    fn read_end(&self, buf: &[u8], start: usize, end: usize) -> usize {
+        let term = self.plan.line_term;
+        if buf[end - 1] == term {
+            return end;
+        }
+        memchr::memrchr(term, &buf[start..end]).map_or(end, |index| start + index + 1)
     }
 
     /// Looks for NUL in the window. Returns true when the search must stop.

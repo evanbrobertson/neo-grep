@@ -3,6 +3,9 @@
 //!
 //! `NEOG_ORACLE_BIN=/path/to/binary` replaces the binary under test. Pointing it at `rg`
 //! itself must pass every case: that run checks the harness, not `neog`.
+//!
+//! The `fuzz` group is random but seeded. `NEOG_ORACLE_FUZZ_SEED=<number>` picks the run and
+//! `NEOG_ORACLE_FUZZ_CASES=<number>` its size, and `--filter fuzz:` runs only that group.
 
 mod cases;
 mod diff;
@@ -11,6 +14,7 @@ mod fixtures;
 mod normalize;
 mod parallel;
 mod pty;
+mod rng;
 mod suite;
 
 use std::path::{Path, PathBuf};

@@ -42,9 +42,15 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     /// `rg` checks this once per buffer, which is why a `-v` search that hit the limit has
     /// read to the end of that buffer.
     pub fn end_window_at_limit(&mut self) {
-        if self.st.limit_hit && !self.st.stop && !self.plan.passthru && self.st.trail_left == 0 {
+        if !self.st.limit_hit || self.st.stop || self.plan.passthru {
+            return;
+        }
+        if self.st.trail_left == 0 {
             self.st.stop = true;
             self.st.stopped_at = Some(self.st.limit_end_abs);
+        } else {
+            // The context goes on in the next buffer, which `rg` starts from the end of this.
+            self.st.limit_end_abs = self.st.limit_end_abs.max(self.st.window_end_abs);
         }
     }
 
@@ -197,17 +203,34 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         if plan.spans_lines || plan.invert {
             self.st.limit_end_abs = self.st.window_end_abs;
         }
+        let skipped_to = if plan.invert && !plan.passthru {
+            self.first_unsunk_end(buf, from, to)
+        } else {
+            None
+        };
         let mut position = from;
-        let mut skipped_to: Option<usize> = None;
         while position < to && !self.st.stop && (plan.passthru || self.st.trail_left > 0) {
+            if self.st.abs_base + position as u64 >= self.st.window_end_abs {
+                // A partial last line is a buffer of its own for `rg`, and under `-v` it skips
+                // to the end of that one too.
+                let reached = if plan.invert {
+                    self.st.abs_base + to as u64
+                } else {
+                    self.st.window_end_abs
+                };
+                self.st.limit_end_abs = self.st.limit_end_abs.max(reached);
+            }
             let end = line_end_after(buf, position, to, plan.line_term);
             let tail = end - self.trailing_terminator(buf, position, end);
             let hit = self.first_match(buf, position, tail);
             if hit.is_some() != plan.invert && !plan.passthru {
                 self.emit_sunk(buf, (position, end), hit)?;
-                self.st.limit_end_abs = self.st.abs_base + end as u64;
+                // Under `-v`, `rg` goes back to the end of the buffer after the `-A` lines
+                // that come before the first line it skipped. Only the later ones stay counted.
+                if skipped_to.is_none_or(|skipped| end > skipped) {
+                    self.st.limit_end_abs = self.st.abs_base + end as u64;
+                }
             } else {
-                skipped_to = skipped_to.or(hit.map(|_| end));
                 self.emit_context(buf, position, end)?;
             }
             position = end;
@@ -218,8 +241,8 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         if plan.passthru || self.st.stop || self.st.trail_left > 0 {
             return Ok(());
         }
-        if plan.invert && skipped_to.is_none() {
-            self.invert_tail(buf, (position, to))?;
+        if let Some(skipped) = skipped_to.filter(|&skipped| position < skipped) {
+            self.invert_tail(buf, (position, skipped))?;
         }
         if !self.st.stop {
             self.st.stop = true;
@@ -228,26 +251,32 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         Ok(())
     }
 
-    /// The end of a `-v` search that hit `-m` in the middle of a buffer. `rg` has already
-    /// skipped past the first line that matches, and then shows the `-B` lines before that
-    /// point that the `-A` lines did not reach. Nothing shows when that line ends the buffer.
-    fn invert_tail(&mut self, buf: &[u8], range: (usize, usize)) -> Result<(), SearchError> {
-        let (from, to) = range;
-        let plan = self.plan;
-        let mut target = None;
+    /// Under `-v`, the end of the first line in `[from, to)` that matches, where `rg` has
+    /// already skipped to when the limit is hit. `None` when there is none, or when it ends
+    /// the buffer, since then `rg` has nothing left to skip.
+    fn first_unsunk_end(&mut self, buf: &[u8], from: usize, to: usize) -> Option<usize> {
+        let buffer_end = self.st.window_end_abs.saturating_sub(self.st.abs_base);
+        let to = to.min(usize::try_from(buffer_end).unwrap_or(to));
         let mut position = from;
-        while plan.before > 0 && position < to {
-            let end = line_end_after(buf, position, to, plan.line_term);
+        while position < to {
+            let end = line_end_after(buf, position, to, self.plan.line_term);
             let tail = end - self.trailing_terminator(buf, position, end);
             if self.first_match(buf, position, tail).is_some() {
-                target = Some(end);
-                break;
+                return (end < to).then_some(end);
             }
             position = end;
         }
-        let Some(target) = target.filter(|&end| end < to) else {
+        None
+    }
+
+    /// The `-B` lines before the point `rg` skipped to that the `-A` lines did not reach.
+    fn invert_tail(&mut self, buf: &[u8], range: (usize, usize)) -> Result<(), SearchError> {
+        let (from, target) = range;
+        let plan = self.plan;
+        assert!(from < target);
+        if plan.before == 0 {
             return Ok(());
-        };
+        }
         let (first, _) = preceding_lines(buf, from, target, plan.before, plan.line_term);
         self.break_context(buf, self.st.abs_base + first as u64)?;
         let mut position = first;

@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub mod content;
 
 use content::{
-    LONG_LINE_BYTES, MANY_LINES, nul_file, parallel_file, utf8_text, utf16_text, wide_text,
+    FUZZ_FILES, LONG_LINE_BYTES, MANY_LINES, ZIP_NUL_OFFSETS, fuzz_file, nul_file, parallel_file,
+    utf8_text, utf16_text, wide_text, zip_nul_file,
 };
 
 /// Files that are made unreadable (mode 000) and the directory that is made untraversable.
@@ -134,7 +135,32 @@ impl Fixture {
         self.build_parallel_tree()?;
         self.build_inputs()?;
         self.build_compressed()?;
-        self.build_permissions()
+        self.build_permissions()?;
+        self.build_regressions()
+    }
+
+    /// Small files for the cases that pin one bug each, in `fix/` and `zip/`.
+    fn build_regressions(&self) -> Result<(), String> {
+        self.put("fix/caps.txt", b"foo1 foo2\nbar1\nfoo3\nbaz\n")?;
+        self.put("fix/nt.txt", b"a\nb")?;
+        self.put("fix/nt3.txt", b"foo\nbar\nfoo")?;
+        self.put("fix/m3.txt", b"a\nb\nc\n")?;
+        self.put("fix/mv.txt", b"a\n\nb\nc\n")?;
+        self.put("fix/crlf.txt", b"x y\r\nzz\r\nq\n")?;
+        self.put(
+            "fix/t1.txt",
+            b"ab\ncd\nef\ngh\nij\nkl\nmn\nop\nqr\nst\nuv\n",
+        )?;
+        let mut binary = b"abcdefghi\n".repeat(3);
+        binary.extend_from_slice(b"abcde\0\nqux\nafter qux\n");
+        self.put("fix/bin36.dat", &binary)?;
+        for offset in ZIP_NUL_OFFSETS {
+            self.put(&format!("zip/n{offset:05}.dat"), &zip_nul_file(offset))?;
+        }
+        for index in 0..FUZZ_FILES {
+            self.put(&format!("fuzz/f{index:02}.txt"), &fuzz_file(index))?;
+        }
+        Ok(())
     }
 
     fn build_encodings(&self) -> Result<(), String> {

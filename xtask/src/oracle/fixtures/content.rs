@@ -1,5 +1,7 @@
 //! Generated file contents for the fixture tree.
 
+use crate::oracle::rng::Rng;
+
 /// The single line of `long/single.txt`, a multiple of 16 bytes (10 MiB).
 pub const LONG_LINE_BYTES: usize = 10 * 1024 * 1024;
 
@@ -81,6 +83,47 @@ pub fn nul_file(offset: usize) -> Vec<u8> {
     bytes.push(0);
     bytes.extend_from_slice(b"\nfoo after nul\nlast foo line\n");
     assert_eq!(bytes.iter().position(|&byte| byte == 0), Some(offset));
+    bytes
+}
+
+/// Where the NUL of each `zip/` file sits: before, inside, and after the 8-byte header that
+/// `rg -z` peeks at, and past each size a buffer could end at.
+pub const ZIP_NUL_OFFSETS: [usize; 9] = [3, 5, 8, 9, 64, 512, 8192, 8193, 40960];
+
+/// A file with a match on its first line and one NUL at byte `offset`, then another match.
+pub fn zip_nul_file(offset: usize) -> Vec<u8> {
+    let mut bytes = b"foo1\n".to_vec();
+    bytes.resize(offset.max(bytes.len()), b'x');
+    bytes.truncate(offset);
+    bytes.push(0);
+    bytes.extend_from_slice(b"tail\nfoo after nul\n");
+    assert_eq!(bytes.iter().position(|&byte| byte == 0), Some(offset));
+    bytes
+}
+
+/// How many `fuzz/` files there are.
+pub const FUZZ_FILES: usize = 24;
+
+/// Words a `fuzz/` line is made of, with empty and blank lines among them.
+const FUZZ_LINES: [&str; 10] = ["a", "b", "", "foo", "foo bar", "x", "ab", "  ", "a b", "1"];
+
+/// A small file of short lines, with `\n` or `\r\n` endings, sometimes no final terminator, and
+/// sometimes one NUL. Equal `index` gives equal bytes.
+pub fn fuzz_file(index: usize) -> Vec<u8> {
+    let mut rng = Rng::new(0xF022_0000 + index as u64);
+    let lines = 1 + rng.below(7);
+    let ending: &[u8] = if rng.chance(25) { b"\r\n" } else { b"\n" };
+    let mut bytes = Vec::new();
+    for line in 0..lines {
+        bytes.extend_from_slice(rng.pick(&FUZZ_LINES).as_bytes());
+        if line + 1 < lines || rng.chance(60) {
+            bytes.extend_from_slice(ending);
+        }
+    }
+    if rng.chance(15) {
+        let at = rng.below(bytes.len() + 1);
+        bytes.insert(at, 0);
+    }
     bytes
 }
 
