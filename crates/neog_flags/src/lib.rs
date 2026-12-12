@@ -28,7 +28,7 @@
 //!   `ParsedArgs::files_without_match` tells the binary that the exit status follows the files
 //!   without a match.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 mod colors;
 mod config_file;

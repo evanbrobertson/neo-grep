@@ -21,11 +21,6 @@ flate2.workspace = true
 # new worker thread zero-fills 2 MiB pages, which cost 10 ms of kernel time at `-j12`.
 mimalloc = { workspace = true, features = ["no_thp"] }
 
-[features]
-# Linux only: walkers read small files in batches through `io_uring`. This is the one switch
-# that builds `unsafe` code, all of it in `neog_uring`.
-io-uring = ["neog_walk/io-uring"]
-
 [[bin]]
 name = "neog"
 path = "src/main.rs"

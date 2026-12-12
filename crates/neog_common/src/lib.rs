@@ -4,7 +4,7 @@
 //! a change to every crate. Milestone 0 freezes it: later milestones add code to their own
 //! crates and leave this one alone.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 pub mod arena;
 pub mod config;

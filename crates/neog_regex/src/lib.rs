@@ -22,7 +22,7 @@
 //! line around each hit. `EngineOps::find_line_hit` answers "which line matches" without
 //! locating the match, for printers that do not show it.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 mod ascii;
 mod automata;

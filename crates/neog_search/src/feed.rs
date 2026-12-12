@@ -23,9 +23,6 @@ pub(crate) enum Source<'r> {
     File(File),
     /// Standard input.
     Stdin,
-    /// A file whose first bytes the caller already read. They come first, and the rest of the
-    /// file follows from its current position, which must be right after them.
-    Headed(&'r [u8], File),
     /// Any other reader, such as a decompressor or a `--pre` command's output.
     Reader(&'r mut dyn Read),
 }
@@ -36,38 +33,12 @@ impl Source<'_> {
             Self::File(file) => file.read(dst),
             Self::Stdin => io::stdin().read(dst),
             Self::Reader(reader) => reader.read(dst),
-            Self::Headed(head, file) => {
-                let from_head = head.len().min(dst.len());
-                dst[..from_head].copy_from_slice(&head[..from_head]);
-                *head = &head[from_head..];
-                if from_head == dst.len() {
-                    return Ok(from_head);
-                }
-                // One `read` of a regular file returns all it has up to the room left, as the
-                // plain `File` source does.
-                Ok(from_head + file.read(&mut dst[from_head..])?)
-            }
         }
     }
 
     /// Regular files return full reads until the end, so a window can wait for a full 64 KiB.
     fn is_file(&self) -> bool {
-        matches!(self, Self::File(_) | Self::Headed(..))
-    }
-
-    /// The open file behind the source, if it has one.
-    fn file(&self) -> Option<&File> {
-        match self {
-            Self::File(file) | Self::Headed(_, file) => Some(file),
-            Self::Stdin | Self::Reader(_) => None,
-        }
-    }
-
-    fn file_mut(&mut self) -> Option<&mut File> {
-        match self {
-            Self::File(file) | Self::Headed(_, file) => Some(file),
-            Self::Stdin | Self::Reader(_) => None,
-        }
+        matches!(self, Self::File(_))
     }
 }
 
@@ -76,7 +47,7 @@ impl Source<'_> {
 #[cold]
 #[inline(never)]
 fn advise_sequential(source: &Source<'_>) {
-    if let Some(file) = source.file() {
+    if let Source::File(file) = source {
         rustix::fs::fadvise(file, 0, None, rustix::fs::Advice::Sequential).ok();
     }
 }
@@ -233,7 +204,7 @@ impl<'a, 'r> Feed<'a, 'r> {
             prefetch_bytes,
             split_bytes,
         } = self.probe;
-        let Some(file) = self.source.file() else {
+        let Source::File(file) = &self.source else {
             return;
         };
         if prefetch_bytes.is_none() && split_bytes.is_none() {
@@ -254,7 +225,8 @@ impl<'a, 'r> Feed<'a, 'r> {
     }
 
     fn arm_prefetch(&mut self, end: u64) {
-        let (Some(min_bytes), Some(file)) = (self.probe.prefetch_bytes, self.source.file()) else {
+        let (Some(min_bytes), Source::File(file)) = (self.probe.prefetch_bytes, &self.source)
+        else {
             return;
         };
         let first = READ_CHUNK_BYTES as u64;
@@ -271,7 +243,9 @@ impl<'a, 'r> Feed<'a, 'r> {
     /// untouched, so a search that declines continues as if nothing was offered.
     pub fn split_file(&self) -> Option<(&File, u64)> {
         let len = self.split_len?;
-        let file = self.source.file()?;
+        let Source::File(file) = &self.source else {
+            return None;
+        };
         let untouched = self.decoder.is_none()
             && self.consumed == 0
             && self.abs_base == 0
@@ -308,7 +282,7 @@ impl<'a, 'r> Feed<'a, 'r> {
     /// Under `-z`, a plain file is read through `rg`'s decompression reader, whose first
     /// reads are the 8-byte magic-number peek and then the rest of the file.
     pub fn peek_zip_header(&mut self) {
-        if self.source.is_file() {
+        if matches!(self.source, Source::File(_)) {
             self.short_first_fill = true;
             self.first_fill_bytes = ZIP_HEADER_BYTES;
         }
@@ -370,7 +344,7 @@ impl<'a, 'r> Feed<'a, 'r> {
             unreachable!("finish_prefetch runs only while prefetching");
         };
         prefetcher.finish().map_err(SearchError::Read)?;
-        let Some(file) = self.source.file_mut() else {
+        let Source::File(file) = &mut self.source else {
             unreachable!("only a file is read ahead");
         };
         file.seek(SeekFrom::Start(self.raw_pos))

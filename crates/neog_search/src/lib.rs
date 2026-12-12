@@ -23,7 +23,7 @@
 //! The search follows `rg 16.0.0` (`grep-searcher`): context, `-m`, `--passthru`,
 //! `--stop-on-nonmatch`, binary detection, BOM stripping and `-E`, and `-U`.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 mod chunk;
 mod context;

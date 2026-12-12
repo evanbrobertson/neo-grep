@@ -11,12 +11,8 @@ use neog_common::limits::{LOCAL_DEQUE_MAX_ITEMS, MAX_WALK_DEPTH};
 use neog_common::{PathScratch, SearchTarget, WalkControl};
 use neog_ignore::{EntryRef, IgnoreNode};
 
-#[cfg(all(target_os = "linux", feature = "io-uring"))]
-use crate::Prefetched;
 use crate::backend::{Backend, EntryStat};
 use crate::entries::{DirEntries, FileKind};
-#[cfg(all(target_os = "linux", feature = "io-uring"))]
-use crate::prefetch::{Found, Prefetcher};
 use crate::shared::{Ancestor, BatchDir, DirTask, FileBatch, Local, Shared};
 
 /// Where a directory's results go.
@@ -26,14 +22,6 @@ pub(crate) trait Emit {
 
     /// A file or explicit path to hand to the searcher.
     fn visit(&mut self, target: SearchTarget<'_>) -> WalkControl;
-
-    /// A file the walk already read, whole or in part. A walk that does not read ahead never
-    /// calls this.
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    fn visit_prefetched(&mut self, target: SearchTarget<'_>, read: Prefetched<'_>) -> WalkControl {
-        let _ = read;
-        self.visit(target)
-    }
 
     /// True when other workers sit idle, so a directory with many files should hand some of
     /// them on through [`Emit::batch`].
@@ -265,8 +253,6 @@ fn walk_entries<B: Backend, E: Emit>(
         scratch,
         entries,
         rel,
-        #[cfg(all(target_os = "linux", feature = "io-uring"))]
-        prefetch,
         ..
     } = local;
     let count = entries.len();
@@ -282,15 +268,7 @@ fn walk_entries<B: Backend, E: Emit>(
         emit,
         use_noatime: true,
         pushed: false,
-        #[cfg(all(target_os = "linux", feature = "io-uring"))]
-        prefetch: prefetch.as_mut().filter(|_| B::dir_fd(dir).is_some()),
-        #[cfg(all(target_os = "linux", feature = "io-uring"))]
-        base_len: saved,
     };
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    if let Some(prefetch) = cx.prefetch.as_mut() {
-        prefetch.begin_directory();
-    }
     let mut files = 0;
     for step in 0..count {
         let index = order.map_or(step, |order| order[step]);
@@ -309,10 +287,6 @@ fn walk_entries<B: Backend, E: Emit>(
             "each entry restores the path"
         );
     }
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    if cx.flush() == WalkControl::Quit {
-        return WalkControl::Quit;
-    }
     WalkControl::Continue
 }
 
@@ -329,13 +303,6 @@ struct DirCx<'a, B: Backend, E: Emit> {
     use_noatime: bool,
     /// The scratch path currently ends with the entry's name.
     pushed: bool,
-    /// Files wait here for a batched read when the walk has a ring and the directory a
-    /// descriptor to open them from.
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    prefetch: Option<&'a mut Prefetcher>,
-    /// Length of the scratch path with no entry name on it: the directory's own path.
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    base_len: usize,
 }
 
 impl<B: Backend, E: Emit> DirCx<'_, B, E> {
@@ -494,21 +461,6 @@ impl<B: Backend, E: Emit> DirCx<'_, B, E> {
         {
             return WalkControl::Continue;
         }
-        #[cfg(all(target_os = "linux", feature = "io-uring"))]
-        if let Some(prefetch) = self.prefetch.as_mut() {
-            let full = prefetch.push(index);
-            return if full {
-                self.flush()
-            } else {
-                WalkControl::Continue
-            };
-        }
-        self.emit_file(index)
-    }
-
-    /// Hands file `index` to the visitor, which opens it. The walk opens it here when the
-    /// visitor wants it open.
-    fn emit_file(&mut self, index: usize) -> WalkControl {
         let mut file = None;
         if self.shared.preopen {
             let name = self.entries.name_cstr(index);
@@ -526,73 +478,13 @@ impl<B: Backend, E: Emit> DirCx<'_, B, E> {
                 }
             }
         }
-        self.push_visited_name(index);
-        let target = SearchTarget::walked(self.scratch.as_path(), file);
-        self.emit.visit(target)
-    }
-
-    /// Hands file `index` to the visitor with the bytes a batch read of it.
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    fn emit_prefetched(&mut self, index: usize, read: Prefetched<'_>) -> WalkControl {
-        self.push_visited_name(index);
-        let target = SearchTarget::walked(self.scratch.as_path(), None);
-        self.emit.visit_prefetched(target, read)
-    }
-
-    fn push_visited_name(&mut self, index: usize) {
         self.push_name(index);
         assert!(
             !self.scratch.as_bytes().is_empty(),
             "a visited path is never empty"
         );
-    }
-
-    /// Reads the waiting files in one batch and visits them in order.
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    fn flush(&mut self) -> WalkControl {
-        let Some(prefetch) = self.prefetch.take() else {
-            return WalkControl::Continue;
-        };
-        let control = self.flush_batch(&mut *prefetch);
-        prefetch.clear();
-        self.prefetch = Some(prefetch);
-        control
-    }
-
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    fn flush_batch(&mut self, prefetch: &mut Prefetcher) -> WalkControl {
-        if prefetch.len() == 0 {
-            return WalkControl::Continue;
-        }
-        let Some(dir) = B::dir_fd(self.dir) else {
-            panic!("a prefetching walk has a directory descriptor");
-        };
-        // A full batch flushes in the middle of an entry, whose name is on the path.
-        self.scratch.pop_to(self.base_len);
-        self.pushed = false;
-        prefetch.read(dir, self.entries, self.use_noatime, &self.shared.verdict);
-        for slot in 0..prefetch.len() {
-            let index = prefetch.index(slot);
-            let read = match prefetch.found(slot) {
-                Found::Whole(bytes) => Some(Prefetched::Whole(bytes)),
-                Found::Head(bytes, file) => Some(Prefetched::Head(bytes, file)),
-                Found::Fallback => None,
-                Found::NoAtime => {
-                    self.use_noatime = false;
-                    None
-                }
-            };
-            self.pushed = false;
-            let control = match read {
-                Some(read) => self.emit_prefetched(index, read),
-                None => self.emit_file(index),
-            };
-            self.scratch.pop_to(self.base_len);
-            if control == WalkControl::Quit {
-                return WalkControl::Quit;
-            }
-        }
-        WalkControl::Continue
+        self.emit
+            .visit(SearchTarget::walked(self.scratch.as_path(), file))
     }
 
     fn queue_dir(&mut self, index: usize, resolved: &Resolved) {

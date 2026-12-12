@@ -11,7 +11,7 @@
 //! `!` rule in an ignore file, and an ignore file never rejects what a command-line glob
 //! includes.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 mod class;
 mod decide;
