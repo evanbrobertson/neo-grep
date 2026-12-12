@@ -1470,7 +1470,7 @@
         "libc.so.6",
         "libgcc_s.so.1"
       ],
-      "notes": "Non-PGO release build at commit a03a8a0; #![deny(unsafe_code)] on every crate.",
+      "notes": "Non-PGO release build at commit a03a8a0; #![forbid(unsafe_code)] on every crate.",
       "cls": "neog-base",
       "featured": false
     },
@@ -1548,7 +1548,7 @@
         },
         "neog": {
           "status": "yes",
-          "text": "Yes (#![deny(unsafe_code)] on every crate)"
+          "text": "Yes (#![forbid(unsafe_code)] on every crate)"
         },
         "bgrep": {
           "status": "yes",

@@ -4,14 +4,14 @@
 
 # neo-grep (`neog`)
 
-A TigerStyle reimplementation of `ripgrep 16.0.0` written in safe Rust (`#![deny(unsafe_code)]` on every crate) and engineered for **byte-identical output**, **zero hot-path allocations**, and **lower wall time**.
+A TigerStyle reimplementation of `ripgrep 16.0.0` written in safe Rust (`#![forbid(unsafe_code)]` on every crate) and engineered for **byte-identical output**, **zero hot-path allocations**, and **lower wall time**.
 
 First drop from **Neon Systems** — *The future is Neon*.
 
 ## Highlights
 
 - **100% `ripgrep 16.0.0` parity:** **1,108 / 1,108** differential blackbox oracle & seeded CLI fuzz tests pass byte-for-byte against `rg 16.0.0` (stdout, stderr, and exit codes).
-- **No `unsafe` anywhere:** `#![deny(unsafe_code)]` on every crate of the workspace, zero `#[allow(...)]` suppressions, strict 100-column TigerStyle CI gate.
+- **No `unsafe` anywhere:** `#![forbid(unsafe_code)]` on every crate of the workspace, zero `#[allow(...)]` suppressions, strict 100-column TigerStyle CI gate.
 - **3.38× faster than `rg 16.0.0` on the 41-case suite** (`neog-pgo`, piped stdout): wins **41 / 41** cases, up to **10.23×** on dense `--json`, **9.59×** on `--count-matches`, **3.50×** on `--files` over 50k files, **2.87×** on 500 MiB case-insensitive scans. The smallest win is 1.26× (`regex-stress alt-levels`). `bgrep 0.1.7` is faster than `neog-pgo` on 28 of the 41 cases (23 of 25 regex-stress cases) and on most `fn` searches over real Rust trees; the table keeps those rows.
 - **Bounded single-file RSS:** **7.0 MiB** on a 500 MiB file (`rg`: 506 MiB). The 50 MiB dense log is searched in chunks on several threads, so it peaks at **11.7–15.6 MiB** (`rg`: 56 MiB).
 - **Compact binary:** **3.48 MiB** stripped Linux x86_64 (`neog-pgo`; **3.64 MiB** without PGO, with full WHATWG/CJK encoding tables and runtime SIMD dispatch) vs `rg 16.0.0`'s **4.07 MiB** and `bgrep 0.1.7`'s **2.97 MiB**.
