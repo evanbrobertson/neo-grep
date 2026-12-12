@@ -12,6 +12,7 @@ use crate::error::SearchError;
 use crate::feed::{Feed, Window};
 use crate::lines::{line_end_after, terminator_len};
 use crate::plan::{Mode, Plan};
+use crate::split::SplitEnv;
 
 /// The worker buffers a search writes into. The scan buffer is not here: it lives in the
 /// `Feed`, so a line slice never aliases the output buffers.
@@ -157,9 +158,11 @@ pub(crate) struct Core<'a, E, P, O, const COUNT_LINES: bool> {
     /// True when blocks on neighbouring lines are one record, for a printer that prints them
     /// as one.
     pub joins_blocks: bool,
+    /// What the chunk search needs beyond the engine, unset for a worker's own loops.
+    pub split_env: Option<SplitEnv<'a>>,
 }
 
-impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E, P, O, C> {
+impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E, P, O, C> {
     /// A fresh state for one file.
     pub fn new(
         plan: &'a Plan,
@@ -193,11 +196,15 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
             quit_on_first,
             counts_empty_end,
             joins_blocks,
+            split_env: None,
         }
     }
 
     /// Reads and searches the whole input.
     pub fn run(&mut self, feed: &mut Feed<'_, '_>) -> Result<(), SearchError> {
+        if self.try_split(feed)? {
+            return Ok(());
+        }
         loop {
             if self.st.stop {
                 return Ok(());
@@ -216,6 +223,23 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
                 Window::NeedMore => self.refill(feed)?,
             }
         }
+    }
+
+    /// Offers a large file to the chunk search. The first read is the one the loop would make
+    /// first, so nothing changes when the file is declined.
+    fn try_split(&mut self, feed: &mut Feed<'_, '_>) -> Result<bool, SearchError> {
+        let Some(env) = self.split_env.filter(|_| self.plan.splits_files()) else {
+            return Ok(false);
+        };
+        if !feed.is_file() {
+            return Ok(false);
+        }
+        feed.read_more()?;
+        if self.search_split(feed, env)? {
+            return Ok(true);
+        }
+        feed.decline_split();
+        Ok(false)
     }
 
     fn refill(&mut self, feed: &mut Feed<'_, '_>) -> Result<(), SearchError> {
@@ -263,7 +287,7 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
     }
 
     /// End of the sub-window that starts at `start`, snapped to a line terminator.
-    fn subwindow_end(&self, buf: &[u8], start: usize, end: usize) -> usize {
+    pub fn subwindow_end(&self, buf: &[u8], start: usize, end: usize) -> usize {
         let candidate = start + SCAN_SUBWINDOW_BYTES;
         if candidate >= end {
             return end;
@@ -341,7 +365,7 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
     }
 
     /// Searches `[start, end)`, a run of whole lines, with the loop the mode asks for.
-    fn search_subwindow(
+    pub fn search_subwindow(
         &mut self,
         buf: &[u8],
         start: usize,

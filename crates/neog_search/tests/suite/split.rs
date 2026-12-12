@@ -1,0 +1,441 @@
+//! A regular file of 2 MiB or more can be searched in line-aligned chunks on several threads.
+//! Every case searches the same file twice, with one thread and with six, and requires the two
+//! runs to tell the printer exactly the same things. Cases the chunk search must not take
+//! check that it stayed out.
+
+use std::path::PathBuf;
+
+use neog_common::{BinaryMode, SearchConfig, SearchFastPath};
+
+use crate::support::{Recorder, Run, config, run_file_threads, scratch};
+
+const CHUNK: usize = 256 * 1024;
+const THREADS: usize = 6;
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+}
+
+/// Lines of mixed length, a needle in about one in forty, up to `size` bytes.
+fn corpus(size: usize, terminator: &[u8]) -> Vec<u8> {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    let mut data = Vec::with_capacity(size + 512);
+    while data.len() < size {
+        let roll = rng.next();
+        let len = usize::try_from(roll % 120).unwrap_or(0);
+        data.extend((0..len).map(|i| b'a' + u8::try_from((roll >> (i % 40)) % 23).unwrap_or(0)));
+        if roll.is_multiple_of(40) {
+            data.extend_from_slice(b" needle-xyz ");
+        }
+        if roll.is_multiple_of(97) {
+            data.extend_from_slice(b" needle needle");
+        }
+        data.extend_from_slice(terminator);
+    }
+    data
+}
+
+fn big() -> Vec<u8> {
+    corpus(3 * 1024 * 1024 + 4099, b"\n")
+}
+
+fn write(name: &str, data: &[u8]) -> PathBuf {
+    let path = scratch("split").join(name);
+    std::fs::write(&path, data).expect("write corpus");
+    path
+}
+
+/// What the printer was told, apart from how long the search took.
+#[derive(PartialEq, Eq, Debug)]
+struct Outcome {
+    counts: [u64; 5],
+    binary_detected: Option<u64>,
+    binary_offset: Option<u64>,
+    calls: (usize, usize),
+    lines: usize,
+}
+
+fn outcome(run: &Run) -> Outcome {
+    let stats = run.stats();
+    Outcome {
+        counts: [
+            stats.matched_lines,
+            stats.matches,
+            stats.bytes_searched,
+            stats.searches_with_match,
+            stats.bytes_printed,
+        ],
+        binary_detected: run.recorder.binary_detected,
+        binary_offset: run.recorder.end.as_ref().and_then(|end| end.0),
+        calls: (run.recorder.fused_calls, run.recorder.batch_calls),
+        lines: run.recorder.shown.len(),
+    }
+}
+
+/// Searches `path` with one thread and with `THREADS`, asserts they agree, and returns how
+/// many files the second run searched in chunks.
+fn agree(cfg: &SearchConfig, path: &PathBuf, implicit: bool, recorder: fn() -> Recorder) -> u64 {
+    let one = run_file_threads(cfg, path, implicit, (1, recorder()));
+    let many = run_file_threads(cfg, path, implicit, (THREADS, recorder()));
+    assert_eq!(one.split_files, 0, "one thread never splits");
+    assert_eq!(outcome(&one), outcome(&many), "{path:?}");
+    let (a, b) = (&one.recorder.shown, &many.recorder.shown);
+    if let Some(at) = a.iter().zip(b).position(|(x, y)| x != y) {
+        panic!("{path:?}: line {at} differs:\n{:?}\n{:?}", a[at], b[at]);
+    }
+    assert_eq!(one.recorder.captures, many.recorder.captures, "{path:?}");
+    let (x, y) = (&one.collector.written, &many.collector.written);
+    let first = x.iter().zip(y).position(|(p, q)| p != q);
+    assert!(
+        x == y,
+        "{path:?}: output of {} and {} bytes differs at {first:?}",
+        x.len(),
+        y.len()
+    );
+    many.split_files
+}
+
+fn plain() -> Recorder {
+    Recorder::default()
+}
+
+#[test]
+fn lines_and_line_numbers_agree() {
+    let path = write("lines", &big());
+    assert_eq!(agree(&config(&["needle"]), &path, false, plain), 1);
+    let mut unnumbered = config(&["needle"]);
+    unnumbered.need_line_numbers = false;
+    assert_eq!(agree(&unnumbered, &path, false, plain), 1);
+    assert_eq!(
+        agree(&config(&["[a-c]{6}x+ needle|zzzz"]), &path, true, plain),
+        1
+    );
+    assert_eq!(agree(&config(&["needle", "xyz"]), &path, false, plain), 1);
+}
+
+#[test]
+fn summary_loops_agree() {
+    let path = write("summary", &big());
+    for (fast, expected) in [
+        (SearchFastPath::CountLines, 1),
+        (SearchFastPath::CountMatches, 1),
+        // The first match sends `-l` back to the sequential loop, which reports where it
+        // stopped.
+        (SearchFastPath::Exists, 0),
+    ] {
+        let mut cfg = config(&["needle"]);
+        cfg.fast_path = fast;
+        assert_eq!(agree(&cfg, &path, false, plain), expected, "{fast:?}");
+    }
+}
+
+#[test]
+fn an_existence_search_with_no_match_is_split() {
+    let path = write("exists-none", &big());
+    let mut cfg = config(&["needle-absent"]);
+    cfg.fast_path = SearchFastPath::Exists;
+    assert_eq!(agree(&cfg, &path, false, plain), 1);
+    let quitting = || Recorder {
+        quit_after_first: true,
+        ..Recorder::default()
+    };
+    assert_eq!(
+        agree(&config(&["needle-absent"]), &path, false, quitting),
+        1
+    );
+    assert_eq!(agree(&config(&["needle"]), &path, false, quitting), 0);
+}
+
+#[test]
+fn inverted_searches_agree() {
+    let path = write("invert", &big());
+    let mut cfg = config(&["needle"]);
+    cfg.invert_match = true;
+    assert_eq!(agree(&cfg, &path, false, plain), 1);
+    cfg.fast_path = SearchFastPath::InvertBulk;
+    cfg.need_line_numbers = false;
+    assert_eq!(agree(&cfg, &path, false, plain), 1);
+    let mut counting = config(&["needle"]);
+    counting.invert_match = true;
+    counting.fast_path = SearchFastPath::CountLines;
+    assert_eq!(agree(&counting, &path, false, plain), 1);
+}
+
+#[test]
+fn empty_matches_agree() {
+    let path = write("empty", &big());
+    for pattern in ["^", "$", "\\b", "a*", "^$", "x*y?"] {
+        assert_eq!(
+            agree(&config(&[pattern]), &path, false, plain),
+            1,
+            "{pattern}"
+        );
+        let mut inverted = config(&[pattern]);
+        inverted.invert_match = true;
+        assert_eq!(agree(&inverted, &path, false, plain), 1, "-v {pattern}");
+    }
+}
+
+#[test]
+fn a_missing_final_terminator_agrees() {
+    let mut data = big();
+    data.extend_from_slice(b"needle at the very end");
+    let path = write("unterminated", &data);
+    assert_eq!(agree(&config(&["needle"]), &path, false, plain), 1);
+    assert_eq!(agree(&config(&["end$"]), &path, false, plain), 1);
+    let mut inverted = config(&["needle"]);
+    inverted.invert_match = true;
+    inverted.fast_path = SearchFastPath::InvertBulk;
+    assert_eq!(agree(&inverted, &path, false, plain), 1);
+    let counting = || Recorder {
+        counts_empty_end: true,
+        ..Recorder::default()
+    };
+    assert_eq!(agree(&config(&["x*"]), &path, false, counting), 1);
+}
+
+#[test]
+fn crlf_that_straddles_a_chunk_edge_stays_whole() {
+    // The first line is 129 bytes and the rest 128, so the `\r` of a line sits on the last
+    // byte of a chunk's range and its `\n` on the first byte of the next.
+    let mut data = vec![b'a'; 127];
+    data.extend_from_slice(b"\r\n");
+    while data.len() < 3 * 1024 * 1024 {
+        let at = data.len();
+        data.extend(std::iter::repeat_n(b'b', 124));
+        if at % 4096 == 129 {
+            data.extend_from_slice(b"ne");
+        } else {
+            data.extend_from_slice(b"  ");
+        }
+        data.extend_from_slice(b"\r\n");
+    }
+    assert_eq!(data[CHUNK - 1], b'\r');
+    assert_eq!(data[CHUNK], b'\n');
+    let path = write("crlf-edge", &data);
+    for pattern in ["ne", "ne$", "^b+ne", "a$"] {
+        let mut cfg = config(&[pattern]);
+        cfg.crlf = true;
+        assert_eq!(agree(&cfg, &path, false, plain), 1, "--crlf {pattern}");
+        cfg.crlf = false;
+        assert_eq!(agree(&cfg, &path, false, plain), 1, "{pattern}");
+    }
+}
+
+#[test]
+fn long_lines_are_never_cut() {
+    let mut data = corpus(700_000, b"\n");
+    let at = data.len();
+    data.extend(std::iter::repeat_n(b'x', 1024 * 1024 + 5));
+    data.extend_from_slice(b" needle in a line of a MiB\n");
+    data.extend_from_slice(&corpus(500_000, b"\n"));
+    data.extend(std::iter::repeat_n(b'y', 3 * CHUNK + 11));
+    data.extend_from_slice(b"\nneedle\n");
+    data.extend_from_slice(&corpus(900_000, b"\n"));
+    assert!(data.len() > 2 * 1024 * 1024 && at > 0);
+    let path = write("long-lines", &data);
+    assert_eq!(agree(&config(&["needle"]), &path, false, plain), 1);
+    assert_eq!(agree(&config(&["^x+ needle|^y+$"]), &path, false, plain), 1);
+    let mut counting = config(&["needle"]);
+    counting.fast_path = SearchFastPath::CountMatches;
+    assert_eq!(agree(&counting, &path, false, plain), 1);
+}
+
+#[test]
+fn a_file_of_one_line_agrees() {
+    let mut data = vec![b'q'; 3 * 1024 * 1024];
+    data.extend_from_slice(b" needle");
+    let path = write("one-line", &data);
+    assert_eq!(agree(&config(&["needle"]), &path, false, plain), 1);
+    data.push(b'\n');
+    let path = write("one-line-terminated", &data);
+    assert_eq!(agree(&config(&["needle"]), &path, false, plain), 1);
+}
+
+#[test]
+fn a_nul_anywhere_agrees_in_every_binary_mode() {
+    let clean = big();
+    let edge = 3 * CHUNK;
+    let places = [
+        ("chunk0", 100),
+        ("chunk1", CHUNK + 4000),
+        ("chunk3", 3 * CHUNK + 17),
+        ("edge", edge - 1),
+        ("edge2", edge),
+        ("last", clean.len() - 2),
+    ];
+    for (name, at) in places {
+        let mut data = clean.clone();
+        data[at] = 0;
+        let path = write(&format!("nul-{name}"), &data);
+        for (mode, implicit) in [
+            (BinaryMode::Quit, true),
+            (BinaryMode::Convert, false),
+            (BinaryMode::Text, false),
+        ] {
+            for fast in [
+                SearchFastPath::General,
+                SearchFastPath::CountLines,
+                SearchFastPath::CountMatches,
+            ] {
+                let mut cfg = config(&["needle"]);
+                cfg.binary_mode = mode;
+                cfg.fast_path = fast;
+                agree(&cfg, &path, implicit, plain);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_nul_after_a_match_agrees() {
+    let mut data = big();
+    let first = data
+        .windows(6)
+        .position(|window| window == b"needle")
+        .expect("a needle");
+    let after = 2 * CHUNK + 1000;
+    assert!(first < after);
+    data[after] = 0;
+    let path = write("nul-after-match", &data);
+    for (mode, implicit) in [(BinaryMode::Quit, true), (BinaryMode::Convert, false)] {
+        let mut cfg = config(&["needle"]);
+        cfg.binary_mode = mode;
+        let stopping = || Recorder {
+            stop_after_binary: true,
+            ..Recorder::default()
+        };
+        agree(&cfg, &path, implicit, plain);
+        agree(&cfg, &path, implicit, stopping);
+    }
+}
+
+#[test]
+fn null_data_mode_agrees() {
+    let data = corpus(3 * 1024 * 1024, b"\0");
+    let path = write("null-data", &data);
+    let mut cfg = config(&["needle"]);
+    cfg.null_data = true;
+    assert_eq!(agree(&cfg, &path, true, plain), 1);
+}
+
+#[test]
+fn captures_and_spans_agree() {
+    let path = write("captures", &big());
+    let mut cfg = config(&["(ne)(e)?(dle)"]);
+    cfg.need_captures = true;
+    assert_eq!(agree(&cfg, &path, false, plain), 1);
+    let ignoring = || Recorder {
+        ignores_spans: true,
+        ..Recorder::default()
+    };
+    assert_eq!(agree(&config(&["needle"]), &path, false, ignoring), 1);
+}
+
+#[test]
+fn a_line_with_more_than_a_slab_of_matches_agrees() {
+    let mut data = big();
+    data.extend(std::iter::repeat_n(b'a', 20_000));
+    data.push(b'\n');
+    data.extend_from_slice(&corpus(1_000_000, b"\n"));
+    let path = write("many-matches", &data);
+    assert_eq!(agree(&config(&["a"]), &path, false, plain), 1);
+    let mut cfg = config(&["(a)"]);
+    cfg.need_captures = true;
+    assert_eq!(agree(&cfg, &path, false, plain), 1);
+}
+
+#[test]
+fn settings_that_depend_on_earlier_lines_are_not_split() {
+    let path = write("sequential-only", &big());
+    let cases: [fn(&mut SearchConfig); 7] = [
+        |cfg| cfg.context.after = 2,
+        |cfg| cfg.context.before = 2,
+        |cfg| cfg.max_count = Some(5),
+        |cfg| cfg.multiline = true,
+        |cfg| cfg.passthru = true,
+        |cfg| cfg.stop_on_nonmatch = true,
+        |cfg| cfg.max_bytes = Some(1 << 40),
+    ];
+    for (index, tweak) in cases.into_iter().enumerate() {
+        let mut cfg = config(&["needle"]);
+        tweak(&mut cfg);
+        assert_eq!(agree(&cfg, &path, false, plain), 0, "case {index}");
+    }
+}
+
+#[test]
+fn small_files_and_decoded_files_are_not_split() {
+    let mut tail = corpus(2 * 1024 * 1024, b"\n");
+    tail.truncate(2 * 1024 * 1024 - 1);
+    let small = write("small", &tail);
+    assert_eq!(agree(&config(&["needle"]), &small, false, plain), 0);
+    let mut bom = b"\xEF\xBB\xBF".to_vec();
+    bom.extend_from_slice(&big());
+    let path = write("bom", &bom);
+    let mut auto = config(&["needle"]);
+    auto.encoding = neog_common::EncodingMode::Auto;
+    assert_eq!(agree(&auto, &path, false, plain), 0);
+    let mut latin = config(&["needle"]);
+    latin.encoding = neog_common::EncodingMode::Named("latin1".to_owned());
+    assert_eq!(agree(&latin, &path, false, plain), 0);
+    let mut none = config(&["needle"]);
+    none.encoding = neog_common::EncodingMode::None;
+    assert_eq!(agree(&none, &path, false, plain), 1);
+}
+
+#[test]
+fn a_closed_output_stops_every_thread() {
+    let path = write("broken-pipe", &big());
+    let cfg = config(&["a"]);
+    let mut recorder = Recorder::default();
+    let (engine, mut context) = crate::support::worker(&cfg);
+    let mut runner = neog_search::SearchRunner::new(&cfg, &engine).expect("runner");
+    runner.set_file_threads(THREADS);
+    let mut collector = crate::support::Collector {
+        fail_after_flushes: Some(1),
+        ..crate::support::Collector::default()
+    };
+    let target = neog_common::SearchTarget::explicit(&path);
+    let result = context.search_target(&runner, target, &mut recorder, &mut collector);
+    assert!(matches!(result, Err(neog_search::SearchError::BrokenPipe)));
+}
+
+/// `rg 16.0.0` is the reference for what the sequential loop prints, so the chunk search is
+/// checked against it directly, not only against the loop.
+#[test]
+fn a_chunked_file_matches_rg() {
+    if !crate::support::oracle::available() {
+        eprintln!("rg 16.0.0 not on PATH: the chunk search is not compared with it");
+        return;
+    }
+    let data = big();
+    let mut with_nul = data.clone();
+    with_nul[CHUNK + 5] = 0;
+    let sets: [&[&str]; 9] = [
+        &["-e", "needle"],
+        &["-e", "needle", "-e", "xyz"],
+        &["-v", "-e", "needle"],
+        &["-i", "-e", "NEEDLE"],
+        &["-e", "a*"],
+        &["-e", "^"],
+        &["-e", "$"],
+        &["-w", "-e", "needle"],
+        &["-x", "-e", "needle"],
+    ];
+    for (index, args) in sets.iter().enumerate() {
+        for (name, bytes, implicit) in [("clean", &data, false), ("nul", &with_nul, true)] {
+            let label = format!("rg-{index}-{name}");
+            let failure =
+                crate::differential::diff_threads(&label, args, bytes, (implicit, THREADS));
+            assert!(failure.is_none(), "{}", failure.unwrap_or_default());
+        }
+    }
+}

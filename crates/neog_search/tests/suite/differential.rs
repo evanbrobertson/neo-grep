@@ -6,7 +6,7 @@ use std::path::Path;
 use neog_common::{BinaryMode, CaseMode, EncodingMode, LineKind, SearchConfig};
 
 use crate::support::oracle::{self, Line, Report};
-use crate::support::{Run, run_file, scratch};
+use crate::support::{Recorder, Run, run_file_threads, scratch};
 
 /// Builds a config from a subset of `rg` flags.
 pub fn config_from(args: &[&str]) -> SearchConfig {
@@ -109,6 +109,17 @@ pub fn to_report(run: &Run) -> Report {
 
 /// Runs both searchers over `data` and returns a description of the first difference.
 pub fn diff(name: &str, rg_args: &[&str], data: &[u8], implicit: bool) -> Option<String> {
+    diff_threads(name, rg_args, data, (implicit, 1))
+}
+
+/// Like `diff`, with up to `threads` threads allowed to split a large file.
+pub fn diff_threads(
+    name: &str,
+    rg_args: &[&str],
+    data: &[u8],
+    mode: (bool, usize),
+) -> Option<String> {
+    let (implicit, threads) = mode;
     let dir = scratch(name);
     let file = dir.join("f.txt");
     std::fs::write(&file, data).unwrap();
@@ -120,8 +131,7 @@ pub fn diff(name: &str, rg_args: &[&str], data: &[u8], implicit: bool) -> Option
         oracle::run_rg(rg_args, &file)
     };
     let cfg = config_from(rg_args);
-    let mut run = run_file(&cfg, &file, implicit);
-    let _ = &mut run;
+    let run = run_file_threads(&cfg, &file, implicit, (threads, Recorder::default()));
     let mut mine = to_report(&run);
     mine.has_end = report.has_end;
     if !report.has_end {

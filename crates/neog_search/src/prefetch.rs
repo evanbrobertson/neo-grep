@@ -78,7 +78,7 @@ struct Job {
 }
 
 /// Reads until `dst` is full or the file ends. Returns the bytes read.
-fn read_full_at(file: &File, dst: &mut [u8], offset: u64) -> io::Result<usize> {
+pub(crate) fn read_full_at(file: &File, dst: &mut [u8], offset: u64) -> io::Result<usize> {
     use std::os::unix::fs::FileExt;
     let mut done = 0;
     while done < dst.len() {

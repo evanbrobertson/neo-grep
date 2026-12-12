@@ -7,7 +7,7 @@ use crate::core::Core;
 use crate::error::SearchError;
 use crate::lines::{line_end_after, line_start_before};
 
-impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
+impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
     /// Searches the whole lines in `[start, end)`.
     ///
     /// The haystack drops the final line terminator, so `$` and `(?m:^$)` cannot match in

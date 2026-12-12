@@ -112,6 +112,19 @@ pub(crate) struct Feed<'a, 'r> {
     buf_lane: Option<usize>,
     /// The range of the scan buffer known to hold no NUL, from a helper's look at its chunk.
     clean: (usize, usize),
+    /// What the first full read should learn about the file: sizes from which to read ahead
+    /// with helpers or to hand the file to the chunk search.
+    probe: Probe,
+    /// Set by the probe when the file is large enough for the chunk search to take it.
+    split_len: Option<u64>,
+}
+
+/// The sizes at which a file changes how it is read. A file is not asked for its size
+/// unless its first read filled the whole buffer, which a small file never does.
+#[derive(Debug, Clone, Copy)]
+struct Probe {
+    prefetch_bytes: Option<u64>,
+    split_bytes: Option<u64>,
 }
 
 /// The bytes `rg` sees before its second full read of standard input: `std`'s stdin buffers
@@ -165,25 +178,99 @@ impl<'a, 'r> Feed<'a, 'r> {
             raw_pos: 0,
             buf_lane: None,
             clean: (0, 0),
+            probe: Probe {
+                prefetch_bytes: None,
+                split_bytes: None,
+            },
+            split_len: None,
         }
     }
 
-    /// Starts helper threads that read a file of at least `min_bytes` ahead of the search.
-    /// It changes nothing for a reader, a decoded input, or a file that is not regular.
+    /// Reads a file of at least `min_bytes` ahead with helper threads. The size is asked for
+    /// only once the first read has filled the buffer, so a small file costs no `statx`.
     pub fn allow_prefetch(&mut self, min_bytes: u64) {
+        self.probe.prefetch_bytes = Some(min_bytes);
+    }
+
+    /// Offers a regular file of at least `min_bytes` to the chunk search, see `split_file`.
+    pub fn allow_split(&mut self, min_bytes: u64) {
+        self.probe.split_bytes = Some(min_bytes);
+    }
+
+    /// Runs after a first read that filled the buffer: asks for the file size once and
+    /// either offers the file to the chunk search or starts the helper threads.
+    fn probe_size(&mut self) {
+        let Probe {
+            prefetch_bytes,
+            split_bytes,
+        } = self.probe;
         let Source::File(file) = &self.source else {
             return;
         };
-        let first = READ_CHUNK_BYTES as u64;
+        if prefetch_bytes.is_none() && split_bytes.is_none() {
+            return;
+        }
         let Ok(meta) = file.metadata() else {
             return;
         };
+        if self.eof || !meta.is_file() {
+            return;
+        }
         let end = meta.len();
-        if self.eof || !meta.is_file() || end < min_bytes.max(first + 1) {
+        if split_bytes.is_some_and(|min| end >= min) {
+            self.split_len = Some(end);
+            return;
+        }
+        self.arm_prefetch(end);
+    }
+
+    fn arm_prefetch(&mut self, end: u64) {
+        let (Some(min_bytes), Source::File(file)) = (self.probe.prefetch_bytes, &self.source)
+        else {
+            return;
+        };
+        let first = READ_CHUNK_BYTES as u64;
+        if end < min_bytes.max(first + 1) {
             return;
         }
         if let Ok(prefetcher) = Prefetcher::start(file, first, end) {
             self.prefetch = Prefetch::Armed(Box::new(prefetcher));
+        }
+    }
+
+    /// The open file and its size when nothing but the first full read has happened and the
+    /// chunk search may take the file over. The scan buffer then holds the first 256 KiB
+    /// untouched, so a search that declines continues as if nothing was offered.
+    pub fn split_file(&self) -> Option<(&File, u64)> {
+        let len = self.split_len?;
+        let Source::File(file) = &self.source else {
+            return None;
+        };
+        let untouched = self.decoder.is_none()
+            && self.consumed == 0
+            && self.abs_base == 0
+            && self.raw_pos == READ_CHUNK_BYTES as u64
+            && self.filled as u64 == self.raw_pos;
+        untouched.then_some((file, len))
+    }
+
+    /// True when the input is a plain file, not a reader or standard input.
+    pub fn is_file(&self) -> bool {
+        self.source.is_file()
+    }
+
+    /// The chunk search reported the whole file: nothing is left to read.
+    pub fn finish_split(&mut self, len: u64) {
+        self.abs_base = len;
+        self.consumed = 0;
+        self.filled = 0;
+        self.eof = true;
+    }
+
+    /// The chunk search declined the file: read ahead with helpers as a large file would be.
+    pub fn decline_split(&mut self) {
+        if let Some(len) = self.split_len.take() {
+            self.arm_prefetch(len);
         }
     }
 
@@ -480,6 +567,7 @@ impl<'a, 'r> Feed<'a, 'r> {
         self.eof = count == 0 || self.budget_bytes == 0;
         if start == 0 && count == READ_CHUNK_BYTES && self.consumed == 0 {
             advise_sequential(&self.source);
+            self.probe_size();
         }
         Ok(())
     }
@@ -720,6 +808,7 @@ mod tests {
         let source = Source::File(File::open(&path).unwrap());
         let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
         feed.allow_prefetch(1);
+        feed.read_more().unwrap();
         assert!(matches!(feed.prefetch, Prefetch::Armed(_)));
         // The helpers know the size from before the append.
         let grown = numbered_lines(70_000);
@@ -745,6 +834,7 @@ mod tests {
         let source = Source::File(File::open(&path).unwrap());
         let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
         feed.allow_prefetch(1);
+        feed.read_more().unwrap();
         let keep = data.len() / 2;
         std::fs::OpenOptions::new()
             .write(true)

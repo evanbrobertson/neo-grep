@@ -16,6 +16,7 @@
 
 #![deny(unsafe_code)]
 
+mod chunk;
 mod context;
 mod core;
 mod emit;
@@ -29,6 +30,7 @@ mod plan;
 mod prefetch;
 mod runner;
 mod spans;
+mod split;
 
 pub use error::SearchError;
 pub use runner::{ReaderInput, SearchRunner, WorkerContext};

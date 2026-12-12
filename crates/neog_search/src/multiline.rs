@@ -13,7 +13,7 @@ use crate::error::SearchError;
 use crate::feed::Feed;
 use crate::lines::{count_terminators, line_end_after, line_start_before};
 
-impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
+impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
     /// Reads the whole input and searches it as one buffer.
     pub fn run_multiline(&mut self, feed: &mut Feed<'_, '_>) -> Result<(), SearchError> {
         feed.read_all()?;

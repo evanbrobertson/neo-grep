@@ -2,6 +2,7 @@
 //! owns one worker's buffers and searches one file at a time.
 
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use neog_common::{
@@ -15,6 +16,7 @@ use crate::error::SearchError;
 use crate::feed::{Feed, Source};
 use crate::plan::Plan;
 use crate::prefetch::MIN_FILE_BYTES;
+use crate::split::{self, SplitEnv};
 
 /// The immutable setup shared by every worker: the configuration, the compiled pattern, and
 /// the decisions derived from them.
@@ -23,19 +25,40 @@ pub struct SearchRunner<'a> {
     cfg: &'a SearchConfig,
     engine: &'a CompiledEngine,
     plan: Plan,
+    split_files: AtomicU64,
 }
 
 impl<'a> SearchRunner<'a> {
     /// Resolves `cfg` against `engine`. Fails when `-E` names an unknown encoding.
     pub fn new(cfg: &'a SearchConfig, engine: &'a CompiledEngine) -> Result<Self, SearchError> {
         let plan = Plan::new(cfg, engine)?;
-        Ok(Self { cfg, engine, plan })
+        Ok(Self {
+            cfg,
+            engine,
+            plan,
+            split_files: AtomicU64::new(0),
+        })
     }
 
     /// The name of the loop the runner uses once the binary sniff clears a file: `general`,
     /// `exists`, `count-matches`, `count-lines`, or `invert-bulk`.
     pub fn mode_name(&self) -> &'static str {
         self.plan.mode.name()
+    }
+
+    /// Lets a regular file of 2 MiB or more be searched by up to `threads` threads at once,
+    /// split into line-aligned chunks, when the settings allow it (no context, `-m`, `-U`,
+    /// decoding, and the like) and the result is the sequential one. One thread, the
+    /// default, never starts another. The count is clamped to `1..=MAX_WORKERS`.
+    pub fn set_file_threads(&mut self, threads: usize) {
+        let clamped = threads.clamp(1, neog_common::limits::MAX_WORKERS);
+        self.plan.file_threads = u16::try_from(clamped).unwrap_or(u16::MAX);
+    }
+
+    /// How many files the runner has searched in chunks on several threads. A file that was
+    /// offered and declined does not count.
+    pub fn split_files(&self) -> u64 {
+        self.split_files.load(Ordering::Relaxed)
     }
 
     /// The configuration the runner was built from.
@@ -69,6 +92,7 @@ pub struct WorkerContext {
 /// Borrows everything one file search needs, so the monomorphized loop takes few arguments.
 pub(crate) struct Job<'a, E, P, O> {
     pub plan: &'a Plan,
+    pub split_env: SplitEnv<'a>,
     pub engine: &'a E,
     pub scratch: &'a mut SearchScratch,
     pub io: &'a mut IoArena,
@@ -147,6 +171,10 @@ impl WorkerContext {
                 run_with_lines(
                     Job {
                         plan,
+                        split_env: SplitEnv {
+                            compiled: runner.engine,
+                            files: &runner.split_files,
+                        },
                         engine: $engine,
                         scratch,
                         io,
@@ -195,7 +223,7 @@ fn finish_empty<P: PrinterSink, O: OutputSink>(
 }
 
 /// Picks the line-counting variant once, so the loop never tests it.
-fn run_with_lines<E: EngineOps, P: PrinterSink, O: OutputSink>(
+fn run_with_lines<E: EngineOps + Sync, P: PrinterSink, O: OutputSink>(
     job: Job<'_, E, P, O>,
     source: Source<'_>,
     meta: FileMeta,
@@ -221,12 +249,13 @@ pub(crate) fn search_file_inner<E, P, O, const COUNT_LINES: bool>(
     meta: FileMeta,
 ) -> Result<FileStats, SearchError>
 where
-    E: EngineOps,
+    E: EngineOps + Sync,
     P: PrinterSink,
     O: OutputSink,
 {
     let Job {
         plan,
+        split_env,
         engine,
         scratch,
         io,
@@ -264,7 +293,11 @@ where
     } else if plan.can_prefetch() {
         feed.allow_prefetch(MIN_FILE_BYTES);
     }
+    if plan.splits_files() {
+        feed.allow_split(split::MIN_FILE_BYTES);
+    }
     let mut core = Core::<E, P, O, COUNT_LINES>::new(plan, engine, scratch, out, (printer, sink));
+    core.split_env = Some(split_env);
     core.st.binary_mode = if plan.null_data() {
         BinaryMode::Text
     } else {

@@ -11,7 +11,7 @@ use crate::emit::{Line, Role};
 use crate::error::SearchError;
 use crate::lines::{count_terminators, line_end_after, preceding_lines};
 
-impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
+impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
     /// Outputs a sunk line `[start, end)`, with the context before it, and updates `-m`.
     /// `first` is the first match in the line, `None` under `-v`.
     pub fn emit_sunk(

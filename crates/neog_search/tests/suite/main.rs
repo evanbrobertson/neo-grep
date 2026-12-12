@@ -10,4 +10,6 @@ mod fastpaths;
 #[cfg(test)]
 mod prefetch;
 #[cfg(test)]
+mod split;
+#[cfg(test)]
 mod support;

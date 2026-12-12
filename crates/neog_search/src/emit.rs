@@ -123,7 +123,7 @@ fn chunk_flags(continued: bool, last: bool, crlf_terminated: bool) -> u8 {
     flags
 }
 
-impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
+impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
     /// Counts line terminators up to `start` and returns the number of the line there.
     pub fn line_number_at(&mut self, buf: &[u8], start: usize) -> Option<u64> {
         if !C {
