@@ -586,6 +586,32 @@ impl PrinterSink for StandardPrinter {
         true
     }
 
+    fn plain_chunk_prefix(&mut self) -> Option<&[u8]> {
+        let cfg = &*self.cfg;
+        let plain = cfg.plain_body
+            && !cfg.line_number
+            && !cfg.stats
+            && !cfg.heading
+            && cfg.path_terminator.is_none()
+            && !self.writes_separator
+            && !self.block_output;
+        if !plain || self.file.binary.is_some() || self.pending.active {
+            return None;
+        }
+        if !self.path.is_present() {
+            return Some(&[]);
+        }
+        self.ensure_path_ready();
+        self.path.join_field(&self.cfg.field_match);
+        Some(self.path.joined())
+    }
+
+    fn account_direct_bytes(&mut self, bytes: u64) {
+        self.file.written = true;
+        self.ever_written = true;
+        self.file.bytes = self.file.bytes.saturating_add(bytes);
+    }
+
     fn end_file(
         &mut self,
         binary_offset: Option<FileOffset>,
@@ -738,5 +764,183 @@ mod tests {
             "no printer buffer moved or grew"
         );
         assert_eq!((out.as_ptr(), out.capacity()), (out_ptr, out_capacity));
+    }
+
+    fn whole_line(line: &'static [u8], number: u64) -> MatchLineView<'static> {
+        MatchLineView {
+            line,
+            line_number: NonZeroU64::new(number),
+            absolute_offset_bytes: FileOffset(number * 4),
+            first_span: None,
+            extra_spans: &[],
+            flags: LINE_FLAG_FINAL,
+        }
+    }
+
+    /// A printer that has taken its file separator away, as the output does, and began a file.
+    fn begun(config: &PrinterConfig, path: &str) -> StandardPrinter {
+        let mut printer = StandardPrinter::new(config, &ContextConfig::default());
+        printer.take_file_separator();
+        let target = SearchTarget::explicit(Path::new(path));
+        printer.begin_file(&target, &mut Vec::new());
+        printer
+    }
+
+    #[test]
+    fn the_chunk_prefix_is_what_a_plain_line_starts_with() {
+        let bare = PrinterConfig::default();
+        assert_eq!(
+            begun(&bare, "dir/f.txt").plain_chunk_prefix(),
+            Some(&b""[..])
+        );
+        let named = PrinterConfig {
+            with_filename: true,
+            ..PrinterConfig::default()
+        };
+        assert_eq!(
+            begun(&named, "dir/f.txt").plain_chunk_prefix(),
+            Some(&b"dir/f.txt:"[..])
+        );
+        let separated = PrinterConfig {
+            with_filename: true,
+            field_match_separator: b"=>".to_vec(),
+            path_separator: Some(b'\\'),
+            ..PrinterConfig::default()
+        };
+        assert_eq!(
+            begun(&separated, "dir/f.txt").plain_chunk_prefix(),
+            Some(&b"dir\\f.txt=>"[..])
+        );
+    }
+
+    #[test]
+    fn a_decorated_line_has_no_chunk_prefix() {
+        let base = PrinterConfig {
+            with_filename: true,
+            ..PrinterConfig::default()
+        };
+        let variants = [
+            PrinterConfig {
+                line_number: true,
+                ..base.clone()
+            },
+            PrinterConfig {
+                heading: true,
+                ..base.clone()
+            },
+            PrinterConfig {
+                column: true,
+                ..base.clone()
+            },
+            PrinterConfig {
+                byte_offset: true,
+                ..base.clone()
+            },
+            PrinterConfig {
+                only_matching: true,
+                ..base.clone()
+            },
+            PrinterConfig {
+                trim_ascii: true,
+                ..base.clone()
+            },
+            PrinterConfig {
+                max_columns: Some(10),
+                ..base.clone()
+            },
+            PrinterConfig {
+                stats: true,
+                ..base.clone()
+            },
+            PrinterConfig {
+                null_path_separator: true,
+                ..base.clone()
+            },
+            PrinterConfig {
+                color_choice: ColorChoice::Always,
+                ..base.clone()
+            },
+            PrinterConfig {
+                replacement: Some(ReplacementTemplate::parse(b"<$0>")),
+                ..base.clone()
+            },
+            PrinterConfig {
+                vimgrep: true,
+                ..base
+            },
+        ];
+        for (index, config) in variants.iter().enumerate() {
+            assert_eq!(begun(config, "f").plain_chunk_prefix(), None, "{index}");
+        }
+    }
+
+    #[test]
+    fn a_block_output_or_a_separator_has_no_chunk_prefix() {
+        let config = PrinterConfig {
+            context_separator: Some(b"--".to_vec()),
+            ..PrinterConfig::default()
+        };
+        let context = ContextConfig {
+            before: 1,
+            ..ContextConfig::default()
+        };
+        let mut printer = StandardPrinter::new(&config, &context);
+        printer.begin_file(&SearchTarget::explicit(Path::new("f")), &mut Vec::new());
+        assert_eq!(printer.plain_chunk_prefix(), None, "writes the separator");
+        let mut printer = begun(&PrinterConfig::default(), "f");
+        printer.set_block_output(true);
+        assert_eq!(printer.plain_chunk_prefix(), None, "block output");
+    }
+
+    /// What a printer writes for these lines of one file, with or without the prefix call.
+    fn printed(config: &PrinterConfig, ask_first: bool, direct_bytes: Option<&[u8]>) -> Vec<u8> {
+        let mut printer = begun(config, "dir/f.txt");
+        let mut out = Vec::new();
+        if ask_first {
+            assert!(printer.plain_chunk_prefix().is_some());
+        }
+        if let Some(bytes) = direct_bytes {
+            out.extend_from_slice(bytes);
+            printer.account_direct_bytes(bytes.len() as u64);
+        } else {
+            let captures = CaptureSlots::new(1);
+            for (index, line) in [&b"foo\n"[..], b"bar", b"baz\r\n"].iter().enumerate() {
+                let view = MatchLineView {
+                    line,
+                    ..whole_line(b"", index as u64 + 1)
+                };
+                printer.write_match_line(&view, &captures, &mut out);
+            }
+        }
+        printer.end_file(None, &FileStats::started(), &mut out);
+        assert_eq!(
+            printer.bytes_printed(),
+            out.len() as u64,
+            "the printer counts what was written for it"
+        );
+        out
+    }
+
+    #[test]
+    fn asking_for_the_prefix_leaves_the_printer_as_it_was() {
+        let config = PrinterConfig {
+            with_filename: true,
+            ..PrinterConfig::default()
+        };
+        assert_eq!(printed(&config, true, None), printed(&config, false, None));
+    }
+
+    #[test]
+    fn direct_bytes_count_as_the_printers_output() {
+        let config = PrinterConfig {
+            with_filename: true,
+            ..PrinterConfig::default()
+        };
+        let sequential = printed(&config, false, None);
+        assert_eq!(
+            sequential,
+            b"dir/f.txt:foo\ndir/f.txt:bar\ndir/f.txt:baz\r\n"
+        );
+        assert_eq!(printed(&config, true, Some(&sequential)), sequential);
     }
 }
