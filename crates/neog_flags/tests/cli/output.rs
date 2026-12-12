@@ -50,6 +50,18 @@ fn count_modes_adjust_to_other_flags() {
         mode_of(&["-c", "-v"]),
         OutputMode::Summary(SummaryKind::Count)
     );
+    for flags in [
+        ["-c", "-v", "-o"],
+        ["-o", "-v", "-c"],
+        ["-v", "--count-matches", "-o"],
+        ["-o", "--count-matches", "-v"],
+    ] {
+        assert_eq!(
+            mode_of(&flags),
+            OutputMode::Summary(SummaryKind::Count),
+            "{flags:?}"
+        );
+    }
     assert_eq!(
         mode_of(&["-q", "-c"]),
         OutputMode::Summary(SummaryKind::Quiet)
@@ -86,6 +98,17 @@ fn replacement_needs_captures_only_when_it_uses_them() {
     assert!(!parse(&["-r", "plain", "x"]).search.need_captures);
     assert!(!parse(&["-r", "$$1", "x"]).search.need_captures);
     assert!(!parse(&["-r", "$1", "-c", "x"]).search.need_captures);
+    for mode in ["--json", "--stats"] {
+        assert!(
+            parse(&["-r", "<$1>", mode, "x"]).search.need_captures,
+            "{mode}"
+        );
+    }
+    assert!(
+        !parse(&["-r", "<$1>", "--json", "-c", "x"])
+            .search
+            .need_captures
+    );
     assert!(!parse(&["x"]).search.need_captures && parse(&["x"]).printer.replacement.is_none());
 }
 

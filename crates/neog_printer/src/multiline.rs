@@ -44,11 +44,7 @@ impl StandardPrinter {
     /// Prints a multi-line block in the configured shape.
     pub(crate) fn emit_multi(&mut self, meta: &Meta, view: &LineView<'_>, out: &mut Vec<u8>) {
         assert!(meta.multi, "emit_multi is for blocks");
-        assert!(
-            view.bytes.contains(&self.cfg.term.byte),
-            "a block has a terminator"
-        );
-        let before = out.len();
+        assert!(self.cfg.block_output, "only block output has blocks");
         if view.spans.is_empty() {
             self.multi_plain(meta, view, out);
         } else if self.cfg.only_matching {
@@ -58,7 +54,6 @@ impl StandardPrinter {
         } else {
             self.multi_default(meta, view, out);
         }
-        assert!(out.len() > before, "a block writes at least one line");
     }
 
     /// Lines of a block with no match of their own: each prints plain.
@@ -79,7 +74,7 @@ impl StandardPrinter {
             count += 1;
         }
         assert_eq!(from, view.bytes.len(), "every line of the block printed");
-        assert!(count >= 2, "a block has several lines");
+        assert!(count > 0 || view.bytes.is_empty(), "a block has a line");
     }
 
     /// Every line of the block, with the matches coloured and the column of the first match.
@@ -103,7 +98,11 @@ impl StandardPrinter {
         }
         assert_eq!(from, view.bytes.len(), "every line of the block printed");
         assert!(
-            count >= 2 && reach <= view.spans.len(),
+            count > 0 || view.bytes.is_empty(),
+            "a block has a line unless a replacement emptied it"
+        );
+        assert!(
+            reach <= view.spans.len(),
             "the span cursor stays in the list"
         );
     }
@@ -178,7 +177,6 @@ impl StandardPrinter {
             !view.spans.is_empty(),
             "--vimgrep prints matches, so there is one"
         );
-        let before = out.len();
         for index in 0..view.spans.len() {
             let (match_start, match_end) = view.spans.bounds(index);
             let (mut from, mut count) = (0, 0_u64);
@@ -202,7 +200,6 @@ impl StandardPrinter {
                 }
             }
         }
-        assert!(out.len() > before, "a match writes at least its first line");
     }
 
     /// Writes one line of a block for a single match. Returns true once the line is out.

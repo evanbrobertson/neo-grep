@@ -76,11 +76,12 @@ fn adjust_mode(low: &mut LowArgs) {
     }
     let invert = low.search.invert_match;
     let only_matching = low.printer.only_matching;
-    low.mode = match low.mode {
-        Mode::Search(SearchMode::CountMatches) if invert => Mode::Search(SearchMode::Count),
-        Mode::Search(SearchMode::Count) if only_matching => Mode::Search(SearchMode::CountMatches),
-        other => other,
-    };
+    if low.mode == Mode::Search(SearchMode::Count) && only_matching {
+        low.mode = Mode::Search(SearchMode::CountMatches);
+    }
+    if low.mode == Mode::Search(SearchMode::CountMatches) && invert {
+        low.mode = Mode::Search(SearchMode::Count);
+    }
     let counting = matches!(
         low.mode,
         Mode::Search(SearchMode::Count | SearchMode::CountMatches)
@@ -304,7 +305,7 @@ fn build_search(low: &mut LowArgs, inputs: Inputs, printer: &PrinterConfig) -> S
         OutputMode::Json => true,
         OutputMode::Summary(_) => false,
     };
-    search.need_captures = printer.output_mode == OutputMode::Standard
+    search.need_captures = !matches!(printer.output_mode, OutputMode::Summary(_))
         && printer
             .replacement
             .as_ref()

@@ -560,3 +560,97 @@ fn stdin_from_a_file_is_searched_in_the_reads_rg_makes() {
     let first = 8177 + "binary file matches (found \"\\0\" byte around offset 40001)\n".len();
     assert_eq!(output.stdout.len(), first);
 }
+
+#[test]
+fn crlf_keeps_the_terminator_of_an_lf_input_on_every_printed_line() {
+    let tree = Tree::new("crlf_lf");
+    tree.write("lf2.txt", b"xa\nya\nza\n");
+    let run = tree.run(&["--crlf", "a", "lf2.txt"]);
+    assert_eq!((run.out().as_str(), run.code), ("xa\nya\nza\n", 0));
+    let run = tree.run(&["--crlf", "-c", "a", "lf2.txt"]);
+    assert_eq!(run.out(), "3\r\n");
+    tree.write("mixed.txt", b"xa\r\nya\nza\r\n");
+    let run = tree.run(&["--crlf", "a", "mixed.txt"]);
+    assert_eq!(run.out(), "xa\r\nya\nza\r\n");
+}
+
+#[test]
+fn a_replacement_that_changes_the_line_count_of_a_block_prints_the_lines_it_has() {
+    let tree = Tree::new("block_replace");
+    tree.write("p.txt", b"foo1\nbar1\n")
+        .write("q.txt", b"a\nb\nc\nd\n");
+    let run = tree.run(&["-U", "foo1\\nbar", "-r", "X", "p.txt"]);
+    assert_eq!((run.out().as_str(), run.code), ("X1\n", 0));
+    let run = tree.run(&["-U", "a\\nb", "-r", "X", "-A1", "q.txt"]);
+    assert_eq!(run.out(), "X\nc\n");
+    let more = ["-U", "-n", "-b", "--column", "a\\nb", "-r", "X\nY", "q.txt"];
+    assert_eq!(tree.run(&more).out(), "1:1:0:X\n2:1:2:Y\n");
+    let colour = ["-U", "--color=always", "-n", "a\\nb", "-r", "X\nY", "q.txt"];
+    let expected = "\x1b[0m\x1b[32m1\x1b[0m:\x1b[0m\x1b[1m\x1b[31mX\x1b[0m\n\
+                    \x1b[0m\x1b[32m2\x1b[0m:\x1b[0m\x1b[1m\x1b[31mY\x1b[0m\n";
+    assert_eq!(tree.run(&colour).out(), expected);
+    let emptied = tree.run(&["-U", "a\\nb\\n", "-r", "", "q.txt"]);
+    assert_eq!((emptied.out().as_str(), emptied.code), ("", 0));
+    let vim = tree.run(&["-U", "--vimgrep", "a\\nb\\n", "-r", "", "q.txt"]);
+    assert_eq!(vim.out(), "");
+}
+
+#[test]
+fn count_with_only_matching_and_invert_counts_the_lines_that_do_not_match() {
+    let tree = Tree::new("count_o_v");
+    tree.write("q.txt", b"a\nb\nc\nd\n");
+    for flags in [["-c", "-v", "-o"], ["-o", "-v", "-c"]] {
+        let mut args = flags.to_vec();
+        args.extend(["a", "q.txt"]);
+        let run = tree.run(&args);
+        assert_eq!((run.out().as_str(), run.code), ("3\n", 0), "{flags:?}");
+    }
+    let run = tree.run(&["--count-matches", "-v", "-o", "a", "q.txt"]);
+    assert_eq!(run.out(), "3\n");
+}
+
+#[test]
+fn json_replacement_fills_in_capture_groups() {
+    let tree = Tree::new("json_captures");
+    tree.write("m.txt", b"foo1\nbar1\n");
+    let numbered = tree
+        .run(&["--json", "-r", "<$1>", "(foo)\\d", "m.txt"])
+        .out();
+    assert!(
+        numbered.contains("\"replacement\":{\"text\":\"<foo>\"}"),
+        "{numbered}"
+    );
+    let named = tree
+        .run(&["--json", "-r", "<${w}>", "(?P<w>bar)\\d", "m.txt"])
+        .out();
+    assert!(
+        named.contains("\"replacement\":{\"text\":\"<bar>\"}"),
+        "{named}"
+    );
+}
+
+#[test]
+fn quiet_with_stats_searches_every_file() {
+    let tree = Tree::new("quiet_stats");
+    tree.write("f1", b"a\n").write("f2", b"a\n");
+    let run = tree.run(&["-j1", "-q", "--stats", "a", "f1", "f2"]);
+    let head = "\n2 matches\n2 matched lines\n2 files contained matches\n2 files searched\n\
+                0 bytes printed\n4 bytes searched\n";
+    assert!(run.out().starts_with(head), "{}", run.out());
+    assert_eq!(run.code, 0);
+    let quick = tree.run(&["-j1", "-q", "a", "f1", "f2"]);
+    assert_eq!((quick.out().as_str(), quick.code), ("", 0));
+}
+
+#[test]
+fn multiline_only_matching_drops_empty_matches_that_the_line_path_prints() {
+    let tree = Tree::new("block_empty");
+    tree.write("m.txt", b"a\n\nb\n");
+    for pattern in ["^$", "$"] {
+        let run = tree.run(&["-U", "-o", pattern, "m.txt"]);
+        assert_eq!((run.out().as_str(), run.code), ("", 0), "{pattern}");
+    }
+    // A pattern without an anchor that cannot span lines takes the line path, as in `rg`.
+    assert_eq!(tree.run(&["-U", "-o", "a*", "m.txt"]).out(), "a\n\n\n\n");
+    assert_eq!(tree.run(&["-o", "^$", "m.txt"]).out(), "\n");
+}

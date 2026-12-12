@@ -72,6 +72,14 @@ impl Printer {
         }
     }
 
+    /// Prints every matching block line by line, which `rg` does under `-U` when the pattern
+    /// can match a line terminator or holds an anchor. Only the standard printer cares.
+    pub fn set_block_output(&mut self, on: bool) {
+        if let Self::Standard(printer) = self {
+            printer.set_block_output(on);
+        }
+    }
+
     /// Sets the instant that "seconds total" and `elapsed_total` count from.
     pub fn set_run_start(&mut self, started: Instant) {
         match self {

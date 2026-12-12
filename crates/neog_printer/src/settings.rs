@@ -132,6 +132,9 @@ pub struct Settings {
     pub stats: bool,
     /// `--include-zero`.
     pub include_zero: bool,
+    /// Every matching block prints line by line, as `rg` does under `-U` for a pattern that
+    /// can span lines or holds an anchor. Set by `StandardPrinter::set_block_output`.
+    pub block_output: bool,
     /// Hyperlinks, when enabled and colour is on.
     pub link: Option<LinkConfig>,
     /// The configured binary mode, before the per-file default applies.
@@ -195,6 +198,7 @@ impl Settings {
                 && !config.trim_ascii,
             stats: config.stats,
             include_zero: config.include_zero,
+            block_output: false,
             link,
             binary_mode: config.binary_mode,
         };

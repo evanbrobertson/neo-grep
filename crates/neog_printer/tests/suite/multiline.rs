@@ -3,11 +3,11 @@
 use neog_common::{
     ByteOffset, CaptureSlots, ContextConfig, FileOffset, FileStats, LINE_FLAG_FINAL, LineKind,
     LineMatchRecord, LineNumber, MatchBatchView, MatchSpan, OutputMode, PrinterConfig, PrinterSink,
-    SearchStats, SearchTarget, SummaryKind,
+    ReplacementTemplate, SearchStats, SearchTarget, SummaryKind,
 };
 use neog_printer::{JsonPrinter, StandardPrinter, SummaryPrinter};
 
-use crate::fixtures::{M, ML};
+use crate::fixtures::{E, M, ML};
 use crate::harness::{assert_bytes_eq, golden, normalize_times, to_u32, to_u64};
 
 /// A block of lines that one match covers: the offset and length of the block in the file, its
@@ -39,6 +39,14 @@ const M_BLOCKS: &[Block] = &[Block {
     len: 4,
     line: 1,
     spans: &[(0, 3)],
+}];
+
+/// The empty line of `e.txt`, which `^$` matches with an empty span.
+const E_BLOCKS: &[Block] = &[Block {
+    offset: 2,
+    len: 1,
+    line: 2,
+    spans: &[(0, 0)],
 }];
 
 /// How the searcher counts a block: a pattern that can span lines counts its matches for
@@ -114,8 +122,11 @@ fn standard(name: &str, args: &[&str], edit: impl FnOnce(&mut PrinterConfig)) {
     let mut config = PrinterConfig::default();
     edit(&mut config);
     let mut printer = StandardPrinter::new(&config, &ContextConfig::default());
+    printer.set_block_output(true);
     let (file, bytes, blocks) = if args.contains(&"m.txt") {
         ("m.txt", M, M_BLOCKS)
+    } else if args.contains(&"e.txt") {
+        ("e.txt", E, E_BLOCKS)
     } else {
         ("ml.txt", ML, ML_BLOCKS)
     };
@@ -272,4 +283,90 @@ fn summary_counts_a_block_once() {
     let actual = drive_counting(&mut printer, (M, M_BLOCKS), ("m.txt", Counted::Matches));
     let expected = golden("ml_count", &["-U", "-c", "a\\nb", "m.txt"], None);
     assert_bytes_eq(&actual, &expected, "ml_count");
+}
+
+fn replacing(config: &mut PrinterConfig, template: &[u8]) {
+    config.line_number = true;
+    config.replacement = Some(ReplacementTemplate::parse(template));
+}
+
+#[test]
+fn a_replacement_that_shortens_a_block_prints_the_lines_it_has() {
+    standard(
+        "ml_replace_fewer",
+        &["-U", "-n", "-r", "X", PATTERN, "ml.txt"],
+        |c| replacing(c, b"X"),
+    );
+    standard(
+        "ml_replace_empty",
+        &["-U", "-n", "-r", "", PATTERN, "ml.txt"],
+        |c| replacing(c, b""),
+    );
+}
+
+#[test]
+fn a_replacement_that_lengthens_a_block_prints_the_lines_it_has() {
+    standard(
+        "ml_replace_more",
+        &[
+            "-U", "-n", "-b", "--column", "-r", "X\nY\nZ", PATTERN, "ml.txt",
+        ],
+        |c| {
+            replacing(c, b"X\nY\nZ");
+            c.byte_offset = true;
+            c.column = true;
+        },
+    );
+    standard(
+        "ml_replace_more_color",
+        &[
+            "-U",
+            "--color=always",
+            "-n",
+            "-r",
+            "X\nY",
+            PATTERN,
+            "ml.txt",
+        ],
+        |c| {
+            replacing(c, b"X\nY");
+            c.color_choice = neog_common::ColorChoice::Always;
+        },
+    );
+}
+
+#[test]
+fn a_replacement_is_split_for_only_matching_and_vimgrep() {
+    standard(
+        "ml_replace_only_matching",
+        &["-U", "-n", "-o", "-r", "X\nY", PATTERN, "ml.txt"],
+        |c| {
+            replacing(c, b"X\nY");
+            c.only_matching = true;
+        },
+    );
+    standard(
+        "ml_replace_vimgrep",
+        &["-U", "--vimgrep", "-r", "X\nY", PATTERN, "ml.txt"],
+        |c| {
+            replacing(c, b"X\nY");
+            c.vimgrep = true;
+            c.column = true;
+            c.with_filename = true;
+        },
+    );
+}
+
+#[test]
+fn only_matching_skips_an_empty_match_in_a_block() {
+    standard(
+        "ml_only_matching_empty",
+        &["-U", "-o", "^$", "e.txt"],
+        |c| {
+            c.only_matching = true;
+        },
+    );
+    standard("ml_plain_empty_line", &["-U", "-n", "^$", "e.txt"], |c| {
+        c.line_number = true;
+    });
 }

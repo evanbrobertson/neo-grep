@@ -445,6 +445,25 @@ parity!(
     ctx_cfg(|c| c.color_choice = ColorChoice::Always)
 );
 
+parity!(
+    std_crlf_on_lf_input,
+    ["--crlf", "foo", "a.txt"],
+    [a()],
+    find(|_| {}),
+    cfg(|c| c.crlf = true)
+);
+parity!(
+    std_crlf_on_lf_input_numbers,
+    ["--crlf", "-n", "foo", "a.txt", "b.txt"],
+    [a(), b()],
+    find(|_| {}),
+    cfg(|c| {
+        c.crlf = true;
+        c.with_filename = true;
+        c.line_number = true;
+    })
+);
+
 fn vim(c: &mut PrinterConfig) {
     c.vimgrep = true;
     c.column = true;
