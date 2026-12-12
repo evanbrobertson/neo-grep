@@ -99,6 +99,9 @@ pub(crate) struct Shared<'a> {
     /// Workers read small files in batches through `io_uring` and hand the bytes to the visitor.
     #[cfg(all(target_os = "linux", feature = "io-uring"))]
     pub(crate) prefetch: bool,
+    /// Whether the workers' rings pay, settled by the first worker that tries one.
+    #[cfg(all(target_os = "linux", feature = "io-uring"))]
+    pub(crate) verdict: crate::prefetch::Verdict,
 }
 
 impl<'a> Shared<'a> {
@@ -117,6 +120,8 @@ impl<'a> Shared<'a> {
             sequential,
             #[cfg(all(target_os = "linux", feature = "io-uring"))]
             prefetch: false,
+            #[cfg(all(target_os = "linux", feature = "io-uring"))]
+            verdict: crate::prefetch::Verdict::new(crate::prefetch::Readahead::Auto),
         }
     }
 

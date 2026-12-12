@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use rustix::fs::inotify;
 
 use super::support::{Tree, config};
-use crate::{Prefetched, walk_parallel_prefetch};
+use crate::{Prefetched, Readahead, walk_parallel_prefetch};
 use neog_common::{ErrorSink, SearchTarget, WalkControl};
 
 const ROOTS: [&str; 2] = ["a", "b"];
@@ -58,7 +58,7 @@ enum Via {
 /// Walks `tree` and reads every visited file the way `neog` does: the bytes the walk read, then
 /// the rest of an open file, or the whole file from its path. Returns each file's path under the
 /// tree, how its bytes came, and the bytes.
-fn walk(tree: &Tree) -> Vec<(String, Via, Vec<u8>)> {
+fn walk(tree: &Tree, readahead: Readahead) -> Vec<(String, Via, Vec<u8>)> {
     let mut cfg = config(tree);
     cfg.paths = ROOTS.iter().map(|root| tree.path(root)).collect();
     cfg.threads = 2;
@@ -91,7 +91,7 @@ fn walk(tree: &Tree) -> Vec<(String, Via, Vec<u8>)> {
         seen.lock().unwrap().push((name, via, bytes));
         WalkControl::Continue
     };
-    walk_parallel_prefetch(&cfg, &sink, |_| (), visit);
+    walk_parallel_prefetch(&cfg, &sink, readahead, |_| (), visit);
     assert!(!sink.has_nonfatal_error());
     let mut seen = seen.into_inner().unwrap();
     seen.sort();
@@ -101,7 +101,7 @@ fn walk(tree: &Tree) -> Vec<(String, Via, Vec<u8>)> {
 #[test]
 fn every_batched_file_has_its_own_path_and_bytes() {
     let tree = busy_tree();
-    let seen = walk(&tree);
+    let seen = walk(&tree, Readahead::Always);
     assert_eq!(seen.len(), 2 * 142);
     let batched = seen
         .iter()
@@ -158,7 +158,7 @@ fn a_file_over_the_buffer_is_opened_once_and_read_in_full() {
         directories.extend((0..2).map(|index| tree.path(&format!("{root}/d{index}"))));
     }
     let opens = OpenCounter::watching(&directories);
-    let seen = walk(&tree);
+    let seen = walk(&tree, Readahead::Always);
     let opened = opens.counts();
     // Both roots hold a `big` file and the same names: each name is opened once per root.
     for (name, via, bytes) in &seen {
@@ -178,4 +178,14 @@ fn a_file_over_the_buffer_is_opened_once_and_read_in_full() {
         heads == 0 || heads == 2,
         "the two big files hand out their open file, not {heads}"
     );
+}
+
+#[test]
+fn a_walk_that_times_the_ring_still_visits_every_file_with_its_bytes() {
+    let tree = busy_tree();
+    let seen = walk(&tree, Readahead::Auto);
+    assert_eq!(seen.len(), 2 * 142);
+    for (name, _, bytes) in &seen {
+        assert_eq!(bytes, &std::fs::read(tree.path(name)).unwrap(), "{name}");
+    }
 }

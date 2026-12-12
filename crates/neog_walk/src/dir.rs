@@ -570,7 +570,7 @@ impl<B: Backend, E: Emit> DirCx<'_, B, E> {
         // A full batch flushes in the middle of an entry, whose name is on the path.
         self.scratch.pop_to(self.base_len);
         self.pushed = false;
-        prefetch.read(dir, self.entries, self.use_noatime);
+        prefetch.read(dir, self.entries, self.use_noatime, &self.shared.verdict);
         for slot in 0..prefetch.len() {
             let index = prefetch.index(slot);
             let read = match prefetch.found(slot) {

@@ -37,6 +37,10 @@ use neog_ignore::IgnoreRoot;
 
 pub use neog_ignore::{IgnoreEnv, IgnoreError};
 
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+pub use crate::prefetch::Readahead;
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+use crate::prefetch::Verdict;
 use crate::roots::collect_roots;
 use crate::shared::{Reports, Shared};
 
@@ -82,6 +86,8 @@ pub fn walk_with_env<W, M, V>(
         reports: Reports::from(error_sink),
         env,
         prefetch: false,
+        #[cfg(all(target_os = "linux", feature = "io-uring"))]
+        readahead: Readahead::Auto,
     };
     walk_reports(&setup, make_worker, ignoring_bytes(visit));
 }
@@ -129,6 +135,8 @@ pub fn walk_held<W, M, V>(
         reports: Reports::held(error_sink, held),
         env: &IgnoreEnv::from_process(),
         prefetch: false,
+        #[cfg(all(target_os = "linux", feature = "io-uring"))]
+        readahead: Readahead::Auto,
     };
     walk_reports(&setup, make_worker, ignoring_bytes(visit));
 }
@@ -139,11 +147,13 @@ pub fn walk_held<W, M, V>(
 /// batches through `io_uring` and passes the whole file, or the first bytes of a larger one
 /// with the open file positioned after them. The visitor gets `None` and an ordinary target for
 /// everything else: unreadable files, explicit paths, and every file of a `--sort` or
-/// single-thread walk. When the system refuses `io_uring`, it is always `None`.
+/// single-thread walk. When the system refuses `io_uring`, or `readahead` finds that it does
+/// not pay, it is always `None`.
 #[cfg(all(target_os = "linux", feature = "io-uring"))]
 pub fn walk_parallel_prefetch<W, M, V>(
     cfg: &WalkConfig,
     error_sink: &ErrorSink,
+    readahead: Readahead,
     make_worker: M,
     visit: V,
 ) where
@@ -155,6 +165,7 @@ pub fn walk_parallel_prefetch<W, M, V>(
         reports: Reports::from(error_sink),
         env: &IgnoreEnv::from_process(),
         prefetch: true,
+        readahead,
     };
     walk_reports(&setup, make_worker, visit);
 }
@@ -166,6 +177,9 @@ struct Setup<'a> {
     env: &'a IgnoreEnv,
     /// Workers read small files ahead. Only a build with `io-uring` asks for it.
     prefetch: bool,
+    /// When they use the ring to do so.
+    #[cfg(all(target_os = "linux", feature = "io-uring"))]
+    readahead: Readahead,
 }
 
 fn walk_reports<W, M, V>(setup: &Setup<'_>, make_worker: M, visit: V)
@@ -178,6 +192,8 @@ where
         reports,
         env,
         prefetch,
+        #[cfg(all(target_os = "linux", feature = "io-uring"))]
+        readahead,
     } = *setup;
     let ignore = match IgnoreRoot::new(cfg, env) {
         Ok(ignore) => ignore,
@@ -193,7 +209,8 @@ where
     #[cfg(all(target_os = "linux", feature = "io-uring"))]
     let shared = {
         let mut shared = Shared::new(cfg, reports, ignore);
-        shared.prefetch = prefetch;
+        shared.prefetch = prefetch && !cfg.files_only;
+        shared.verdict = Verdict::new(readahead);
         shared
     };
     #[cfg(not(all(target_os = "linux", feature = "io-uring")))]
