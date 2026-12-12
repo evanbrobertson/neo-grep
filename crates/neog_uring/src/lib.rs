@@ -2,7 +2,7 @@
 //!
 //! One [`UringBatcher`] opens and reads up to [`SLOTS`] files in a single `io_uring_enter` call.
 //! Each file is a chain of two linked requests: `openat` into a registered file slot, and
-//! `read_fixed` into a registered buffer. A file that fills its buffer is turned into an
+//! `read` into the batcher's buffer for that file. A file that fills its buffer is turned into an
 //! ordinary descriptor, so the caller reads the rest of it without opening it again.
 //!
 //! This crate holds the only `unsafe` code of the workspace, and all of it sits in `ring.rs`.
@@ -17,4 +17,4 @@
 mod ring;
 
 #[cfg(target_os = "linux")]
-pub use ring::{BUF_BYTES, MAX_SLOTS, MIN_BUF_BYTES, Outcome, SLOTS, UringBatcher, buf_bytes_for};
+pub use ring::{BUF_BYTES, MAX_SLOTS, Outcome, SLOTS, UringBatcher};

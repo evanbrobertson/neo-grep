@@ -11,7 +11,7 @@ use std::ffi::CStr;
 use std::fs::File;
 use std::os::fd::BorrowedFd;
 
-use neog_uring::{BUF_BYTES, Outcome, SLOTS, UringBatcher, buf_bytes_for};
+use neog_uring::{BUF_BYTES, Outcome, SLOTS, UringBatcher};
 use rustix::fs::fstatfs;
 use rustix::io::Errno;
 
@@ -70,8 +70,6 @@ enum Ring {
 /// A worker's ring and the entries that wait for the next batch.
 pub(crate) struct Prefetcher {
     ring: Ring,
-    /// Walkers that share the memory the process may lock.
-    workers: usize,
     /// Listing indexes of the waiting files, in visiting order.
     pending: Vec<usize>,
     /// The last batch asked for `O_NOATIME`.
@@ -83,13 +81,10 @@ pub(crate) struct Prefetcher {
 }
 
 impl Prefetcher {
-    /// A prefetcher for one of `workers` walkers. Its ring comes on first use, with buffers
-    /// sized so that every walker's fit the memory the process may lock.
-    pub(crate) fn new(workers: usize) -> Self {
-        assert!(workers >= 1);
+    /// A prefetcher whose ring comes on first use.
+    pub(crate) fn new() -> Self {
         Self {
             ring: Ring::Unmade,
-            workers,
             pending: Vec::with_capacity(BATCH_FILES),
             noatime: false,
             read_ring: false,
@@ -103,9 +98,8 @@ impl Prefetcher {
         self.local = None;
     }
 
-    fn make_ring(workers: usize) -> Ring {
-        let buf_bytes = buf_bytes_for(workers, BATCH_FILES, BUF_BYTES);
-        match buf_bytes.and_then(|bytes| UringBatcher::try_new(BATCH_FILES, bytes)) {
+    fn make_ring() -> Ring {
+        match UringBatcher::try_new(BATCH_FILES, BUF_BYTES) {
             Some(batcher) => {
                 assert_eq!(batcher.slots(), BATCH_FILES);
                 Ring::Ready(Box::new(batcher))
@@ -149,7 +143,7 @@ impl Prefetcher {
             return;
         }
         if matches!(self.ring, Ring::Unmade) {
-            self.ring = Self::make_ring(self.workers);
+            self.ring = Self::make_ring();
         }
         if let Ring::Ready(batcher) = &mut self.ring {
             batcher.read_batch(dir, &names[..self.pending.len()], noatime);
@@ -221,7 +215,7 @@ mod tests {
     #[test]
     fn a_procfs_directory_is_not_local() {
         let proc = std::fs::File::open("/proc/sys/vm").unwrap();
-        let mut prefetcher = Prefetcher::new(1);
+        let mut prefetcher = Prefetcher::new();
         assert!(!prefetcher.directory_is_local(std::os::fd::AsFd::as_fd(&proc)));
         // The answer holds until the next directory starts.
         assert_eq!(prefetcher.local, Some(false));

@@ -10,7 +10,7 @@ use std::os::fd::AsFd;
 
 use neog_uring::{Outcome, SLOTS, UringBatcher};
 
-/// Small so that many rings in parallel stay below the locked-memory limit.
+/// Small, so that a file over it needs little data.
 const BUF: usize = 16 * 1024;
 
 /// The file slots of every ring of this process that still hold a file.

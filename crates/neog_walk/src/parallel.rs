@@ -235,16 +235,16 @@ where
 
 /// A worker's walk buffers, with a prefetcher when the walk reads small files through `io_uring`.
 #[cfg(all(target_os = "linux", feature = "io-uring"))]
-fn new_local(shared: &Shared<'_>, workers: usize) -> Local {
+fn new_local(shared: &Shared<'_>) -> Local {
     let mut local = Local::new();
     if shared.prefetch {
-        local.prefetch = Some(crate::prefetch::Prefetcher::new(workers));
+        local.prefetch = Some(crate::prefetch::Prefetcher::new());
     }
     local
 }
 
 #[cfg(not(all(target_os = "linux", feature = "io-uring")))]
-fn new_local(_shared: &Shared<'_>, _workers: usize) -> Local {
+fn new_local(_shared: &Shared<'_>) -> Local {
     Local::new()
 }
 
@@ -280,7 +280,7 @@ fn worker_main<W, M, V>(
         pool,
         deque,
         overflow: Vec::new(),
-        local: new_local(shared, pool.peers.stealers.len()),
+        local: new_local(shared),
         state: make_worker(index),
         visit,
     };

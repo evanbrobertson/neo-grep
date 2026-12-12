@@ -10,9 +10,9 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-use neog_uring::{Outcome, SLOTS, UringBatcher, buf_bytes_for};
+use neog_uring::{Outcome, SLOTS, UringBatcher};
 
-/// Small so that many rings in parallel stay below the locked-memory limit.
+/// Small, so that a file over it needs little data.
 const BUF: usize = 16 * 1024;
 
 struct TempDir(PathBuf);
@@ -217,10 +217,33 @@ fn files_of_different_sizes_do_not_bleed_into_each_other() {
     assert_eq!(again[1].as_ref().map(Vec::len), Ok(10_000));
 }
 
+const LIMITED: &str = "NEOG_URING_LIMITED_CHILD";
+
+/// Buffers that need no locked memory leave a ring unaffected by `RLIMIT_MEMLOCK`, which the
+/// kernel charges to the whole user for pinned pages and releases late after a process exits.
 #[test]
-fn buffer_size_shrinks_with_the_workers_and_stays_whole_pages() {
-    let one = buf_bytes_for(1, SLOTS, 64 * 1024);
-    assert_eq!(one.map(|bytes| bytes % 4096), Some(0));
-    let many = buf_bytes_for(64, SLOTS, 64 * 1024);
-    assert!(many <= one);
+fn a_ring_needs_no_locked_memory() {
+    if std::env::var_os(LIMITED).is_some() {
+        let ring = UringBatcher::try_new(SLOTS, 64 * 1024);
+        assert!(
+            ring.is_some(),
+            "a ring is made with 64 KiB of lockable memory"
+        );
+        return;
+    }
+    if batcher().is_none() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else {
+        panic!("the test binary has a path");
+    };
+    let status = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -l 64 && exec \"$0\" --exact a_ring_needs_no_locked_memory",
+        ])
+        .arg(exe)
+        .env(LIMITED, "1")
+        .status();
+    assert!(status.is_ok_and(|status| status.success()));
 }
