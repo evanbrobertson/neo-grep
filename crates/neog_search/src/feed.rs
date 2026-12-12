@@ -132,6 +132,18 @@ struct Probe {
 /// before it reads straight into the caller's buffer again.
 const STDIN_FIRST_FILL_BYTES: usize = 8 * 1024;
 
+/// Free bytes the scan buffer must have before a read, or it grows.
+const MIN_FREE_BYTES: usize = 16;
+
+/// Room the buffer keeps beyond the last byte of a file it grew to hold, so the read that
+/// finds the end of the file has somewhere to go.
+const GROW_SLACK_BYTES: usize = MIN_FREE_BYTES;
+
+/// A line longer than the buffer grows it straight to the end of the file when that is at most
+/// this many bytes. Past it the buffer doubles, so a short long line in a huge file does not
+/// allocate the rest of the file.
+const LONG_LINE_JUMP_BYTES: usize = 16 * 1024 * 1024;
+
 /// What `rg -z` reads before the rest of a file that no decompressor claims: it peeks the
 /// first 8 bytes to look for a compression magic number and hands them out on their own.
 const ZIP_HEADER_BYTES: usize = 8;
@@ -527,7 +539,6 @@ impl<'a, 'r> Feed<'a, 'r> {
     }
 
     fn grow_if_full(&mut self) -> Result<(), SearchError> {
-        const MIN_FREE_BYTES: usize = 16;
         if self.free() >= MIN_FREE_BYTES {
             return Ok(());
         }
@@ -535,9 +546,39 @@ impl<'a, 'r> Feed<'a, 'r> {
         if current >= self.grow_limit_bytes {
             return Err(SearchError::LineTooLong);
         }
-        self.buf.resize((current * 2).min(self.grow_limit_bytes), 0);
+        let doubled = (current * 2).min(self.grow_limit_bytes);
+        let target = self.rest_of_file_len().unwrap_or(doubled);
+        self.buf.resize(target, 0);
         assert!(self.free() >= MIN_FREE_BYTES);
         Ok(())
+    }
+
+    /// The buffer length that holds the bytes read so far and everything the file still has to
+    /// give, when that is known and small enough to allocate for a line that may span it. A
+    /// long line then grows the buffer once, where doubling would zero-fill and free every
+    /// step in between, and the allocator would keep the freed steps resident. `None` for
+    /// anything but a plain file with a size: a pipe, a decoder, a `/proc` file (size 0), or a
+    /// file that is not longer than what was read from it, which has been truncated, is not a
+    /// regular file, or sits at its end.
+    fn rest_of_file_len(&self) -> Option<usize> {
+        let Source::File(file) = &self.source else {
+            return None;
+        };
+        if self.decoder.is_some() || !matches!(self.prefetch, Prefetch::Off) {
+            return None;
+        }
+        let size = file.metadata().ok()?.len();
+        let rest = size
+            .checked_sub(self.raw_pos)
+            .filter(|&rest| size > 0 && rest > 0)?;
+        let rest = rest
+            .min(self.budget_bytes)
+            .min(self.grow_limit_bytes as u64);
+        let target = usize::try_from(self.filled as u64 + rest).ok()?;
+        // Room for the read that finds the end, so a file that ends exactly at the buffer's end
+        // does not grow it once more.
+        let target = target.checked_add(GROW_SLACK_BYTES)?;
+        (target <= LONG_LINE_JUMP_BYTES).then_some(target.min(self.grow_limit_bytes))
     }
 
     /// Reads once, or decodes one more batch. Sets `eof` when the input ends.
@@ -851,6 +892,159 @@ mod tests {
         feed.finish();
         std::fs::remove_file(&path).unwrap();
         assert!(out == data[..keep], "{} bytes of {keep}", out.len());
+    }
+
+    /// A feed over a temp file named for the test, with the buffers it reads into.
+    fn temp_file(name: &str, data: &[u8]) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("neog-feed-{name}-{}", std::process::id()));
+        std::fs::write(&path, data).unwrap();
+        path
+    }
+
+    fn long_line(len: usize) -> Vec<u8> {
+        let mut data = vec![b'x'; len];
+        data.push(b'\n');
+        data.extend_from_slice(b"tail\n");
+        data
+    }
+
+    /// Reads the whole file through a feed with the default buffers and returns what it saw
+    /// and the length the scan buffer ended with.
+    fn read_file(path: &std::path::Path, max: Option<u64>) -> (Vec<u8>, usize) {
+        let (mut scan, mut stage) = buffers();
+        let source = Source::File(File::open(path).unwrap());
+        let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, max);
+        let out = drain(&mut feed);
+        feed.finish();
+        (out, scan.len())
+    }
+
+    #[test]
+    fn a_long_line_in_a_file_grows_the_buffer_once() {
+        let data = long_line(3 * 1024 * 1024 + 5);
+        let path = temp_file("once", &data);
+        let (out, buffer_len) = read_file(&path, None);
+        std::fs::remove_file(&path).unwrap();
+        assert!(out == data, "the bytes differ");
+        assert_eq!(buffer_len, data.len() + GROW_SLACK_BYTES);
+    }
+
+    #[test]
+    fn a_file_that_ends_with_a_full_buffer_is_not_grown_for_nothing() {
+        let data = vec![b'x'; 2 * READ_CHUNK_BYTES - 40];
+        let mut data = data;
+        data.extend_from_slice(&[b'y'; 40]);
+        let path = temp_file("exact", &data);
+        let (out, buffer_len) = read_file(&path, None);
+        std::fs::remove_file(&path).unwrap();
+        assert!(out == data, "the bytes differ");
+        assert_eq!(buffer_len, data.len() + GROW_SLACK_BYTES);
+    }
+
+    #[test]
+    fn a_long_line_in_a_pseudo_file_doubles_the_buffer() {
+        // `/proc` files report size 0.
+        let path = std::path::Path::new("/proc/self/status");
+        let (mut scan, mut stage) = buffers();
+        let source = Source::File(File::open(path).unwrap());
+        let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
+        feed.filled = feed.buf.len();
+        feed.raw_pos = feed.filled as u64;
+        feed.grow_if_full().unwrap();
+        assert_eq!(feed.buf.len(), 2 * READ_CHUNK_BYTES);
+    }
+
+    #[test]
+    fn a_long_line_in_a_pipe_doubles_the_buffer() {
+        let (mut scan, mut stage) = buffers();
+        let mut cursor = Cursor::new(long_line(3 * 1024 * 1024));
+        let source = Source::Reader(&mut cursor);
+        let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
+        feed.filled = feed.buf.len();
+        feed.grow_if_full().unwrap();
+        assert_eq!(feed.buf.len(), 2 * READ_CHUNK_BYTES);
+    }
+
+    #[test]
+    fn a_file_shorter_than_what_was_read_doubles_the_buffer() {
+        let path = temp_file("shrunk", &long_line(READ_CHUNK_BYTES / 2));
+        let (mut scan, mut stage) = buffers();
+        let source = Source::File(File::open(&path).unwrap());
+        let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
+        // The feed has read more than the file holds, as after a truncation.
+        feed.filled = feed.buf.len();
+        feed.raw_pos = feed.filled as u64;
+        feed.grow_if_full().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(feed.buf.len(), 2 * READ_CHUNK_BYTES);
+    }
+
+    #[test]
+    fn a_file_that_grows_while_it_is_read_is_read_to_its_end() {
+        let path = temp_file("growing", &long_line(2 * READ_CHUNK_BYTES));
+        let (mut scan, mut stage) = buffers();
+        let source = Source::File(File::open(&path).unwrap());
+        let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
+        feed.read_more().unwrap();
+        let mut data = long_line(2 * READ_CHUNK_BYTES);
+        // The file doubles after the first read, then the buffer fills and grows.
+        let more = long_line(5 * READ_CHUNK_BYTES);
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        std::io::Write::write_all(&mut file, &more).unwrap();
+        data.extend_from_slice(&more);
+        let out = drain(&mut feed);
+        feed.finish();
+        std::fs::remove_file(&path).unwrap();
+        assert!(out == data, "the bytes differ");
+    }
+
+    #[test]
+    fn a_budget_smaller_than_the_file_limits_the_growth() {
+        let data = long_line(3 * 1024 * 1024);
+        let path = temp_file("budget", &data);
+        let budget = 700 * 1024;
+        let (out, buffer_len) = read_file(&path, Some(budget as u64));
+        std::fs::remove_file(&path).unwrap();
+        assert!(out == data[..budget], "the bytes differ");
+        assert_eq!(buffer_len, budget + GROW_SLACK_BYTES);
+    }
+
+    #[test]
+    fn a_line_longer_than_the_limit_is_an_error() {
+        let path = temp_file("toolong", &vec![b'x'; 3 * READ_CHUNK_BYTES]);
+        let (mut scan, mut stage) = buffers();
+        let source = Source::File(File::open(&path).unwrap());
+        let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
+        feed.grow_limit_bytes = 2 * READ_CHUNK_BYTES;
+        let error = loop {
+            match feed.window(b'\n') {
+                Window::NeedMore => {
+                    if let Err(error) = feed.read_more() {
+                        break error;
+                    }
+                }
+                other => panic!("no window expected, got {other:?}"),
+            }
+        };
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(error, SearchError::LineTooLong));
+        assert_eq!(feed.buf.len(), 2 * READ_CHUNK_BYTES);
+    }
+
+    #[test]
+    fn a_line_longer_than_the_jump_limit_still_doubles() {
+        let data = long_line(LONG_LINE_JUMP_BYTES);
+        let path = temp_file("jump", &data);
+        let (mut scan, mut stage) = buffers();
+        let source = Source::File(File::open(&path).unwrap());
+        let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
+        feed.read_more().unwrap();
+        feed.grow_if_full().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(feed.buf.len(), 2 * READ_CHUNK_BYTES);
     }
 
     #[test]
