@@ -219,14 +219,14 @@ fn push_escape(out: &mut Vec<u8>, code: u8, byte: u8) {
 /// Appends the padded standard base64 encoding of `bytes`.
 pub fn write_base64(out: &mut Vec<u8>, bytes: &[u8]) {
     let before = out.len();
-    let mut chunks = bytes.chunks_exact(3);
-    for chunk in &mut chunks {
+    let (chunks, remainder) = bytes.as_chunks::<3>();
+    for chunk in chunks {
         let group = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
         for shift in [18, 12, 6, 0] {
             out.push(base64_digit(group >> shift));
         }
     }
-    match *chunks.remainder() {
+    match *remainder {
         [] => {}
         [first] => {
             let group = u32::from(first) << 16;

@@ -159,7 +159,7 @@ impl PathState {
                 HyperState::Failed
             };
         }
-        assert!(self.hyper_state != HyperState::Unknown);
+        assert_ne!(self.hyper_state, HyperState::Unknown);
         self.hyper_state == HyperState::Ready
     }
 
@@ -172,7 +172,7 @@ impl PathState {
         position: (Option<u64>, Option<u64>),
         out: &mut Vec<u8>,
     ) {
-        assert!(self.hyper_state == HyperState::Ready);
+        assert_eq!(self.hyper_state, HyperState::Ready);
         out.extend_from_slice(OSC8_START);
         config.render(&self.hyper, position.0, position.1, out);
         out.extend_from_slice(OSC8_END);
