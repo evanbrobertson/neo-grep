@@ -30,7 +30,7 @@ pub enum SearchEngine {
     /// One literal, found with `memmem`.
     SingleLiteral(SingleLiteralEngine),
     /// One ASCII needle ignoring ASCII case, found by its rarest byte.
-    AsciiCaseInsensitiveLiteral(AsciiCaseInsensitiveEngine),
+    AsciiCaseInsensitiveLiteral(Box<AsciiCaseInsensitiveEngine>),
     /// Several literals, found with Aho-Corasick.
     MultiLiteral(Box<MultiLiteralEngine>),
     /// Everything else.
@@ -295,7 +295,7 @@ fn choose_engine(
                 None
             };
             let engine = AsciiCaseInsensitiveEngine::new(&needle, fallback);
-            return Ok(SearchEngine::AsciiCaseInsensitiveLiteral(engine));
+            return Ok(SearchEngine::AsciiCaseInsensitiveLiteral(Box::new(engine)));
         }
         if let Some(literals) = literal_set(lowered) {
             let engine = MultiLiteralEngine::new(&literals)?;
@@ -370,3 +370,5 @@ pub fn compile_forced(
         group_names,
     }))
 }
+
+const _: () = assert!(std::mem::size_of::<SearchEngine>() <= 16);

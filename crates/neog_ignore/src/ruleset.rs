@@ -165,23 +165,21 @@ fn place(tokens: Vec<Token>, anchored: bool) -> Placement {
     if tokens == [Token::RecPrefix] {
         return Placement::Name(vec![Token::Star]);
     }
-    let body = if !anchored {
-        &tokens[..]
-    } else if tokens.first() == Some(&Token::RecPrefix) {
-        &tokens[1..]
-    } else {
+    let skip = usize::from(anchored && tokens.first() == Some(&Token::RecPrefix));
+    if anchored && skip == 0 {
         return Placement::Path(tokens);
-    };
-    let simple = body.iter().all(|token| match token {
+    }
+    let simple = tokens[skip..].iter().all(|token| match token {
         Token::Lit(bytes) => !bytes.contains(&b'/'),
         Token::Any | Token::Star | Token::Class(_) => true,
         Token::RecPrefix | Token::RecSuffix | Token::RecMiddle => false,
     });
-    if simple {
-        Placement::Name(body.to_vec())
-    } else {
-        Placement::Path(tokens)
+    if !simple {
+        return Placement::Path(tokens);
     }
+    let mut body = tokens;
+    body.drain(..skip);
+    Placement::Name(body)
 }
 
 /// Builds a [`RuleSet`] one rule at a time.

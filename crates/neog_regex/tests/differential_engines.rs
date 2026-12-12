@@ -57,7 +57,8 @@ fn gen_piece(rng: &mut Rng, depth: usize) -> String {
         (*rng.pick(&ATOMS)).to_owned()
     };
     if !piece.starts_with('^') && !piece.starts_with('$') {
-        piece.push_str(rng.pick(&QUANTIFIERS));
+        let quantifier = rng.pick(&QUANTIFIERS);
+        piece.push_str(quantifier);
     }
     piece
 }
@@ -81,7 +82,8 @@ fn gen_fixed(rng: &mut Rng) -> String {
     let count = 1 + rng.below(5);
     let mut pattern = String::new();
     for _ in 0..count {
-        pattern.push_str(rng.pick(&UNITS));
+        let unit = rng.pick(&UNITS);
+        pattern.push_str(unit);
         if rng.chance(35) {
             let digit = char::from_digit(1 + u32::try_from(rng.below(4)).unwrap_or(0), 10);
             pattern.extend(['{', digit.unwrap_or('1'), '}']);
