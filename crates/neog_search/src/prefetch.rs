@@ -27,10 +27,10 @@ const HELPERS_SMALL: usize = 2;
 const BIG_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Bytes of file data in one chunk.
-pub(crate) const CHUNK_BYTES: usize = 512 * 1024;
+pub(crate) const CHUNK_BYTES: usize = 256 * 1024;
 
 /// Bytes before the data of a chunk buffer, for the tail of the buffer it replaces.
-pub(crate) const HEAD_BYTES: usize = 128 * 1024;
+pub(crate) const HEAD_BYTES: usize = 64 * 1024;
 
 /// Total bytes of a chunk buffer.
 pub(crate) const BUFFER_BYTES: usize = HEAD_BYTES + CHUNK_BYTES;

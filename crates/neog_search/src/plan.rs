@@ -61,6 +61,7 @@ mod bit {
     pub const EMIT_LINES: u16 = 1 << 11;
     pub const QUIT_ON_FIRST: u16 = 1 << 12;
     pub const AUTO_ENCODING: u16 = 1 << 13;
+    pub const SPLIT_PROBE: u16 = 1 << 14;
 }
 
 /// Stands for "no limit" in `max_count` and `max_bytes`.
@@ -83,7 +84,7 @@ pub(crate) struct Plan {
     named: Option<&'static Encoding>,
 }
 
-const _: () = assert!(size_of::<Plan>() <= 48);
+const _: () = assert!(size_of::<Plan>() <= 40);
 
 impl Plan {
     fn has(&self, bit: u16) -> bool {
@@ -207,6 +208,20 @@ impl Plan {
     /// `--max-bytes` is counted by the reads of the feed.
     pub fn can_prefetch(&self) -> bool {
         !self.multiline() && self.before == 0 && !self.passthru() && self.max_bytes().is_none()
+    }
+
+    /// True when a file is split only if a look at its first bytes says the search costs
+    /// more than the read does.
+    pub fn split_probe(&self) -> bool {
+        self.has(bit::SPLIT_PROBE)
+    }
+
+    pub fn set_split_probe(&mut self, on: bool) {
+        if on {
+            self.flags |= bit::SPLIT_PROBE;
+        } else {
+            self.flags &= !bit::SPLIT_PROBE;
+        }
     }
 
     /// True when a large regular file may be cut into line-aligned chunks that threads
@@ -349,7 +364,7 @@ impl Plan {
             line_term: cfg.line_terminator(),
             mode,
             file_threads: 1,
-            flags: flags | auto,
+            flags: flags | auto | bit::SPLIT_PROBE,
             before: u32::try_from(cfg.context.before).unwrap_or(u32::MAX),
             after: u32::try_from(cfg.context.after).unwrap_or(u32::MAX),
             max_count: cfg.max_count.unwrap_or(NO_LIMIT),

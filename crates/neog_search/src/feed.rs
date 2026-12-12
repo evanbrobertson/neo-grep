@@ -267,6 +267,11 @@ impl<'a, 'r> Feed<'a, 'r> {
         self.eof = true;
     }
 
+    /// The bytes the first read returned, which `split_file` left untouched.
+    pub fn first_bytes(&self) -> &[u8] {
+        &self.buf[..self.filled]
+    }
+
     /// The chunk search declined the file: read ahead with helpers as a large file would be.
     pub fn decline_split(&mut self) {
         if let Some(len) = self.split_len.take() {

@@ -399,6 +399,7 @@ fn a_closed_output_stops_every_thread() {
     let (engine, mut context) = crate::support::worker(&cfg);
     let mut runner = neog_search::SearchRunner::new(&cfg, &engine).expect("runner");
     runner.set_file_threads(THREADS);
+    runner.set_split_probe(false);
     let mut collector = crate::support::Collector {
         fail_after_flushes: Some(1),
         ..crate::support::Collector::default()
@@ -437,5 +438,31 @@ fn a_chunked_file_matches_rg() {
                 crate::differential::diff_threads(&label, args, bytes, (implicit, THREADS));
             assert!(failure.is_none(), "{}", failure.unwrap_or_default());
         }
+    }
+}
+
+#[test]
+fn the_probe_never_changes_what_is_printed() {
+    let path = write("probe", &big());
+    for pattern in ["needle-xyz", "[a-m]{3}e+dle|zq.*x"] {
+        let cfg = config(&[pattern]);
+        let (engine, mut context) = crate::support::worker(&cfg);
+        let mut printed = Vec::new();
+        for (threads, probe) in [(1, true), (THREADS, true), (THREADS, false)] {
+            let mut runner = neog_search::SearchRunner::new(&cfg, &engine).expect("runner");
+            runner.set_file_threads(threads);
+            runner.set_split_probe(probe);
+            let mut recorder = Recorder::default();
+            let mut collector = crate::support::Collector::default();
+            let target = neog_common::SearchTarget::explicit(&path);
+            context
+                .search_target(&runner, target, &mut recorder, &mut collector)
+                .expect("search");
+            printed.push(collector.written);
+        }
+        assert!(
+            printed[0] == printed[1] && printed[1] == printed[2],
+            "{pattern}"
+        );
     }
 }

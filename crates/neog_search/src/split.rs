@@ -18,17 +18,18 @@ use std::fs::File;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-use memchr::memchr;
+use memchr::{memchr, memrchr};
 use neog_common::{
     BinaryMode, FileOffset, FileStats, LineNumber, MatchLineView, OutputSink, PrinterSink,
 };
 use neog_regex::{CompiledEngine, EngineOps};
+use std::time::Instant;
 
 use crate::chunk::{CHUNK_BYTES, Caps, Job, Piece};
 use crate::core::Core;
 use crate::error::SearchError;
 use crate::feed::Feed;
-use crate::lines::count_terminators;
+use crate::lines::{count_terminators, line_end_after};
 use crate::prefetch::read_full_at;
 
 /// What the chunk search takes from the runner.
@@ -42,6 +43,13 @@ pub(crate) struct SplitEnv<'a> {
 
 /// Files smaller than this are searched in place: starting threads costs more than it saves.
 pub(crate) const MIN_FILE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The probe times a pass over the first read this many times and keeps the fastest.
+const PROBE_PASSES: usize = 2;
+
+/// A pass over the 256 KiB of the first read that takes at least this long is a search slower
+/// than 8 GB/s, which is about what reading the file costs.
+const PROBE_COSTLY_NANOS: u128 = 32_000;
 
 /// Most threads that split one file, so the chunks in flight stay a few MiB.
 const MAX_THREADS: usize = 8;
@@ -262,6 +270,31 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         before + count_terminators(&buf[self.st.count_at()..], self.plan.line_term)
     }
 
+    /// True when searching `first`, the first bytes of the file, costs enough per byte that
+    /// threads would finish sooner than the read-ahead path, which scans at memory speed. The
+    /// probe finds the matching lines of the whole lines in `first`, which is what every
+    /// search does at least, and times the second pass so a cold engine does not count.
+    fn looks_costly(&mut self, first: &[u8]) -> bool {
+        let Some(last) = memrchr(self.plan.line_term, first) else {
+            return false;
+        };
+        let hay = &first[..=last];
+        let mut fastest = u128::MAX;
+        for _ in 0..PROBE_PASSES {
+            let started = Instant::now();
+            self.engine.begin_window(hay, self.scratch);
+            let mut at = 0;
+            while let Some(hit) = self.engine.find_line_hit(hay, at, self.scratch) {
+                at = line_end_after(hay, hit.start, hay.len(), self.plan.line_term);
+                if at >= hay.len() {
+                    break;
+                }
+            }
+            fastest = fastest.min(started.elapsed().as_nanos());
+        }
+        fastest >= PROBE_COSTLY_NANOS
+    }
+
     /// Searches the open file in chunks on several threads when that gives the result of the
     /// sequential loop. Returns false when it did nothing, so the caller searches in place.
     pub fn search_split(
@@ -272,6 +305,9 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         let Some((file, len)) = feed.split_file() else {
             return Ok(false);
         };
+        if self.plan.split_probe() && !self.looks_costly(feed.first_bytes()) {
+            return Ok(false);
+        }
         let text = self.st.binary_mode == BinaryMode::Text;
         let prints = self.plan.emit_lines() && !self.quit_on_first;
         let threads = usize::from(self.plan.file_threads).min(MAX_THREADS);
@@ -315,7 +351,7 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
     ) -> Result<Verdict, SearchError> {
         let chunks = job.chunk_count();
         let workers = threads.min(chunks);
-        let shared = Shared::new(chunks, workers * 2);
+        let shared = Shared::new(chunks, workers + 2);
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| work(job, &shared));

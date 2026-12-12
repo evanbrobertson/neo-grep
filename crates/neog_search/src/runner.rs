@@ -55,6 +55,14 @@ impl<'a> SearchRunner<'a> {
         self.plan.file_threads = u16::try_from(clamped).unwrap_or(u16::MAX);
     }
 
+    /// Sets whether a file is split only when the search looks slower than reading the file.
+    /// On by default: a cheap search, such as a rare literal, runs at memory speed on the
+    /// read-ahead path, which splitting would only slow down. `false` splits every file the
+    /// settings allow, as tests that compare the two paths need.
+    pub fn set_split_probe(&mut self, on: bool) {
+        self.plan.set_split_probe(on);
+    }
+
     /// How many files the runner has searched in chunks on several threads. A file that was
     /// offered and declined does not count.
     pub fn split_files(&self) -> u64 {

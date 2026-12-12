@@ -308,6 +308,8 @@ pub fn run_file_threads(
     let (engine, mut context) = worker(cfg);
     let mut runner = SearchRunner::new(cfg, &engine).expect("runner");
     runner.set_file_threads(threads);
+    // The probe only chooses the faster path. Tests compare the two paths, so they force it.
+    runner.set_split_probe(false);
     let target = if implicit {
         SearchTarget::walked(file, None)
     } else {
