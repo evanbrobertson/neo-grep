@@ -1,6 +1,6 @@
 # Reproducible Benchmarks
 
-This directory contains the self-contained harness used to measure `neog`, `neog-pgo`, the opt-in `neog-uring` (io-uring) build, `bgrep`, and `ripgrep 16.0.0` with **piped stdout**, **interleaved warm runs**, **byte-level parity verification**, and **exact Linux kernel `wait4()` Peak RSS** (`ru_maxrss`).
+This directory contains the self-contained harness used to measure `neog`, `neog-pgo`, `bgrep`, and `ripgrep 16.0.0` with **piped stdout**, **interleaved warm runs**, **byte-level parity verification**, and **exact Linux kernel `wait4()` Peak RSS** (`ru_maxrss`).
 
 ## Why `measure.c`?
 
@@ -10,19 +10,12 @@ This directory contains the self-contained harness used to measure `neog`, `neog
 ## Quick Start
 
 ```sh
-# Build neog (and optional PGO binary)
+# Build neog (and the PGO binary)
 cargo build --release -p neog
 cargo xtask build-pgo
 
-# Optional: the opt-in io-uring build, kept next to the others
-cargo build --release -p neog --features io-uring --target-dir target/uring-build
-cp target/uring-build/release/neog target/release/neog-uring
-
-# Optional: the same feature, PGO-trained (writes target/release/neog-uring-pgo)
-cargo xtask build-pgo --features io-uring
-
 # Run the built-in 41-case xtask benchmark suite against rg 16.0.0
-cargo xtask bench --bin target/release/neog --bin target/release/neog-pgo --bin target/release/neog-uring --bin target/release/neog-uring-pgo --runs 7
+cargo xtask bench --bin target/release/neog --bin target/release/neog-pgo --runs 7
 
 # Run the piped-stdout + kernel Peak RSS comparison (auto-compiles bench/measure.c)
 python3 bench/compare_rivals.py --runs 7
@@ -30,18 +23,28 @@ python3 bench/compare_rivals.py --runs 7
 # Include bgrep and an extra real-world directory tree
 python3 bench/compare_rivals.py --bgrep /path/to/bgrep --repo /path/to/rust-tree --out results.json
 
-# Point at other neog binaries (defaults: target/release/neog, neog-pgo, neog-uring and neog-uring-pgo when present)
-python3 bench/compare_rivals.py --neog path/to/neog --neog-pgo path/to/neog-pgo --neog-uring path/to/neog-uring --neog-uring-pgo path/to/neog-uring-pgo
+# Point at other neog binaries (defaults: target/release/neog and neog-pgo)
+python3 bench/compare_rivals.py --neog path/to/neog --neog-pgo path/to/neog-pgo
 ```
+
+## Syscall Cost Check
+
+A security agent, or any tracer that hooks system calls (`ptrace`, an eBPF program on `sys_enter_openat`), adds a fixed cost to every `openat`. A search of a source tree opens tens of thousands of files, so timings taken on such a machine do not compare with timings from a clean one.
+
+Before it times anything, `compare_rivals.py` builds `syscall_cost.c` next to `measure.c` and runs it. The helper times an `openat` + `close` pair and an `openat2` + `close` pair (the median of 15 interleaved rounds of 100,000 calls) and prints both in nanoseconds. Hooks rarely cover `openat2`, so on a clean machine the two are within a few percent of each other (about 0.85 us each on the reference machine).
+
+- The results JSON is `{"machine": {...}, "cases": [...]}`. `machine.openat_ns` and `machine.openat2_ns` hold the two numbers and `machine.hook_detected` the verdict.
+- When `openat` costs more than 1.2x `openat2`, the harness prints `WARNING: syscall hook detected: results are not comparable with a clean machine` on stderr. Stop the agent, or note the condition next to every number you publish.
+- `python3 bench/compare_rivals.py` prints the two numbers on its first line, so a log shows the machine state it was taken in.
 
 ## Reference Dataset
 
-`results_evans_desktop.json` is the 66-case reference dataset recorded on commit `8b7c27d` on an Intel Core i5-10400F (6C/12T, AVX2, 15 GiB RAM, Linux x86_64), 7 interleaved runs and 2 warmups per tool, comparing `rg 16.0.0`, `bgrep 0.1.7` (`linux-x86_64` AVX2), `neog`, `neog-pgo`, `neog-uring` (`neog` built with `--features io-uring`) and `neog-uring-pgo` (the same, PGO-trained). Each case records the median, min and max wall time, the median kernel peak RSS and the parity verdict (`EXACT`, `SORTED` or `DIFF`) against `rg`. `.zst` input goes through a `zstd` child process, as in `rg` (the earlier dataset used the in-process `ruzstd` decoder, which was removed).
+`results_evans_desktop.json` is the 66-case reference dataset recorded on commit `a03a8a0` on an Intel Core i5-10400F (6C/12T, AVX2, 15 GiB RAM, Linux x86_64), 7 interleaved runs and 2 warmups per tool, comparing `rg 16.0.0`, `bgrep 0.1.7` (`linux-x86_64` AVX2), `neog` and `neog-pgo`. It was measured on a quiet machine with no security agent or syscall hook: the [syscall cost check](#syscall-cost-check) read `openat`+`close` at 826 ns and `openat2`+`close` at 844 ns (ratio 0.98) before the first case and 831 ns and 849 ns after the last, and stayed within 820-840 ns and 838-849 ns at every check between. The file is `{"machine": {...}, "cases": [...]}`: `machine` holds the two syscall costs and the `crates-65k` snapshot size. Each case records the median, min and max wall time, the median kernel peak RSS and the parity verdict (`EXACT`, `SORTED` or `DIFF`) against `rg`. Rows whose min-max range exceeded 15% of a tool's median were measured again, up to two more times, and the pass with the narrowest worst range was kept; a few rows with a single slow run (the `.zst` cases that start a `zstd` child, `huge-sparse -i`, `dense-match -n`) stay above 15%. `.zst` input goes through a `zstd` child process, as in `rg`.
 
 | Suite | Cases | Corpus |
 |---|---:|---|
 | `A1-bgrep-repo` | 6 | 3,887 real Rust source files (76 MiB): `fn `, `-l`, `-c`, 3-way alternation, `--files`, `--sort path` |
-| `A2-crates-65k` | 7 | the live `~/.cargo/registry/src` of the benchmark machine (66,184 files, 1.09 GiB): the same six plus `\w{5}` with no literal |
+| `A2-crates-65k` | 7 | a fixed copy of the benchmark machine's `~/.cargo/registry/src` (78,310 files, 1.22 GiB, 1,500 crates), copied once so that every tool searches the same tree: the same six plus `\w{5}` with no literal |
 | `A3-compressed` | 4 | two corpora of 40 shards of Rust source (`.zst` and `.gz`, about 260 KB each when decompressed), each in one flat directory: `-z 'fn '` and `-z -c 'fn '` |
 | `A3b-compressed-tree` | 4 | the same shards spread over 10 subdirectories of 4 files |
 | `A4-single-j1` | 1 | `dense.log` with `-j 1` |

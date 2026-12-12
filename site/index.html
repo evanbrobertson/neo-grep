@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Neon Systems — Drop 01: neo-grep (neog). A TigerStyle Rust rebuild of ripgrep 16.0.0, free of unsafe code in the default build, with 1,108/1,108 byte-identical oracle parity and 3.22x faster throughput.">
+  <meta name="description" content="Neon Systems — Drop 01: neo-grep (neog). A TigerStyle Rust rebuild of ripgrep 16.0.0, free of unsafe code, with 1,108/1,108 byte-identical oracle parity and 3.38x faster throughput.">
   <meta name="theme-color" content="#0a0a0a">
   <link rel="canonical" href="https://neon.oxabl.org/">
   <meta property="og:type" content="website">
@@ -67,9 +67,9 @@
 
           <div class="stencil-stamps" aria-label="Engineering specifications">
             <span class="stamp stamp-cyan">DROP 01</span>
-            <span class="stamp stamp-lime">0 UNSAFE BY DEFAULT</span>
+            <span class="stamp stamp-lime">0 UNSAFE</span>
             <span class="stamp stamp-amber">1,108/1,108 ORACLE</span>
-            <span class="stamp stamp-crimson">3.22× VS RG 16</span>
+            <span class="stamp stamp-crimson">3.38× VS RG 16</span>
           </div>
         </div>
 
@@ -93,23 +93,23 @@
               neo-grep <span class="drop-cmd">(neog)</span>
             </h2>
             <p class="drop-subtitle">
-              Safe-Rust drop-in ripgrep 16.0.0 replacement. Zero unsafe in the default build; the opt-in io-uring feature adds 5 audited unsafe blocks. 100% oracle parity. Built TigerStyle.
+              Safe-Rust drop-in ripgrep 16.0.0 replacement. Zero unsafe code. 100% oracle parity. Built TigerStyle.
             </p>
           </div>
 
           <div class="hero-stats" aria-label="Headline benchmark figures">
             <div class="hero-stat-card stat-cyan">
-              <div class="hero-stat-value">3.22×</div>
+              <div class="hero-stat-value">3.38×</div>
               <div class="hero-stat-label">41-CASE SUITE VS <code>rg 16.0</code></div>
-              <div class="hero-stat-meta">518.5 ms vs 1,668.5 ms · 41/41 wins</div>
+              <div class="hero-stat-meta">481.6 ms vs 1,628.8 ms · 41/41 wins</div>
             </div>
             <div class="hero-stat-card stat-lime">
-              <div class="hero-stat-value">10.24×</div>
+              <div class="hero-stat-value">10.23×</div>
               <div class="hero-stat-label">DENSE <code>--json</code> VS <code>rg</code></div>
-              <div class="hero-stat-meta">3.00× vs bgrep · 145 MB piped output</div>
+              <div class="hero-stat-meta">2.99× vs bgrep · 145 MB piped output</div>
             </div>
             <div class="hero-stat-card stat-amber">
-              <div class="hero-stat-value">6.9 MiB</div>
+              <div class="hero-stat-value">7.0 MiB</div>
               <div class="hero-stat-label">PEAK RSS ON 500 MiB FILE</div>
               <div class="hero-stat-meta">vs rg 506 MiB · 73× lower memory</div>
             </div>
@@ -144,7 +144,7 @@
           </h2>
           <div class="hardware-stamp">
             <span class="hw-prefix">RIG</span>
-            <span>Intel i5-10400F (6C/12T, AVX2) · Linux x86_64 · Warm cache · Piped stdout · Kernel wait4 RSS</span>
+            <span>Intel i5-10400F (6C/12T, AVX2) · Linux x86_64 · Warm cache · Piped stdout · Kernel wait4 RSS · Measured with no security agent or syscall hook; see bench/README.md</span>
           </div>
         </div>
 
@@ -345,7 +345,7 @@
               </button>
             </div>
             <p class="code-slab-desc">
-              Runs <code>rg</code>, <code>bgrep</code>, <code>neog</code>, <code>neog-pgo</code>, and the opt-in <code>neog-uring</code> build when present, head-to-head with piped stdout and kernel <code>wait4</code> peak RSS capture.
+              Runs <code>rg</code>, <code>bgrep</code>, <code>neog</code>, and <code>neog-pgo</code> head-to-head with piped stdout and kernel <code>wait4</code> peak RSS capture.
             </p>
             <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> python3 bench/compare_rivals.py</code></pre>
           </article>
@@ -361,7 +361,7 @@
               </button>
             </div>
             <p class="code-slab-desc">
-              Enforces <code>rustfmt</code>, TigerStyle lints (no <code>unsafe</code> outside the one opt-in io-uring file), unit tests, allocation budgets, and the complete 1,108-case <code>rg 16.0.0</code> oracle.
+              Enforces <code>rustfmt</code>, TigerStyle lints (no <code>unsafe</code> anywhere), unit tests, allocation budgets, and the complete 1,108-case <code>rg 16.0.0</code> oracle.
             </p>
             <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo xtask ci</code></pre>
           </article>
@@ -375,7 +375,7 @@
     <div class="container footer-inner">
       <div class="footer-brand">
         <span class="footer-sign">NEON SYSTEMS // THE FUTURE IS NEON // DROP 01: NEO-GREP</span>
-        <span class="footer-sub">NO UNSAFE BY DEFAULT · TIGERSTYLE ARCHITECTURE · 100% RG 16.0.0 PARITY</span>
+        <span class="footer-sub">NO UNSAFE CODE · TIGERSTYLE ARCHITECTURE · 100% RG 16.0.0 PARITY</span>
       </div>
       <div class="footer-links">
         <a class="footer-gh-btn" href="https://github.com/evanbrobertson/neo-grep" target="_blank" rel="noopener noreferrer">
