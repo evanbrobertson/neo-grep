@@ -1,6 +1,7 @@
 //! Test support: a recording printer, a collecting sink, and helpers to run a search over
 //! bytes or a file and read the result back as events.
 
+use std::fmt::Write as _;
 use std::io::Cursor;
 use std::path::Path;
 
@@ -194,8 +195,8 @@ impl Run {
         for shown in &self.recorder.shown {
             let number = shown.number.map_or(String::new(), |n| n.to_string());
             match shown.kind {
-                LineKind::Match => text.push_str(&format!("{number}:")),
-                LineKind::Context => text.push_str(&format!("{number}-")),
+                LineKind::Match => write!(text, "{number}:").unwrap(),
+                LineKind::Context => write!(text, "{number}-").unwrap(),
                 LineKind::Separator => {
                     text.push_str("--\n");
                     continue;
@@ -207,15 +208,6 @@ impl Run {
             }
         }
         text
-    }
-
-    pub fn matched_texts(&self) -> Vec<String> {
-        self.recorder
-            .shown
-            .iter()
-            .filter(|s| s.kind == LineKind::Match)
-            .map(|s| String::from_utf8_lossy(&s.text).into_owned())
-            .collect()
     }
 }
 
@@ -276,6 +268,16 @@ pub fn run_with(cfg: &SearchConfig, data: &[u8], implicit: bool, mut recorder: R
 
 /// Searches a real file through `search_target`, so the file path and `fadvise` run.
 pub fn run_file(cfg: &SearchConfig, file: &Path, implicit: bool) -> Run {
+    run_file_with(cfg, file, implicit, Recorder::default())
+}
+
+/// Like `run_file`, with a recorder the caller set up.
+pub fn run_file_with(
+    cfg: &SearchConfig,
+    file: &Path,
+    implicit: bool,
+    mut recorder: Recorder,
+) -> Run {
     let (engine, mut context) = worker(cfg);
     let runner = SearchRunner::new(cfg, &engine).expect("runner");
     let target = if implicit {
@@ -283,7 +285,6 @@ pub fn run_file(cfg: &SearchConfig, file: &Path, implicit: bool) -> Run {
     } else {
         SearchTarget::explicit(file)
     };
-    let mut recorder = Recorder::default();
     let mut collector = Collector::default();
     let result = context.search_target(&runner, target, &mut recorder, &mut collector);
     Run {

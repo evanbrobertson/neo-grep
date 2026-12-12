@@ -260,8 +260,7 @@ pub fn parse_report(stdout: &str) -> Report {
                 text: data_bytes(data.get("lines").unwrap_or(&Json::Null)),
                 spans: data
                     .get("submatches")
-                    .map(Json::as_array)
-                    .unwrap_or(&[])
+                    .map_or(&[][..], Json::as_array)
                     .iter()
                     .map(|m| {
                         let start = m.get("start").and_then(Json::as_u64).unwrap_or(0);
@@ -303,4 +302,16 @@ pub fn run_rg(args: &[&str], target: &Path) -> Report {
         .output()
         .expect("rg runs");
     parse_report(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Runs `rg` with `args` over `target` and returns its stdout.
+pub fn run_rg_plain(args: &[&str], target: &Path) -> Vec<u8> {
+    let output = Command::new("rg")
+        .args(["--no-config", "--no-mmap", "-j", "1"])
+        .args(args)
+        .arg("--")
+        .arg(target)
+        .output()
+        .expect("rg runs");
+    output.stdout
 }

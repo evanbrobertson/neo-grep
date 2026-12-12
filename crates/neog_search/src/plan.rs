@@ -21,6 +21,19 @@ pub(crate) enum Mode {
     InvertBulk,
 }
 
+impl Mode {
+    /// A short name for tests and logs.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Exists => "exists",
+            Self::CountMatches => "count-matches",
+            Self::CountLines => "count-lines",
+            Self::InvertBulk => "invert-bulk",
+        }
+    }
+}
+
 /// How bytes become text.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum EncodingPlan {

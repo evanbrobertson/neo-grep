@@ -356,6 +356,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         region: &mut Region<'_>,
     ) -> Result<u64, SearchError> {
         let mut batch = self.begin_batch_line(chunk, line, role)?;
+        let mut started = 0_u64;
         loop {
             let next = match region.pending.take() {
                 Some(found) => Some(found),
@@ -370,6 +371,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
                 region.pending = Some(found);
                 break;
             }
+            started += u64::from(found.start >= line.start);
             let clipped = MatchRange::new(found.start.max(line.start), found.end.min(line.end));
             self.push_span(chunk, &mut batch, relative(clipped, line.start))?;
             if found.end > line.end {
@@ -378,7 +380,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             }
         }
         self.finish_batch_line(&batch);
-        Ok(batch.count)
+        Ok(started)
     }
 
     /// Adds the group separator record, `--` by default.

@@ -31,6 +31,12 @@ impl<'a> SearchRunner<'a> {
         Ok(Self { cfg, engine, plan })
     }
 
+    /// The name of the loop the runner uses once the binary sniff clears a file: `general`,
+    /// `exists`, `count-matches`, `count-lines`, or `invert-bulk`.
+    pub fn mode_name(&self) -> &'static str {
+        self.plan.mode.name()
+    }
+
     /// The configuration the runner was built from.
     pub fn config(&self) -> &SearchConfig {
         self.cfg

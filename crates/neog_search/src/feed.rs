@@ -87,6 +87,7 @@ pub(crate) struct Feed<'a, 'r> {
     eof: bool,
     wait_full: bool,
     started: bool,
+    first_window: bool,
     encoding: EncodingPlan,
 }
 
@@ -123,6 +124,7 @@ impl<'a, 'r> Feed<'a, 'r> {
             eof: false,
             wait_full,
             started: false,
+            first_window: true,
             encoding,
         }
     }
@@ -161,10 +163,38 @@ impl<'a, 'r> Feed<'a, 'r> {
         }
     }
 
+    /// The bytes `rg` sees in its first `read`: its decoding reader hands out the first 3
+    /// bytes alone. When they hold a line terminator, the lines up to the last one are
+    /// searched before anything else is read, so a NUL later in the file cannot hide them.
+    fn leading_window(&self, term: u8) -> Option<Window> {
+        const FIRST_READ_BYTES: usize = 3;
+        if self.decoder.is_some() || self.abs_base != 0 || self.consumed != 0 {
+            return None;
+        }
+        if self.filled < FIRST_READ_BYTES {
+            return None;
+        }
+        let end = memrchr(term, &self.buf[..FIRST_READ_BYTES])? + 1;
+        Some(Window::Ready(0, end, FIRST_READ_BYTES))
+    }
+
     /// Decides which window the buffer can hand out next.
-    pub fn window(&self, term: u8) -> Window {
+    pub fn window(&mut self, term: u8) -> Window {
+        let window = self.next_window(term);
+        if matches!(window, Window::Ready(..)) {
+            self.first_window = false;
+        }
+        window
+    }
+
+    fn next_window(&self, term: u8) -> Window {
         let avail = self.filled - self.consumed;
         assert!(self.consumed <= self.filled && self.filled <= self.buf.len());
+        if self.first_window {
+            if let Some(window) = self.leading_window(term) {
+                return window;
+            }
+        }
         if avail == 0 {
             return if self.eof {
                 Window::Done
@@ -259,11 +289,6 @@ impl<'a, 'r> Feed<'a, 'r> {
     }
 
     fn first_read(&mut self) -> Result<(), SearchError> {
-        if let EncodingPlan::Named(encoding) = self.encoding {
-            if encoding != UTF_8 {
-                return self.begin_decoding(encoding, 0);
-            }
-        }
         self.raw_read()?;
         if matches!(self.encoding, EncodingPlan::Raw) || self.filled == 0 {
             return Ok(());
@@ -271,21 +296,28 @@ impl<'a, 'r> Feed<'a, 'r> {
         self.apply_bom()
     }
 
-    /// Strips a UTF-8 BOM or switches to decoding when a UTF-16 BOM leads the first chunk.
+    /// Picks the encoding from the start of the file, as `rg` does. A UTF-16 BOM wins over
+    /// `-E`. A UTF-8 BOM is stripped, and `-E` still decodes what follows it, even `-E utf-8`,
+    /// which replaces invalid bytes. Without `-E` and without a UTF-16 BOM the bytes are
+    /// searched as they are.
     #[cold]
     #[inline(never)]
     fn apply_bom(&mut self) -> Result<(), SearchError> {
-        let Some((encoding, bom_len)) = Encoding::for_bom(&self.buf[..self.filled]) else {
+        let mut decode_with = match self.encoding {
+            EncodingPlan::Named(encoding) => Some(encoding),
+            _ => None,
+        };
+        if let Some((encoding, bom_len)) = Encoding::for_bom(&self.buf[..self.filled]) {
+            if encoding == UTF_8 {
+                self.buf.copy_within(bom_len..self.filled, 0);
+                self.filled -= bom_len;
+            } else {
+                decode_with = Some(encoding);
+            }
+        }
+        let Some(encoding) = decode_with else {
             return Ok(());
         };
-        if encoding == UTF_8 {
-            self.buf.copy_within(bom_len..self.filled, 0);
-            self.filled -= bom_len;
-            return Ok(());
-        }
-        if matches!(self.encoding, EncodingPlan::Named(_)) {
-            return Ok(());
-        }
         let raw_len = self.filled;
         self.filled = 0;
         self.budget_bytes = self.budget_initial;

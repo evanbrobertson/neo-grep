@@ -64,12 +64,55 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         self.st.stop
     }
 
+    /// One past the last line a match touches: the match end when it ends a line, else the
+    /// end of the line it ends on.
+    fn region_end(&self, buf: &[u8], found: MatchRange) -> usize {
+        let term = self.plan.line_term;
+        if found.end > found.start && buf[found.end - 1] == term {
+            found.end
+        } else {
+            line_end_after(buf, found.end, buf.len(), term)
+        }
+    }
+
+    /// Joins later matches that start on the last line of the region into it. Returns the
+    /// new region end and the first match that starts after it, which the caller reuses.
+    fn extend_region(
+        &mut self,
+        buf: &[u8],
+        found: MatchRange,
+        end: usize,
+    ) -> (usize, Option<MatchRange>) {
+        let mut end = end;
+        let mut last = found;
+        loop {
+            let at = if last.is_empty() {
+                last.end + 1
+            } else {
+                last.end
+            };
+            let next = if at <= buf.len() {
+                self.engine.find_next_match(buf, at, self.scratch)
+            } else {
+                None
+            };
+            match next {
+                Some(next) if next.start < end => {
+                    end = end.max(self.region_end(buf, next));
+                    last = next;
+                }
+                other => return (end, other),
+            }
+        }
+    }
+
     /// Finds each match, widens it to lines, and handles the lines between matches.
     fn search_regions(&mut self, buf: &[u8]) -> Result<(), SearchError> {
         let len = buf.len();
         self.engine.begin_window(buf, self.scratch);
         let term = self.plan.line_term;
         let mut cursor = 0;
+        let mut carried: Option<MatchRange> = None;
         while cursor < len {
             if self.st.stop {
                 return Ok(());
@@ -77,19 +120,20 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             if self.st.limit_hit {
                 return self.trail(buf, cursor, len);
             }
-            let Some(found) = self.engine.find_next_match(buf, cursor, self.scratch) else {
+            let next = match carried.take() {
+                Some(found) => Some(found),
+                None => self.engine.find_next_match(buf, cursor, self.scratch),
+            };
+            let Some(found) = next else {
                 break;
             };
             if found.is_empty() && found.start == len && buf[len - 1] == term {
                 break;
             }
             let line_start = line_start_before(buf, cursor, found.start, term);
-            let line_end = if found.end > found.start && buf[found.end - 1] == term {
-                found.end
-            } else {
-                line_end_after(buf, found.end, len, term)
-            };
+            let (line_end, after) = self.extend_region(buf, found, self.region_end(buf, found));
             let reached = self.walk_gap(buf, cursor, line_start)?;
+            carried = after;
             if reached < line_start || self.st.limit_hit || self.st.stop {
                 cursor = reached;
                 continue;
