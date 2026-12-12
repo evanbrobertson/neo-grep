@@ -4,11 +4,11 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use neog_common::{Diagnostic, ErrorSink, InFileDelimiter, InFileSpec, Severity, WalkConfig};
+use neog_common::{Diagnostic, InFileDelimiter, InFileSpec, Severity, WalkConfig};
 
 use crate::backend::{EntryStat, stat_from_metadata};
 use crate::entries::FileKind;
-use crate::shared::{Ancestor, DirTask, RootInfo, Shared, diagnostic_path};
+use crate::shared::{Ancestor, DirTask, Reports, RootInfo, Shared, diagnostic_path};
 
 /// A path to search, before it is looked at.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,7 +83,7 @@ fn read_in_file(spec: &InFileSpec) -> io::Result<Vec<u8>> {
 ///
 /// `rg` keeps the position of `--in` among the positional paths; the configuration does not,
 /// so the lists come first, which is where they usually are on a command line.
-pub(crate) fn collect_roots(cfg: &WalkConfig, sink: &ErrorSink) -> Vec<RootSpec> {
+pub(crate) fn collect_roots(cfg: &WalkConfig, sink: Reports<'_>) -> Vec<RootSpec> {
     let named = |path: &PathBuf| RootSpec {
         path: path.clone(),
         implicit: false,
@@ -224,6 +224,8 @@ mod tests {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
+    use neog_common::ErrorSink;
+
     use super::*;
 
     fn paths(data: &[u8], delimiter: InFileDelimiter) -> Vec<String> {
@@ -275,7 +277,7 @@ mod tests {
                 ..WalkConfig::default()
             };
             let sink = ErrorSink::new(true);
-            let roots = collect_roots(&cfg, &sink);
+            let roots = collect_roots(&cfg, Reports::from(&sink));
             let found: Vec<&Path> = roots.iter().map(|root| root.path.as_path()).collect();
             assert_eq!(
                 found,

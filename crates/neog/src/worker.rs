@@ -50,6 +50,70 @@ impl Shared<'_> {
             && (props.can_match_line_term || props.has_line_anchors || props.has_text_anchors)
     }
 
+    /// Notes that a file was searched. `discarded` is the printer's word that a count it
+    /// printed does not count.
+    fn note_match(&self, stats: &FileStats, discarded: bool) -> WalkControl {
+        if !self.counts(stats) || discarded {
+            return WalkControl::Continue;
+        }
+        self.matched.store(true, Ordering::Relaxed);
+        if self.quiet && !self.printer_config.stats {
+            self.stop.store(true, Ordering::Relaxed);
+            return WalkControl::Quit;
+        }
+        WalkControl::Continue
+    }
+
+    /// Reports a failed search and decides whether the run goes on.
+    fn fail(&self, error: &SearchError, path: Option<&Path>) -> WalkControl {
+        let severity = match error {
+            SearchError::BrokenPipe => {
+                self.stop_for_broken_pipe();
+                return WalkControl::Quit;
+            }
+            SearchError::Open(_) | SearchError::Read(_) | SearchError::LineTooLong => {
+                Severity::NonFatal
+            }
+            SearchError::Write(_) | SearchError::UnknownEncoding(_) => Severity::Fatal,
+        };
+        let message = error.to_string();
+        let diagnostic = match path {
+            Some(path) => Diagnostic::with_path(severity, path, message),
+            None => Diagnostic::new(severity, message),
+        };
+        self.errors.report(&diagnostic);
+        if severity == Severity::Fatal {
+            self.stop.store(true, Ordering::Relaxed);
+            return WalkControl::Quit;
+        }
+        WalkControl::Continue
+    }
+
+    /// Settles a search that a worker ran apart from the run, once every earlier file is settled.
+    /// `carry` holds the bytes that files which failed printed, which `rg` counts with the next
+    /// file that succeeds.
+    pub fn settle_ordered(
+        &self,
+        searched: Searched,
+        path: Option<&Path>,
+        carry: &mut u64,
+    ) -> WalkControl {
+        match searched.result {
+            Ok(stats) => {
+                let mut file = stats;
+                let printed = carry.saturating_add(searched.printed);
+                file.bytes_printed = file.bytes_printed.saturating_add(printed);
+                *carry = 0;
+                lock(&self.totals).add_file(&file);
+                self.note_match(&stats, searched.discarded)
+            }
+            Err(error) => {
+                *carry = carry.saturating_add(searched.printed);
+                self.fail(&error, path)
+            }
+        }
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
@@ -68,6 +132,15 @@ impl Shared<'_> {
             self.matched.store(true, Ordering::Relaxed);
         }
     }
+}
+
+/// One finished search that has not been settled: what the run learns from a file.
+pub struct Searched {
+    pub result: Result<FileStats, SearchError>,
+    /// What the printer wrote for this file.
+    pub printed: u64,
+    /// The printer wrote a count that does not count, so the file is no match.
+    pub discarded: bool,
 }
 
 /// A worker's private state. Dropping it adds its statistics to the run totals.
@@ -157,39 +230,32 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
         file.bytes_printed = file.bytes_printed.saturating_add(printed - self.printed);
         self.printed = printed;
         self.stats.add_file(&file);
-        if !self.shared.counts(stats) || self.printer.count_discarded() {
-            return WalkControl::Continue;
-        }
-        self.shared.matched.store(true, Ordering::Relaxed);
-        if self.shared.quiet && !self.shared.printer_config.stats {
-            self.shared.stop.store(true, Ordering::Relaxed);
-            return WalkControl::Quit;
-        }
-        WalkControl::Continue
+        self.shared
+            .note_match(stats, self.printer.count_discarded())
     }
 
     fn fail(&mut self, error: &SearchError, path: Option<&Path>) -> WalkControl {
-        let severity = match error {
-            SearchError::BrokenPipe => {
-                self.shared.stop_for_broken_pipe();
-                return WalkControl::Quit;
-            }
-            SearchError::Open(_) | SearchError::Read(_) | SearchError::LineTooLong => {
-                Severity::NonFatal
-            }
-            SearchError::Write(_) | SearchError::UnknownEncoding(_) => Severity::Fatal,
-        };
-        let message = error.to_string();
-        let diagnostic = match path {
-            Some(path) => Diagnostic::with_path(severity, path, message),
-            None => Diagnostic::new(severity, message),
-        };
-        self.shared.errors.report(&diagnostic);
-        if severity == Severity::Fatal {
-            self.shared.stop.store(true, Ordering::Relaxed);
-            return WalkControl::Quit;
+        self.shared.fail(error, path)
+    }
+
+    /// Searches one target and returns what happened without settling it. The caller settles
+    /// results in the order of its choosing, with [`Shared::settle_ordered`].
+    pub fn search_apart(&mut self, target: SearchTarget<'_>) -> Searched {
+        let result = self.search(target);
+        let total = self.printer.bytes_printed();
+        assert!(total >= self.printed, "a printer's count only grows");
+        let printed = total - self.printed;
+        self.printed = total;
+        Searched {
+            result,
+            printed,
+            discarded: self.printer.count_discarded(),
         }
-        WalkControl::Continue
+    }
+
+    /// The sink, so the caller can collect what a search wrote.
+    pub fn sink_mut(&mut self) -> &mut O {
+        &mut self.sink
     }
 }
 

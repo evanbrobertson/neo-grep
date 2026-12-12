@@ -6,7 +6,9 @@
 //! `d_type` so a plain file costs no `stat`, never probes for an ignore file the listing did not
 //! show, and opens files relative to their directory.
 //!
-//! With `--sort` the walk is single threaded and visits files in a fixed order.
+//! With `--sort` the walk is single threaded and visits files in a fixed order. [`walk_held`]
+//! runs that walk but keeps its diagnostics back, so a caller that searches the files on other
+//! threads can report each one at the point of the walk where `rg` raises it.
 
 #![deny(unsafe_code)]
 
@@ -33,7 +35,9 @@ use neog_ignore::IgnoreRoot;
 pub use neog_ignore::{IgnoreEnv, IgnoreError};
 
 use crate::roots::collect_roots;
-use crate::shared::Shared;
+use crate::shared::{Reports, Shared};
+
+pub use crate::shared::Held;
 
 /// Walks the paths of `cfg` and calls `visit` for every file to search.
 ///
@@ -70,19 +74,50 @@ pub fn walk_with_env<W, M, V>(
     M: Fn(usize) -> W + Sync,
     V: Fn(&mut W, SearchTarget<'_>) -> WalkControl + Sync,
 {
+    walk_reports(cfg, Reports::from(error_sink), env, make_worker, visit);
+}
+
+/// [`walk_parallel`] that puts every diagnostic in `held` instead of reporting it. The caller
+/// takes them out of `held` from its `visit`, which then runs on the walking thread in the order
+/// the walk raised them, and reports them itself. Whatever remains after the walk returns,
+/// including a fatal diagnostic, is in `held` too.
+pub fn walk_held<W, M, V>(
+    cfg: &WalkConfig,
+    held: &Held,
+    error_sink: &ErrorSink,
+    make_worker: M,
+    visit: V,
+) where
+    M: Fn(usize) -> W + Sync,
+    V: Fn(&mut W, SearchTarget<'_>) -> WalkControl + Sync,
+{
+    let reports = Reports::held(error_sink, held);
+    walk_reports(cfg, reports, &IgnoreEnv::from_process(), make_worker, visit);
+}
+
+fn walk_reports<W, M, V>(
+    cfg: &WalkConfig,
+    reports: Reports<'_>,
+    env: &IgnoreEnv,
+    make_worker: M,
+    visit: V,
+) where
+    M: Fn(usize) -> W + Sync,
+    V: Fn(&mut W, SearchTarget<'_>) -> WalkControl + Sync,
+{
     let ignore = match IgnoreRoot::new(cfg, env) {
         Ok(ignore) => ignore,
         Err(error) => {
-            error_sink.report(&Diagnostic::new(Severity::Fatal, error.to_string()));
-            assert!(error_sink.has_fatal_error(), "a bad flag value is fatal");
+            reports.report(&Diagnostic::new(Severity::Fatal, error.to_string()));
+            assert!(reports.has_fatal_error(), "a bad flag value is fatal");
             return;
         }
     };
     for warning in ignore.warnings() {
-        error_sink.report(warning);
+        reports.report(warning);
     }
-    let shared = Shared::new(cfg, error_sink, ignore);
-    let roots = collect_roots(cfg, error_sink);
+    let shared = Shared::new(cfg, reports, ignore);
+    let roots = collect_roots(cfg, reports);
     let threads = cfg.effective_threads();
     assert!((1..=MAX_WORKERS).contains(&threads));
     assert!(cfg.sort.field == SortField::None || threads == 1);

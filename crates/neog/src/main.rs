@@ -13,6 +13,7 @@ mod modes;
 mod observed;
 mod search;
 mod sink;
+mod sorted_par;
 mod worker;
 
 use std::ffi::OsString;
