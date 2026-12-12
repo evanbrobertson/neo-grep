@@ -147,8 +147,18 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         self.maybe_flush()
     }
 
+    /// A matching line counts at least once for a printer that counts the empty match at the
+    /// end of an unterminated last line, which `SpanIter` drops.
+    fn floor_count(&self, count: u64) -> u64 {
+        if self.counts_empty_end {
+            count.max(1)
+        } else {
+            count
+        }
+    }
+
     /// The fused path: a matching line goes straight to `write_match_line`, with more than
-    /// 8,192 matches split into continuation chunks. Returns the number of spans.
+    /// 8,192 matches split into continuation chunks. Returns the number of matches.
     pub fn emit_fused(
         &mut self,
         chunk: &[u8],
@@ -197,7 +207,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         }
         let flags = chunk_flags(chunk_index, true, crlf);
         self.write_chunk(haystack, line, chunk_first, flags)?;
-        Ok(count)
+        Ok(self.floor_count(count))
     }
 
     /// Counts the matches in a line without writing anything, for the summary modes. A line
@@ -331,7 +341,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             self.push_span(chunk, &mut batch, range)?;
         }
         self.finish_batch_line(&batch);
-        Ok(batch.count)
+        Ok(self.floor_count(batch.count))
     }
 
     /// Writes a multi-line block as one record, with every match in it. The spans and capture

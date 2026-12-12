@@ -13,6 +13,13 @@ const MV: &str = "fix/mv.txt";
 const CRLF: &str = "fix/crlf.txt";
 const T1: &str = "fix/t1.txt";
 const BIN: &str = "fix/bin36.dat";
+const R1: &str = "fix/r1.txt";
+const R2: &str = "fix/r2.txt";
+const R4: &str = "fix/r4.txt";
+const ADJ: &str = "fix/adj.txt";
+const GAP: &str = "fix/gap.txt";
+const E4: &str = "fix/e4.txt";
+const ANCHOR: &str = "fix/anchor.txt";
 
 /// `-U -r` expands capture groups, with or without a match across lines.
 fn block_captures() -> Vec<Case> {
@@ -47,6 +54,13 @@ fn count_matches_at_eof() -> Vec<Case> {
             &["--count-matches", "-v", "x", NT],
             &["-c", "$", NT],
             &["--stats", "$", NT],
+            &["--count-matches", "--stats", "$", NT],
+            &["--count-matches", "--stats", "$", NT3],
+            &["--count-matches", "-m", "5", "$", NT],
+            &["--count-matches", "-m", "5", "o*$", NT3],
+            &["-c", "--stats", "$", NT],
+            &["--json", "$", NT],
+            &["-U", "--count-matches", "--stats", "$", NT],
         ],
     )
 }
@@ -136,11 +150,107 @@ fn binary_before_context() -> Vec<Case> {
     cases
 }
 
+/// Under `-z`, a `-U` search for a pattern that cannot match a line terminator is a line
+/// search, so the lines before a NUL past the 8-byte header are searched.
+fn zip_blocks() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for args in [
+        &["-z", "-U", "foo", "fixz"][..],
+        &["-z", "-U", "-l", "foo", "fixz"],
+        &["-z", "-U", "--binary", "foo", "fixz"],
+        &["-z", "-U", "foo", "fixz/zz.txt"],
+        &["-z", "-U", "-n", "foo", "fixz/zz.txt"],
+        &["-z", "-U", "-c", "foo", "fixz/zz.txt"],
+        &["-z", "-U", "--json", "foo", "fixz/zz.txt"],
+        &["-z", "-U", "--stats", "foo", "fixz/zz.txt"],
+        &["-z", "-U", "-a", "foo", "fixz/zz.txt"],
+        &["-z", "-U", "--binary", "foo", "fixz/zz.txt"],
+        &["-z", "-U", "-q", "foo", "fixz"],
+        &["-z", "-U", "foo1\\n", "fixz/zz.txt"],
+        &["-z", "-U", "--binary", "foo1\\n", "fixz"],
+        &["-z", "-l", "foo", "fixz"],
+        &["-U", "-l", "foo", "fixz"],
+    ] {
+        cases.push(Case::new("fix-zip-block", args).no_mmap());
+    }
+    cases
+}
+
+/// `-U` prints the lines of neighbouring matches as one when a replacement eats their line
+/// terminators, and `-m` counts every match.
+fn adjacent_blocks() -> Vec<Case> {
+    batch(
+        "fix-adjacent",
+        &[
+            &["-U", "-r", "X", "\\n", R1],
+            &["-U", "-r", "", "\\n", R1],
+            &["-U", "-r", "X", "\\s+", R1],
+            &["-U", "-n", "-r", "X", "\\n", R1],
+            &["-U", "--vimgrep", "-r", "X", "\\n", R1],
+            &["-U", "--json", "-r", "X", "\\n", R1],
+            &["-U", "-c", "-r", "X", "\\n", R1],
+            &["-U", "--stats", "-r", "X", "\\n", R1],
+            &["-U", "-r", "$1", "(a)b\\n", R2],
+            &["-U", "-n", "-b", "-r", "X", "foo\\d\\nbar", ADJ],
+            &["-U", "-n", "-b", "-r", "X", "foo\\d\\nbar", GAP],
+            &["-U", "-n", "-r", "X", "(a|b)\\n", R4],
+            &["-U", "-o", "-r", "X", "(a|b)\\n", R4],
+            &["-U", "--column", "-r", "X", "(a|b)\\n", R4],
+            &["-U", "-r", "X", "\\n", R4],
+            &["-U", "-m", "1", "-r", "X", "\\n", R1],
+            &["-U", "-m", "2", "-r", "X", "\\n", R4],
+            &["-U", "-m", "3", "-r", "X", "\\n", R4],
+            &["-U", "-m", "2", "-n", "-r", "X", "\\s+", R1],
+            &["-U", "-m", "1", "--stats", "\\s+", R1],
+            &["-U", "-n", "-b", "foo\\d\\nbar", ADJ],
+            &["-U", "--json", "foo\\d\\nbar", ADJ],
+        ],
+    )
+}
+
+/// After the last match of a block search, `-A` owes no separator.
+fn block_after_context() -> Vec<Case> {
+    batch(
+        "fix-block-after",
+        &[
+            &["-U", "-A1", "^$", E4],
+            &["-U", "-A1", "--vimgrep", "^$", E4],
+            &["-U", "-A1", "-n", "^$", E4],
+            &["-U", "-A1", "--json", "^$", E4],
+            &["-U", "-B1", "^$", E4],
+            &["-U", "-C1", "^$", E4],
+        ],
+    )
+}
+
+/// `-v -m` with a pattern that names `\z` has no line to skip to, and its context lines
+/// after the limit are context.
+fn anchored_invert_limit() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for args in [
+        &["--json", "-v", "-B1", "-m1", "b\\z", ANCHOR][..],
+        &["--json", "-v", "-B1", "-A1", "-m1", "b\\z", ANCHOR],
+        &["-v", "-B1", "-m1", "b\\z", ANCHOR],
+        &["-v", "-A2", "-m1", "-n", "b\\z", ANCHOR],
+        &["-v", "-A3", "-m1", "-n", "e\\z", ANCHOR],
+        &["--stats", "-v", "-B1", "-m1", "b\\z", ANCHOR],
+        &["--stats", "-v", "-A1", "-m1", "\\Atwo", ANCHOR],
+        &["--json", "-v", "-B1", "-m1", "ab", ANCHOR],
+    ] {
+        cases.push(Case::new("fix-anchor-limit", args).no_mmap());
+    }
+    cases
+}
+
 pub fn cases() -> Vec<Case> {
     let mut cases = block_captures();
     cases.extend(count_matches_at_eof());
     cases.extend(zip_first_reads());
     cases.extend(limit_and_context());
     cases.extend(binary_before_context());
+    cases.extend(zip_blocks());
+    cases.extend(adjacent_blocks());
+    cases.extend(block_after_context());
+    cases.extend(anchored_invert_limit());
     cases
 }

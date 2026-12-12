@@ -259,7 +259,7 @@ where
     if plan.search_zip {
         feed.peek_zip_header();
     }
-    if plan.multiline {
+    if plan.searches_regions() {
         feed.for_multiline();
     } else if plan.can_prefetch() {
         feed.allow_prefetch(MIN_FILE_BYTES);
@@ -270,7 +270,7 @@ where
     } else {
         meta.binary
     };
-    let result = if plan.multiline {
+    let result = if plan.searches_regions() {
         core.run_multiline(&mut feed)
     } else {
         core.run(&mut feed)

@@ -92,7 +92,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     /// Updates the after-context and `-m` state once a sunk line ending at `end` is written.
     fn after_sunk(&mut self, end: usize) {
         let plan = self.plan;
-        if plan.quit_on_first {
+        if self.quit_on_first {
             self.stop_at(end);
         }
         if self.st.limit_hit {
@@ -105,13 +105,13 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         {
             self.st.limit_hit = true;
             // A `-v` or block search skips to the end of the buffer once the limit is hit.
-            self.st.limit_end_abs = if plan.spans_lines || plan.invert {
+            self.st.limit_end_abs = if plan.skips_buffer() {
                 self.st.window_end_abs
             } else {
                 self.st.abs_base + end as u64
             };
             self.st.trail_left = plan.after;
-            if plan.after == 0 && !plan.passthru && !plan.spans_lines && !plan.invert {
+            if plan.after == 0 && !plan.passthru && !plan.skips_buffer() {
                 self.stop_at(end);
             }
         }
@@ -200,10 +200,11 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     /// search skips to the end of the buffer first, so that is where it counts from.
     pub fn trail(&mut self, buf: &[u8], from: usize, to: usize) -> Result<(), SearchError> {
         let plan = self.plan;
-        if plan.spans_lines || plan.invert {
+        let skips = plan.skips_buffer();
+        if skips {
             self.st.limit_end_abs = self.st.window_end_abs;
         }
-        let skipped_to = if plan.invert && !plan.passthru {
+        let skipped_to = if skips && plan.invert && !plan.passthru {
             self.first_unsunk_end(buf, from, to)
         } else {
             None
@@ -223,7 +224,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             let end = line_end_after(buf, position, to, plan.line_term);
             let tail = end - self.trailing_terminator(buf, position, end);
             let hit = self.first_match(buf, position, tail);
-            if hit.is_some() != plan.invert && !plan.passthru {
+            if hit.is_some() != plan.invert && !plan.passthru && !plan.slow_invert() {
                 self.emit_sunk(buf, (position, end), hit)?;
                 // Under `-v`, `rg` goes back to the end of the buffer after the `-A` lines
                 // that come before the first line it skipped. Only the later ones stay counted.
@@ -232,6 +233,9 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
                 }
             } else {
                 self.emit_context(buf, position, end)?;
+                if plan.slow_invert() {
+                    self.st.limit_end_abs = self.st.abs_base + end as u64;
+                }
             }
             position = end;
             if !plan.passthru {
@@ -253,20 +257,20 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
 
     /// Under `-v`, the end of the first line in `[from, to)` that matches, where `rg` has
     /// already skipped to when the limit is hit. `None` when there is none, or when it ends
-    /// the buffer, since then `rg` has nothing left to skip.
+    /// the buffer, since then `rg` has nothing left to skip. `rg` finds it by searching the
+    /// buffer, not each line.
     fn first_unsunk_end(&mut self, buf: &[u8], from: usize, to: usize) -> Option<usize> {
         let buffer_end = self.st.window_end_abs.saturating_sub(self.st.abs_base);
         let to = to.min(usize::try_from(buffer_end).unwrap_or(to));
-        let mut position = from;
-        while position < to {
-            let end = line_end_after(buf, position, to, self.plan.line_term);
-            let tail = end - self.trailing_terminator(buf, position, end);
-            if self.first_match(buf, position, tail).is_some() {
-                return (end < to).then_some(end);
-            }
-            position = end;
+        if from >= to {
+            return None;
         }
-        None
+        let hay_end = to - self.trailing_terminator(buf, from, to);
+        let hay = &buf[from..hay_end];
+        self.engine.begin_window(hay, self.scratch);
+        let found = self.engine.find_next_match(hay, 0, self.scratch)?;
+        let end = line_end_after(buf, from + found.start, to, self.plan.line_term);
+        (end < to).then_some(end)
     }
 
     /// The `-B` lines before the point `rg` skipped to that the `-A` lines did not reach.

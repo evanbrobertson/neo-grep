@@ -163,6 +163,15 @@ impl PrinterSink for SummaryPrinter {
 
     fn on_binary_detected(&mut self, _offset: FileOffset) {}
 
+    fn quit_after_first_match(&self) -> bool {
+        // `--stats` makes `rg` read on, to count what it searched.
+        let existence = matches!(
+            self.kind,
+            SummaryKind::Quiet | SummaryKind::FilesWithMatches | SummaryKind::FilesWithoutMatch
+        );
+        existence && !self.cfg.stats
+    }
+
     fn end_file(
         &mut self,
         binary_offset: Option<FileOffset>,
