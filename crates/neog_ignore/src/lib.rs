@@ -15,9 +15,11 @@
 
 mod class;
 mod decide;
+mod ends;
 mod error;
 mod glob;
 mod global;
+mod hash;
 mod node;
 mod overrides;
 mod ruleset;

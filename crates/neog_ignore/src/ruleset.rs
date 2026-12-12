@@ -4,10 +4,10 @@
 //! matches, so it runs the tiers in order and stops as soon as the best rule found beats every
 //! rule left in the later tiers.
 
-use std::collections::HashMap;
-
+use crate::ends::EndFilter;
 use crate::error::GlobError;
 use crate::glob::{Glob, Token, tokens_match};
+use crate::hash::NameMap;
 
 /// Tiers, in lookup order: exact name, extension, name prefix, name glob, path glob.
 const TIER_COUNT: usize = 5;
@@ -119,16 +119,33 @@ struct Seq {
     case_insensitive: bool,
 }
 
+impl Seq {
+    /// Adds the endings of an entry name that matches this sequence. A name holds no `/`, so
+    /// the part of a closing literal after its last `/` is what the name ends with. A
+    /// sequence that closes with a wildcard, or with a `/`, can end any way.
+    fn add_ends(&self, filter: &mut EndFilter) {
+        let Some(Token::Lit(bytes)) = self.tokens.last() else {
+            return filter.allow_any();
+        };
+        match bytes.rsplit(|&byte| byte == b'/').next() {
+            Some(tail) if !tail.is_empty() => filter.add_tail(tail, self.case_insensitive),
+            _ => filter.allow_any(),
+        }
+    }
+}
+
 /// A parsed set of rules from one source.
 #[derive(Debug, Default)]
 pub struct RuleSet {
     rules: Vec<Rule>,
-    exact: HashMap<Vec<u8>, Vec<u32>>,
-    extension: HashMap<Vec<u8>, Vec<(u32, Vec<u8>)>>,
+    exact: NameMap<Vec<u32>>,
+    extension: NameMap<Vec<(u32, Vec<u8>)>>,
     prefix: Vec<(Vec<u8>, u32)>,
     globs: Vec<Seq>,
     paths: Vec<Seq>,
     max_after: [Option<u32>; TIER_COUNT],
+    /// The endings of an entry name that matches some rule.
+    ends: EndFilter,
 }
 
 enum Placement {
@@ -289,6 +306,7 @@ impl RuleSetBuilder {
             later = later.max(tier_max[tier]);
         }
         assert!(set.max_after[TIER_COUNT - 1].is_none());
+        set.ends = name_ends(set);
         let top_index = set.rules.len().checked_sub(1);
         assert!(
             later.map(|index| index as usize) <= top_index,
@@ -296,6 +314,24 @@ impl RuleSetBuilder {
         );
         self.set
     }
+}
+
+/// The endings an entry name can have and still match some rule of the set.
+fn name_ends(set: &RuleSet) -> EndFilter {
+    let mut filter = EndFilter::EMPTY;
+    for name in set.exact.keys() {
+        filter.add_tail(name, false);
+    }
+    for suffix in set.extension.values().flatten().map(|entry| &entry.1) {
+        filter.add_tail(suffix, false);
+    }
+    if !set.prefix.is_empty() {
+        filter.allow_any();
+    }
+    for seq in set.globs.iter().chain(&set.paths) {
+        seq.add_ends(&mut filter);
+    }
+    filter
 }
 
 impl RuleSet {
@@ -356,7 +392,10 @@ impl RuleSet {
 
     fn extension_hit(&self, name: &[u8], is_dir: bool) -> Option<u32> {
         assert!(!name.is_empty());
-        let dot = name.iter().rposition(|&byte| byte == b'.')?;
+        if self.extension.is_empty() {
+            return None;
+        }
+        let dot = memchr::memrchr(b'.', name)?;
         let entries = self.extension.get(&name[dot + 1..])?;
         assert!(!entries.is_empty(), "a key has at least one rule");
         let mut best = None;
@@ -409,20 +448,11 @@ impl RuleSet {
             path.is_some() || self.paths.is_empty(),
             "path rules need a path"
         );
-        let mut best = None;
-        best = best.max(self.exact_hit(name, is_dir));
-        if best > self.max_after[TIER_EXACT] {
-            return self.hit(best);
+        assert!(!name.is_empty(), "a name is never empty");
+        if !self.ends.admits_end_of(name) {
+            return None;
         }
-        best = best.max(self.extension_hit(name, is_dir));
-        if best > self.max_after[TIER_EXTENSION] {
-            return self.hit(best);
-        }
-        best = best.max(self.prefix_hit(name, is_dir));
-        if best > self.max_after[TIER_PREFIX] {
-            return self.hit(best);
-        }
-        best = best.max(self.seq_hit(&self.globs, name, is_dir));
+        let mut best = self.find_by_name(name, is_dir);
         if best > self.max_after[TIER_GLOB] {
             return self.hit(best);
         }
@@ -431,6 +461,30 @@ impl RuleSet {
         }
         assert!(self.max_after[TIER_PATH].is_none());
         self.hit(best)
+    }
+
+    /// The endings an entry name can have when some rule matches it. A name that ends any other
+    /// way matches no rule of this set.
+    pub(crate) fn ends(&self) -> EndFilter {
+        self.ends
+    }
+
+    /// The best rule of the tiers that look at the name, stopping as soon as no later tier can
+    /// beat it. The caller checks `max_after[TIER_GLOB]` for the result.
+    fn find_by_name(&self, name: &[u8], is_dir: bool) -> Option<u32> {
+        let mut best = self.exact_hit(name, is_dir);
+        if best > self.max_after[TIER_EXACT] {
+            return best;
+        }
+        best = best.max(self.extension_hit(name, is_dir));
+        if best > self.max_after[TIER_EXTENSION] {
+            return best;
+        }
+        best = best.max(self.prefix_hit(name, is_dir));
+        if best > self.max_after[TIER_PREFIX] {
+            return best;
+        }
+        best.max(self.seq_hit(&self.globs, name, is_dir))
     }
 
     fn hit(&self, index: Option<u32>) -> Option<Hit> {
@@ -567,6 +621,53 @@ mod tests {
         assert!(rules.find(b"x.md", None, false).is_some());
         let (strict, _) = RuleSet::from_ignore_file(b"README\n", false);
         assert!(strict.find(b"readme", None, false).is_none());
+    }
+
+    #[test]
+    fn the_ending_filter_never_rejects_a_name_a_rule_matches() {
+        let rules =
+            set("inner/x\n/top_*.txt\ndocs/gen-*.md\n**/.cache/state.json\nbuild/\n*.o\nz\n");
+        for (path, expected) in [
+            ("inner/x", true),
+            ("top_1.txt", true),
+            ("docs/gen-a.md", true),
+            ("a/b/.cache/state.json", true),
+            ("build", true),
+            ("lib.o", true),
+            ("a/z", true),
+            ("inner/y", false),
+            ("sub/inner/x", false),
+            ("top_1.rs", false),
+            ("plain.md", false),
+            ("a/b/.cache/state.yaml", false),
+        ] {
+            let verdict = verdict(&rules, path, true);
+            assert_eq!(verdict.is_some(), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn the_ending_filter_folds_case_for_case_insensitive_sets() {
+        let (rules, _) = RuleSet::from_ignore_file(b"docs/Read.ME\n*.Log\n", true);
+        assert!(
+            rules
+                .find(b"read.me", Some(b"docs/read.me"), false)
+                .is_some()
+        );
+        assert!(rules.find(b"A.LOG", Some(b"x/A.LOG"), false).is_some());
+        assert!(rules.find(b"A.LOT", Some(b"x/A.LOT"), false).is_none());
+    }
+
+    #[test]
+    fn a_wildcard_tail_leaves_the_ending_filter_open() {
+        let rules = set("prefix*\nsrc/**\n");
+        assert!(
+            rules
+                .find(b"prefix-anything", Some(b"prefix-anything"), false)
+                .is_some()
+        );
+        assert!(rules.find(b"deep", Some(b"src/a/deep"), false).is_some());
+        assert!(rules.find(b"other", Some(b"lib/other"), false).is_none());
     }
 
     #[test]
