@@ -250,7 +250,7 @@ impl<'s, 'a> Pipeline<'s, 'a> {
     /// One worker thread: searches files until the walk is over.
     fn work(&self) {
         let _abort = AbortOnPanic(self);
-        let mut worker = Worker::new(self.shared, BufferSink::new(self));
+        let mut worker = Worker::new(self.shared, WorkerSink::Buffered(BufferSink::new(self)));
         while let Some(item) = self.take() {
             let Item {
                 seq,
@@ -258,14 +258,14 @@ impl<'s, 'a> Pipeline<'s, 'a> {
                 explicit,
                 held,
             } = item;
-            worker.sink_mut().begin(seq, held);
+            worker.sink_mut().buffered().begin(seq, held);
             let target = if explicit {
                 SearchTarget::explicit(&path)
             } else {
                 SearchTarget::walked(&path, None)
             };
             let searched = worker.search_apart(target);
-            let (bytes, held) = worker.sink_mut().finish();
+            let (bytes, held) = worker.sink_mut().buffered().finish();
             self.complete(
                 seq,
                 Done {
@@ -309,8 +309,44 @@ impl Drop for AbortOnPanic<'_, '_, '_> {
     }
 }
 
-/// A worker's sink: output waits in memory for its turn, unless it grows large.
-struct BufferSink<'p, 's, 'a> {
+/// The sink of every worker, stdout or `--sort`.
+///
+/// The search loops are generic over the sink, so a second sink type compiles all of them a
+/// second time: about 400 KiB of the binary. A flush happens once per file or per 64 KiB of
+/// output, so choosing the variant at run time costs nothing measurable.
+pub enum WorkerSink<'p, 's, 'a> {
+    Stdout(StdoutSink<'s>),
+    Buffered(BufferSink<'p, 's, 'a>),
+}
+
+impl<'p, 's, 'a> WorkerSink<'p, 's, 'a> {
+    /// The buffering sink of a `--sort` worker, which is the only kind it builds.
+    fn buffered(&mut self) -> &mut BufferSink<'p, 's, 'a> {
+        match self {
+            Self::Buffered(sink) => sink,
+            Self::Stdout(_) => unreachable!("a --sort worker has a buffering sink"),
+        }
+    }
+}
+
+impl OutputSink for WorkerSink<'_, '_, '_> {
+    fn flush_chunk(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Stdout(sink) => sink.flush_chunk(out),
+            Self::Buffered(sink) => sink.flush_chunk(out),
+        }
+    }
+
+    fn finish_file(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Stdout(sink) => sink.finish_file(out),
+            Self::Buffered(sink) => sink.finish_file(out),
+        }
+    }
+}
+
+/// A `--sort` worker's sink: output waits in memory for its turn, unless it grows large.
+pub struct BufferSink<'p, 's, 'a> {
     pipe: &'p Pipeline<'s, 'a>,
     seq: u64,
     bytes: Vec<u8>,
