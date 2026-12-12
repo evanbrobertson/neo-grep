@@ -1,0 +1,4 @@
+tests/fixtures/a.txt:1:foo bar
+tests/fixtures/a.txt:2:baz foo foo
+tests/fixtures/a.txt:4:foo end
+tests/fixtures/b.txt:2:foo two

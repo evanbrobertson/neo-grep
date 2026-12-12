@@ -419,6 +419,14 @@ fn separator() -> LineMatchRecord {
     }
 }
 
+/// The package directory, canonicalized the way `rg` resolves a hyperlink path.
+pub fn crate_root() -> PathBuf {
+    ok(
+        std::fs::canonicalize(env!("CARGO_MANIFEST_DIR")),
+        "canonical crate root",
+    )
+}
+
 fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -434,10 +442,16 @@ fn golden_path(name: &str) -> PathBuf {
 
 /// Runs `/usr/bin/rg` in the fixtures directory and returns its stdout.
 fn run_rg(args: &[&str], stdin: Option<&[u8]>) -> Vec<u8> {
+    let from_root = args.iter().any(|arg| arg.contains("tests/fixtures/"));
+    let dir = if from_root {
+        crate_root()
+    } else {
+        fixtures_dir()
+    };
     let spawned = Command::new("/usr/bin/rg")
         .args(["--no-config", "-j1", "--sort", "path"])
         .args(args)
-        .current_dir(fixtures_dir())
+        .current_dir(dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn();
@@ -454,10 +468,31 @@ pub fn golden(name: &str, args: &[&str], stdin: Option<&[u8]>) -> Vec<u8> {
     let path = golden_path(name);
     if std::env::var_os("NEOG_REGEN_GOLDEN").is_some() {
         let stdout = run_rg(args, stdin);
-        ok(std::fs::write(&path, &stdout), "write golden");
+        let portable = replace_bytes(&stdout, root_bytes().as_slice(), b"@ROOT@");
+        ok(std::fs::write(&path, portable), "write golden");
         return stdout;
     }
-    ok(std::fs::read(&path), "read golden")
+    let stored = ok(std::fs::read(&path), "read golden");
+    replace_bytes(&stored, b"@ROOT@", root_bytes().as_slice())
+}
+
+fn root_bytes() -> Vec<u8> {
+    crate_root().into_os_string().into_encoded_bytes()
+}
+
+fn replace_bytes(haystack: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let mut result = Vec::with_capacity(haystack.len());
+    let mut at = 0;
+    while at < haystack.len() {
+        if haystack[at..].starts_with(from) {
+            result.extend_from_slice(to);
+            at += from.len();
+        } else {
+            result.push(haystack[at]);
+            at += 1;
+        }
+    }
+    result
 }
 
 /// Replaces every timing in `output` with a fixed token, so two runs can compare equal.

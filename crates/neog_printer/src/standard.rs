@@ -249,11 +249,17 @@ impl StandardPrinter {
         assert!(written.is_ok(), "writing to a Vec cannot fail");
     }
 
+    /// The line number the printer works with: none unless `-n` is on, as in `rg`, whose
+    /// searcher does not count lines otherwise.
+    fn line_number_of(&self, number: Option<u64>) -> Option<u64> {
+        number.filter(|_| self.cfg.line_number)
+    }
+
     fn match_line(&mut self, view: &MatchLineView<'_>, caps: &CaptureSlots, out: &mut Vec<u8>) {
         let item = Item {
             context: false,
             line: view.line,
-            number: view.line_number.map(|number| number.0),
+            number: self.line_number_of(view.line_number.map(|number| number.0)),
             offset: view.absolute_offset_bytes.0,
             spans: SpanList::new(view.first_span, view.extra_spans),
             caps_base: 0,
@@ -290,7 +296,8 @@ impl StandardPrinter {
             let item = Item {
                 context,
                 line,
-                number: (record.line_number.0 != 0).then_some(record.line_number.0),
+                number: self
+                    .line_number_of((record.line_number.0 != 0).then_some(record.line_number.0)),
                 offset: record.absolute_offset_bytes.0,
                 spans: SpanList::from_slice(spans),
                 caps_base: usize::try_from(record.submatch_start_index).unwrap_or(0),

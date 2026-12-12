@@ -1,0 +1,7 @@
+x1
+foo
+bar
+x2
+foo
+bar baz
+end

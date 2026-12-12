@@ -1,0 +1,7 @@
+]8;;zed://file@ROOT@/tests/fixtures/a.txt:1:1\[0m[35mtests/fixtures/a.txt[0m]8;;\
+]8;;zed://file@ROOT@/tests/fixtures/a.txt:1:1\[0m[32m1[0m]8;;\:[0m[1m[31mfoo[0m bar
+]8;;zed://file@ROOT@/tests/fixtures/a.txt:2:5\[0m[32m2[0m]8;;\:baz [0m[1m[31mfoo[0m [0m[1m[31mfoo[0m
+]8;;zed://file@ROOT@/tests/fixtures/a.txt:4:1\[0m[32m4[0m]8;;\:[0m[1m[31mfoo[0m end
+
+]8;;zed://file@ROOT@/tests/fixtures/b.txt:1:1\[0m[35mtests/fixtures/b.txt[0m]8;;\
+]8;;zed://file@ROOT@/tests/fixtures/b.txt:2:1\[0m[32m2[0m]8;;\:[0m[1m[31mfoo[0m two

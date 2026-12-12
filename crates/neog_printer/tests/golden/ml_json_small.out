@@ -1,0 +1,4 @@
+{"type":"begin","data":{"path":{"text":"m.txt"}}}
+{"type":"match","data":{"path":{"text":"m.txt"},"lines":{"text":"a\nb\n"},"line_number":1,"absolute_offset":0,"submatches":[{"match":{"text":"a\nb"},"start":0,"end":3}]}}
+{"type":"end","data":{"path":{"text":"m.txt"},"binary_offset":null,"stats":{"elapsed":{"secs":0,"nanos":7705,"human":"0.000008s"},"searches":1,"searches_with_match":1,"bytes_searched":6,"bytes_printed":221,"matched_lines":2,"matches":1}}}
+{"data":{"elapsed_total":{"human":"0.000462s","nanos":462113,"secs":0},"stats":{"bytes_printed":221,"bytes_searched":6,"elapsed":{"human":"0.000008s","nanos":7705,"secs":0},"matched_lines":2,"matches":1,"searches":1,"searches_with_match":1}},"type":"summary"}

@@ -57,3 +57,22 @@ pub const fn walked_a() -> Input {
 pub const fn walked_bin() -> Input {
     Input::walked("dir2/bin.dat", BIN)
 }
+
+pub const fn root_a() -> Input {
+    Input::file("tests/fixtures/a.txt", A)
+}
+
+pub const fn root_b() -> Input {
+    Input::file("tests/fixtures/b.txt", B)
+}
+
+pub const fn root_ctx() -> Input {
+    Input::file("tests/fixtures/ctx.txt", CTX)
+}
+
+pub const fn root_bin() -> Input {
+    Input::file("tests/fixtures/bin.dat", BIN)
+}
+
+pub const ML: &[u8] = include_bytes!("../fixtures/ml.txt");
+pub const M: &[u8] = include_bytes!("../fixtures/m.txt");
