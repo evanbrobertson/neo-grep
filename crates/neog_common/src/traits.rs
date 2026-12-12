@@ -84,6 +84,13 @@ pub trait OutputSink {
 
     /// Writes what remains of `out` for this file and releases any lock taken.
     fn finish_file(&mut self, out: &mut Vec<u8>) -> std::io::Result<()>;
+
+    /// Writes output that an earlier `finish_file` kept back, so the worker's last files are
+    /// not lost. The worker calls it once, when it has no more files. A sink that writes
+    /// every file at once has nothing pending.
+    fn flush_pending(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -261,6 +261,9 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
 
 impl<O: OutputSink> Drop for Worker<'_, '_, O> {
     fn drop(&mut self) {
+        if let Err(error) = self.sink.flush_pending() {
+            self.shared.fail(&SearchError::from_write(error), None);
+        }
         lock(&self.shared.totals).merge(&self.stats);
     }
 }

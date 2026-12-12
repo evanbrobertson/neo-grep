@@ -92,6 +92,8 @@ pub struct ParsedArgs {
     /// `--files-without-match` is the last listing mode, even under `-q`, which prints
     /// nothing. The exit status then follows the files without a match.
     pub files_without_match: bool,
+    /// Stdout is a terminal. A run that writes to a terminal flushes each file as it finishes.
+    pub is_stdout_tty: bool,
 }
 
 /// Reads `RIPGREP_CONFIG_PATH` unless `--no-config` appears before `--`, and returns the

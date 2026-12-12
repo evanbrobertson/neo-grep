@@ -30,6 +30,7 @@ fn special_args(low: &LowArgs, mode: RunMode) -> ParsedArgs {
         debug: low.debug,
         trace: low.trace,
         files_without_match: false,
+        is_stdout_tty: false,
     }
 }
 
@@ -379,6 +380,7 @@ pub(crate) fn resolve(mut low: LowArgs, env: &CliEnv) -> Result<ParsedArgs, Pars
         debug: low.debug,
         trace: low.trace,
         files_without_match: search_mode == SearchMode::FilesWithoutMatch,
+        is_stdout_tty: env.is_stdout_tty,
     })
 }
 
@@ -410,5 +412,6 @@ fn resolve_listing(
         debug: low.debug,
         trace: low.trace,
         files_without_match: false,
+        is_stdout_tty: env.is_stdout_tty,
     })
 }

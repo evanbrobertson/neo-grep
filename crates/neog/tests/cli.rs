@@ -337,6 +337,112 @@ fn parallel_workers_never_interleave_the_output_of_one_file() {
     );
 }
 
+/// Many small files that each match, so each worker batches output across files.
+fn small_files(tree: &Tree, count: usize, body: &str) {
+    for file in 0..count {
+        tree.write(&format!("d{}/f{file:04}.txt", file % 7), body.as_bytes());
+    }
+}
+
+#[test]
+fn batched_files_keep_the_context_separator_between_files_and_nowhere_else() {
+    let tree = Tree::new("batch_sep");
+    small_files(&tree, 600, "before\nneedle\nafter\nfar\nfar\n");
+    let run = tree.run(&["-j", "4", "-C1", "needle"]);
+    assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+    let text = run.out();
+    assert!(!text.starts_with("--\n") && !text.ends_with("--\n"));
+    let blocks: Vec<&str> = text.split("--\n").collect();
+    assert_eq!(
+        blocks.len(),
+        600,
+        "one separator between each pair of files"
+    );
+    for block in blocks {
+        assert_eq!(block.lines().count(), 3, "{block:?}");
+        let names: Vec<&str> = block
+            .lines()
+            .map(|row| &row[..row.find([':', '-']).unwrap()])
+            .collect();
+        assert!(names.iter().all(|name| *name == names[0]), "{block:?}");
+    }
+}
+
+#[test]
+fn batched_files_keep_the_heading_blank_line_between_files() {
+    let tree = Tree::new("batch_heading");
+    small_files(&tree, 600, "needle\n");
+    let run = tree.run(&["-j", "4", "--heading", "needle"]);
+    assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+    let text = run.out();
+    assert!(!text.starts_with('\n') && !text.ends_with("\n\n"));
+    let blocks: Vec<&str> = text.split("\n\n").collect();
+    assert_eq!(blocks.len(), 600);
+    for block in blocks {
+        let rows: Vec<&str> = block.trim_end().lines().collect();
+        assert!(rows[0].contains(".txt") && rows.len() == 2, "{block:?}");
+        assert_eq!(rows[1], "needle");
+    }
+}
+
+#[test]
+fn a_large_file_streams_between_batched_small_files_without_a_split() {
+    let tree = Tree::new("batch_stream");
+    small_files(&tree, 800, "needle small\n");
+    let line = "needle padding padding padding padding padding padding padding\n";
+    for file in 0..3 {
+        tree.write(&format!("big{file}.txt"), line.repeat(30_000).as_bytes());
+    }
+    let ordered = tree.run(&["-j", "1", "--sort", "path", "needle"]);
+    let batched = tree.run(&["-j", "4", "needle"]);
+    assert_eq!((batched.code, batched.stderr.as_str()), (0, ""));
+    let mut want: Vec<&[u8]> = ordered
+        .stdout
+        .split_inclusive(|byte| *byte == b'\n')
+        .collect();
+    let mut got: Vec<&[u8]> = batched
+        .stdout
+        .split_inclusive(|byte| *byte == b'\n')
+        .collect();
+    want.sort_unstable();
+    got.sort_unstable();
+    assert!(want == got, "every line appears once");
+    let text = batched.out();
+    let mut names: Vec<&str> = text
+        .lines()
+        .map(|row| row.split(':').next().unwrap())
+        .collect();
+    names.dedup();
+    assert_eq!(names.len(), 803, "each file is one contiguous block");
+}
+
+#[test]
+fn a_pipe_that_closes_inside_a_batch_ends_the_run_quietly() {
+    let tree = Tree::new("batch_pipe");
+    small_files(&tree, 6_000, "needle\n");
+    for args in [&["-j", "4", "-l", "needle"][..], &["-j", "4", "needle"]] {
+        let mut child = tree
+            .command(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let mut first = [0_u8; 4];
+        stdout.read_exact(&mut first).unwrap();
+        drop(stdout);
+        let mut stderr = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(0), "{args:?}");
+        assert_eq!(stderr, "", "{args:?}");
+    }
+}
+
 #[test]
 fn a_closed_pipe_stops_the_run_and_the_status_follows_what_matched() {
     let tree = Tree::new("pipe");

@@ -46,6 +46,10 @@ pub const OUTPUT_BUFFER_CAPACITY: usize = 1024 * 1024;
 /// `--files-without-match`, which write about one short line per file (16 KiB).
 pub const SUMMARY_OUTPUT_BUFFER_CAPACITY: usize = 16 * 1024;
 
+/// Bytes of output a batching stdout sink collects from small files before it takes the lock
+/// and writes (16 KiB).
+pub const SINK_BATCH_BYTES: usize = 16 * 1024;
+
 /// Bytes of pending output at which a worker flushes a buffer of `capacity_bytes`: three
 /// quarters, so one more line or batch fits without growing the buffer.
 pub const fn flush_bytes(capacity_bytes: usize) -> usize {
@@ -86,6 +90,7 @@ const _: () = assert!(LINE_RECORD_SLAB_CAPACITY * 32 == 64 * 1024);
 const _: () = assert!(CONTEXT_BUFFER_CAPACITY <= RETAIN_BUFFER_CAP_BYTES);
 const _: () = assert!(OUTPUT_BUFFER_CAPACITY >= 2 * READ_CHUNK_BYTES);
 const _: () = assert!(SUMMARY_OUTPUT_BUFFER_CAPACITY < OUTPUT_BUFFER_CAPACITY);
+const _: () = assert!(SINK_BATCH_BYTES < OUTPUT_BUFFER_CAPACITY);
 const _: () = assert!(OUTPUT_BUFFER_CAPACITY.is_multiple_of(4));
 const _: () = assert!(SUMMARY_OUTPUT_BUFFER_CAPACITY.is_multiple_of(4));
 const _: () = assert!(PATH_SCRATCH_CAPACITY >= 256);
