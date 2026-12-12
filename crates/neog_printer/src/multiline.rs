@@ -9,15 +9,25 @@ use crate::text::{LineView, SpanList, Text};
 
 /// The next line of `bytes` at or after `from`, terminator included.
 fn next_line(bytes: &[u8], from: usize, term: u8) -> Option<(usize, usize)> {
+    assert!(
+        from <= bytes.len() || from == usize::MAX,
+        "the cursor stays inside the block"
+    );
     if from >= bytes.len() {
         return None;
     }
     let end = memchr::memchr(term, &bytes[from..]).map_or(bytes.len(), |index| from + index + 1);
+    assert!(
+        end > from && end <= bytes.len(),
+        "a line is not empty and fits the block"
+    );
     Some((from, end))
 }
 
 /// The fields of the prelude of line `count` of a block that starts at `meta`.
 fn line_prelude(view: &LineView<'_>, meta: &Meta, at: (u64, u64), column: Option<u64>) -> Prelude {
+    assert!(column != Some(0), "columns are one-based");
+    assert!(meta.multi, "only a block has a line index");
     Prelude {
         context: view.context,
         number: meta.number.map(|number| number.saturating_add(at.0)),
@@ -33,6 +43,12 @@ fn widen(value: usize) -> u64 {
 impl StandardPrinter {
     /// Prints a multi-line block in the configured shape.
     pub(crate) fn emit_multi(&mut self, meta: &Meta, view: &LineView<'_>, out: &mut Vec<u8>) {
+        assert!(meta.multi, "emit_multi is for blocks");
+        assert!(
+            view.bytes.contains(&self.cfg.term.byte),
+            "a block has a terminator"
+        );
+        let before = out.len();
         if view.spans.is_empty() {
             self.multi_plain(meta, view, out);
         } else if self.cfg.only_matching {
@@ -42,10 +58,12 @@ impl StandardPrinter {
         } else {
             self.multi_default(meta, view, out);
         }
+        assert!(out.len() > before, "a block writes at least one line");
     }
 
     /// Lines of a block with no match of their own: each prints plain.
     fn multi_plain(&mut self, meta: &Meta, view: &LineView<'_>, out: &mut Vec<u8>) {
+        assert!(view.spans.is_empty(), "plain lines have no spans");
         let mut from = 0;
         let mut count = 0_u64;
         while let Some((start, end)) = next_line(view.bytes, from, self.cfg.term.byte) {
@@ -60,10 +78,13 @@ impl StandardPrinter {
             from = end;
             count += 1;
         }
+        assert_eq!(from, view.bytes.len(), "every line of the block printed");
+        assert!(count >= 2, "a block has several lines");
     }
 
     /// Every line of the block, with the matches coloured and the column of the first match.
     fn multi_default(&mut self, meta: &Meta, view: &LineView<'_>, out: &mut Vec<u8>) {
+        assert!(!view.spans.is_empty(), "coloured lines have spans");
         let column = widen(view.spans.bounds(0).0) + 1;
         let (mut from, mut count, mut reach) = (0, 0_u64, 0);
         while let Some((start, end)) = next_line(view.bytes, from, self.cfg.term.byte) {
@@ -80,10 +101,16 @@ impl StandardPrinter {
             from = end;
             count += 1;
         }
+        assert_eq!(from, view.bytes.len(), "every line of the block printed");
+        assert!(
+            count >= 2 && reach <= view.spans.len(),
+            "the span cursor stays in the list"
+        );
     }
 
     /// `-o` on a block: each piece of a match that sits on one line prints as its own line.
     fn multi_only_matching(&mut self, meta: &Meta, view: &LineView<'_>, out: &mut Vec<u8>) {
+        assert!(!view.spans.is_empty(), "-o prints matches, so there is one");
         let (mut from, mut count, mut reach) = (0, 0_u64, 0);
         while let Some((line_start, line_end)) = next_line(view.bytes, from, self.cfg.term.byte) {
             let body_end =
@@ -112,10 +139,24 @@ impl StandardPrinter {
             from = line_end;
             count += 1;
         }
+        assert_eq!(
+            from,
+            view.bytes.len(),
+            "every line of the block was visited"
+        );
+        assert!(
+            reach < view.spans.len(),
+            "the span cursor stays in the list"
+        );
     }
 
     /// Writes `view.bytes[range]` as a coloured match line of its own.
     fn write_piece(&self, out: &mut Vec<u8>, view: &LineView<'_>, range: (usize, usize)) {
+        assert!(
+            range.0 < range.1 && range.1 <= view.bytes.len(),
+            "a piece is inside the block"
+        );
+        let before = out.len();
         let text = Text::new(&self.cfg);
         if text.exceeds(range.1 - range.0) {
             text.write_exceeded(out, view, range);
@@ -128,10 +169,16 @@ impl StandardPrinter {
             out.extend_from_slice(piece);
         }
         text.write_term(out);
+        assert!(out.len() > before, "a piece writes a line");
     }
 
     /// `--vimgrep` on a block: the first line of each match, with that match coloured.
     fn multi_per_match(&mut self, meta: &Meta, view: &LineView<'_>, out: &mut Vec<u8>) {
+        assert!(
+            !view.spans.is_empty(),
+            "--vimgrep prints matches, so there is one"
+        );
+        let before = out.len();
         for index in 0..view.spans.len() {
             let (match_start, match_end) = view.spans.bounds(index);
             let (mut from, mut count) = (0, 0_u64);
@@ -155,6 +202,7 @@ impl StandardPrinter {
                 }
             }
         }
+        assert!(out.len() > before, "a match writes at least its first line");
     }
 
     /// Writes one line of a block for a single match. Returns true once the line is out.
@@ -165,6 +213,11 @@ impl StandardPrinter {
         target: (usize, (usize, usize)),
     ) -> bool {
         let (index, line) = target;
+        assert!(
+            index < view.spans.len() && line.0 < line.1,
+            "a real match on a real line"
+        );
+        assert!(line.1 <= view.bytes.len(), "the line is inside the block");
         let matched = view.spans.bounds(index);
         let text = Text::new(&self.cfg);
         let body_end = line.0 + self.cfg.term.content_len(&view.bytes[line.0..line.1]);
@@ -195,6 +248,11 @@ impl StandardPrinter {
             start = upto;
         }
         text.write_term(out);
+        assert!(start == body_end, "the whole line was written");
+        assert!(
+            out.ends_with(self.cfg.term.bytes),
+            "a line ends with its terminator"
+        );
         true
     }
 }

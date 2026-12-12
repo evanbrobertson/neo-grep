@@ -67,13 +67,24 @@ impl LineNumberFormatter {
         let digits = scratch.format(target).as_bytes();
         assert!(digits.len() <= BUF_LEN);
         let start = BUF_LEN - digits.len();
+        assert!(!digits.is_empty() && digits.iter().all(u8::is_ascii_digit));
         self.buf[start..].copy_from_slice(digits);
         self.start = u8::try_from(start).unwrap_or(0);
+        assert_eq!(
+            usize::from(self.start),
+            start,
+            "the start index fits a byte"
+        );
     }
 
     /// Adds one to the held digits, carrying through every trailing 9.
     fn increment(&mut self) {
         let start = usize::from(self.start);
+        assert!(start < BUF_LEN, "digits are loaded before they are bumped");
+        assert!(
+            self.buf[start..].iter().all(u8::is_ascii_digit),
+            "the buffer holds digits"
+        );
         let mut index = BUF_LEN;
         while index > start {
             index -= 1;
@@ -87,6 +98,10 @@ impl LineNumberFormatter {
         assert!(start > 0, "a u64 never fills the buffer");
         self.start -= 1;
         self.buf[start - 1] = b'1';
+        assert!(
+            self.buf[start..].iter().all(|&digit| digit == b'0'),
+            "a carry leaves zeros"
+        );
     }
 }
 

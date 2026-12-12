@@ -24,6 +24,7 @@ pub struct LinkConfig {
 impl LinkConfig {
     /// `None` when `format` is empty, which disables hyperlinks.
     pub fn new(format: &HyperlinkFormat, host: &[u8]) -> Option<Self> {
+        assert!(host.len() < 1 << 16, "a host name is short");
         if !format.is_enabled() {
             return None;
         }
@@ -46,6 +47,11 @@ impl LinkConfig {
 
     /// Appends the URI for an already percent-encoded `path`. A missing line or column is 1.
     pub fn render(&self, path: &[u8], line: Option<u64>, column: Option<u64>, out: &mut Vec<u8>) {
+        assert!(
+            line != Some(0) && column != Some(0),
+            "lines and columns are one-based"
+        );
+        let before = out.len();
         let mut digits = itoa::Buffer::new();
         for segment in &self.segments {
             match segment {
@@ -66,12 +72,26 @@ impl LinkConfig {
             }
         }
         assert!(!self.segments.is_empty());
+        assert!(out.len() > before, "a link format writes something");
     }
 }
 
 /// The `{wslprefix}` value: `wsl$/<distro>` under WSL, empty elsewhere.
 fn wsl_prefix() -> Vec<u8> {
-    match std::env::var_os("WSL_DISTRO_NAME") {
+    let prefix = wsl_prefix_from(std::env::var_os("WSL_DISTRO_NAME"));
+    assert!(
+        prefix.is_empty() || prefix.starts_with(b"wsl$/"),
+        "a WSL prefix names the share"
+    );
+    prefix
+}
+
+fn wsl_prefix_from(name: Option<std::ffi::OsString>) -> Vec<u8> {
+    assert!(
+        name.as_ref().is_none_or(|name| name.len() < 4096),
+        "a distro name is short"
+    );
+    match name {
         Some(distro) if !distro.is_empty() => {
             let mut prefix = b"wsl$/".to_vec();
             prefix.extend_from_slice(distro.as_encoded_bytes());
@@ -86,6 +106,8 @@ fn wsl_prefix() -> Vec<u8> {
 #[cold]
 #[inline(never)]
 pub fn encode_path(raw: &[u8], out: &mut Vec<u8>) -> bool {
+    assert!(!raw.contains(&0), "a path has no NUL");
+    let before = out.len();
     let Some(canonical) = canonicalize(raw) else {
         return false;
     };
@@ -93,6 +115,10 @@ pub fn encode_path(raw: &[u8], out: &mut Vec<u8>) -> bool {
         return false;
     }
     percent_encode(&canonical, out);
+    assert!(
+        out.len() > before,
+        "an absolute path encodes to at least its slash"
+    );
     true
 }
 
@@ -100,6 +126,8 @@ pub fn encode_path(raw: &[u8], out: &mut Vec<u8>) -> bool {
 fn canonicalize(raw: &[u8]) -> Option<Vec<u8>> {
     use std::ffi::OsStr;
     use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    assert!(!raw.is_empty(), "an empty path cannot be canonicalized");
 
     let path = std::path::Path::new(OsStr::from_bytes(raw));
     std::fs::canonicalize(path)
@@ -117,6 +145,7 @@ fn canonicalize(raw: &[u8]) -> Option<Vec<u8>> {
 /// Appends `input` with every byte outside `[0-9A-Za-z/:._~-]` escaped as `%XX`. Valid UTF-8
 /// above ASCII is kept, except C1 controls, which could end the link.
 fn percent_encode(input: &[u8], out: &mut Vec<u8>) {
+    let before = out.len();
     for chunk in input.utf8_chunks() {
         let valid = chunk.valid().as_bytes();
         for (index, &byte) in valid.iter().enumerate() {
@@ -138,6 +167,11 @@ fn percent_encode(input: &[u8], out: &mut Vec<u8>) {
             push_percent(out, byte);
         }
     }
+    assert!(
+        out.len() >= before + input.len(),
+        "encoding never shrinks the path"
+    );
+    assert!(!out[before..].contains(&b' '), "a space is always escaped");
 }
 
 fn push_percent(out: &mut Vec<u8>, byte: u8) {

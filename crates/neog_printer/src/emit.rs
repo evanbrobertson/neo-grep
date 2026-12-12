@@ -13,7 +13,12 @@ impl StandardPrinter {
             self.file.suppressed = true;
             return;
         }
+        assert!(item.spans_fit(), "spans are relative to the line");
         self.begin_output(out);
+        assert!(
+            self.file.written,
+            "the file heading is out before its first line"
+        );
         let spans = if self.cfg.granular {
             item.spans
         } else {
@@ -37,6 +42,7 @@ impl StandardPrinter {
                     context: item.context,
                 };
                 self.emit_view(&meta, &view, out);
+                assert!(view.original >= view.spans.len());
                 self.repl = repl;
             }
             _ => {
@@ -64,9 +70,11 @@ impl StandardPrinter {
             self.file.suppressed = true;
             return;
         }
+        assert!(item.spans_fit(), "spans are relative to the line");
         if !self.pending.active {
             self.pending.open();
         }
+        assert!(self.pending.active);
         for index in 0..item.spans.len() {
             self.pending.spans.push(item.spans.get(index));
         }
@@ -101,13 +109,20 @@ impl StandardPrinter {
                 context: item.context,
             }
         };
+        assert!(view.original >= view.spans.len());
         self.emit_view(&meta, &view, out);
         pending.active = false;
+        assert!(!pending.active, "a printed line closes the pending chunks");
         self.pending = pending;
     }
 
     /// Chooses the output shape for a line.
     fn emit_view(&mut self, meta: &Meta, view: &LineView<'_>, out: &mut Vec<u8>) {
+        let before = out.len();
+        assert!(
+            view.original >= view.spans.len(),
+            "replacement never adds matches"
+        );
         if meta.multi {
             self.emit_multi(meta, view, out);
         } else if view.spans.is_empty() {
@@ -122,12 +137,16 @@ impl StandardPrinter {
             self.write_prelude(out, &prelude(view, meta, meta.offset, Some(column)));
             Text::new(&self.cfg).write_colored_line(out, view);
         }
+        assert!(out.len() > before, "every line writes something");
     }
 
     /// `-o`: one line per match, with the match alone as its text.
     fn emit_only_matching(&mut self, meta: &Meta, view: &LineView<'_>, out: &mut Vec<u8>) {
+        assert!(!view.spans.is_empty(), "-o prints matches, so there is one");
+        let before = out.len();
         for index in 0..view.spans.len() {
             let (start, end) = view.spans.bounds(index);
+            assert!(end <= view.bytes.len(), "a match lies inside its line");
             let column = u64::try_from(start).unwrap_or(u64::MAX).saturating_add(1);
             let offset = meta.offset.saturating_add(column - 1);
             self.write_prelude(out, &prelude(view, meta, offset, Some(column)));
@@ -141,12 +160,19 @@ impl StandardPrinter {
             };
             Text::new(&self.cfg).write_colored_line(out, &sub);
         }
+        assert!(out.len() > before, "every match writes a line");
     }
 
     /// `--vimgrep`: the whole line once per match, colouring that match only.
     fn emit_per_match(&mut self, meta: &Meta, view: &LineView<'_>, out: &mut Vec<u8>) {
+        assert!(
+            !view.spans.is_empty(),
+            "--vimgrep prints matches, so there is one"
+        );
+        let before = out.len();
         for index in 0..view.spans.len() {
             let span = [view.spans.get(index)];
+            assert!(span[0].end_bytes.to_usize() <= view.bytes.len());
             let column = u64::from(span[0].start_bytes.0) + 1;
             let offset = meta.offset.saturating_add(column - 1);
             self.write_prelude(out, &prelude(view, meta, offset, Some(column)));
@@ -156,11 +182,17 @@ impl StandardPrinter {
             };
             Text::new(&self.cfg).write_colored_line(out, &sub);
         }
+        assert!(out.len() > before, "every match writes a line");
     }
 }
 
 /// The prelude fields for a line.
 fn prelude(view: &LineView<'_>, meta: &Meta, offset: u64, column: Option<u64>) -> Prelude {
+    assert!(column != Some(0), "columns are one-based");
+    assert!(
+        offset >= meta.offset,
+        "a match never starts before its line"
+    );
     Prelude {
         context: view.context,
         number: meta.number,

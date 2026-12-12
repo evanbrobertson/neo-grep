@@ -24,18 +24,29 @@ impl<'a> SpanList<'a> {
 
     /// A list with `first` and then `rest`.
     pub fn new(first: Option<MatchSpan>, rest: &'a [MatchSpan]) -> Self {
+        assert!(
+            first.is_some() || rest.is_empty(),
+            "extra spans need a first span"
+        );
+        assert!(
+            rest.len() < usize::from(u16::MAX),
+            "a call carries a bounded span count"
+        );
         Self { first, rest }
     }
 
     /// A list over a plain slice.
     pub fn from_slice(spans: &'a [MatchSpan]) -> Self {
-        match spans.split_first() {
+        let list = match spans.split_first() {
             Some((first, rest)) => Self {
                 first: Some(*first),
                 rest,
             },
             None => Self::EMPTY,
-        }
+        };
+        assert_eq!(list.len(), spans.len());
+        assert_eq!(list.is_empty(), spans.is_empty());
+        list
     }
 
     /// Number of spans.
@@ -51,6 +62,7 @@ impl<'a> SpanList<'a> {
     /// The span at `index`, which must be below `len()`.
     pub fn get(self, index: usize) -> MatchSpan {
         assert!(index < self.len());
+        assert!(self.first.is_some(), "a list with spans has a first span");
         match (self.first, index) {
             (Some(first), 0) => first,
             _ => self.rest[index - 1],
@@ -59,7 +71,12 @@ impl<'a> SpanList<'a> {
 
     /// The span at `index` as a byte range, which must be below `len()`.
     pub fn bounds(self, index: usize) -> (usize, usize) {
+        assert!(index < self.len(), "index inside the list");
         let span = self.get(index);
+        assert!(
+            span.start_bytes <= span.end_bytes,
+            "a span never ends before it starts"
+        );
         (span.start_bytes.to_usize(), span.end_bytes.to_usize())
     }
 }
@@ -96,11 +113,13 @@ impl<'a> Text<'a> {
 
     /// Appends the line terminator.
     pub fn write_term(self, out: &mut Vec<u8>) {
+        assert!(!self.cfg.term.bytes.is_empty());
         out.extend_from_slice(self.cfg.term.bytes);
     }
 
     /// True when `len` bytes are more than `--max-columns` allows.
     pub fn exceeds(self, len: usize) -> bool {
+        assert!(len < usize::MAX, "a length is a real length");
         self.cfg.max_columns.is_some_and(|limit| widen(len) > limit)
     }
 
@@ -108,6 +127,7 @@ impl<'a> Text<'a> {
     /// terminator bytes stay.
     pub fn trimmed_start(self, bytes: &[u8], start: usize, end: usize) -> usize {
         assert!(start <= end && end <= bytes.len());
+        assert!(!self.cfg.trim || !self.cfg.term.bytes.is_empty());
         if !self.cfg.trim {
             return start;
         }
@@ -118,25 +138,42 @@ impl<'a> Text<'a> {
                     && !self.cfg.term.bytes.contains(&byte)
             })
             .count();
+        assert!(start + spaces <= end, "trimming never passes the end");
         start + spaces
     }
 
     /// The plain form of a line: no colour, but still trimmed and column-limited.
     pub fn write_line(self, out: &mut Vec<u8>, line: &LineView<'_>) {
+        let before = out.len();
+        assert!(
+            line.original >= line.spans.len(),
+            "replacement never adds matches"
+        );
         let len = line.bytes.len();
         let start = self.trimmed_start(line.bytes, 0, len);
         if self.exceeds(len - start) {
             self.write_exceeded(out, line, (start, len));
+            assert!(out.len() > before, "a replacement line is never empty");
             return;
         }
         out.extend_from_slice(&line.bytes[start..]);
         if !self.cfg.term.is_suffix(&line.bytes[start..]) {
             self.write_term(out);
         }
+        assert!(
+            out.len() > before,
+            "a line always writes at least its terminator"
+        );
+        assert!(start <= len);
     }
 
     /// The coloured form of a line, falling back to `write_line` when matches are not coloured.
     pub fn write_colored_line(self, out: &mut Vec<u8>, line: &LineView<'_>) {
+        let before = out.len();
+        assert!(
+            line.original >= line.spans.len(),
+            "replacement never adds matches"
+        );
         if !self.cfg.color || self.cfg.palette.matched.is_none() {
             self.write_line(out, line);
             return;
@@ -149,6 +186,14 @@ impl<'a> Text<'a> {
             self.write_matches(out, line, (start, len), &mut 0);
             self.write_term(out);
         }
+        assert!(
+            out.len() > before,
+            "a line always writes at least its terminator"
+        );
+        assert!(
+            out.ends_with(self.cfg.term.bytes),
+            "a line ends with its terminator"
+        );
     }
 
     /// Writes `line.bytes[range]` without its terminator, colouring the spans that fall inside.
@@ -173,7 +218,15 @@ impl<'a> Text<'a> {
         while *from < line.spans.len() && line.spans.bounds(*from).1 <= start {
             *from += 1;
         }
+        assert!(
+            *from <= line.spans.len(),
+            "the span cursor stays inside the list"
+        );
         let tail = self.write_spans(out, line, (start, end), *from);
+        assert!(
+            start <= tail && tail <= end,
+            "the spans stay inside the range"
+        );
         out.extend_from_slice(&line.bytes[tail..end]);
         if highlight {
             out.extend_from_slice(RESET);
@@ -189,6 +242,14 @@ impl<'a> Text<'a> {
         from: usize,
     ) -> usize {
         let (start, end) = range;
+        assert!(
+            from <= line.spans.len(),
+            "the span cursor stays inside the list"
+        );
+        assert!(
+            start <= end && end <= line.bytes.len(),
+            "the range is inside the line"
+        );
         let highlight = !self.cfg.palette.highlight.is_none() && !line.context;
         let mut position = start;
         let mut in_match = false;
@@ -223,6 +284,8 @@ impl<'a> Text<'a> {
 
     /// Closes a coloured match: back to the highlight colour, or a plain reset.
     fn end_match(self, out: &mut Vec<u8>, highlight: bool) {
+        assert!(self.cfg.color, "only a coloured printer closes a match");
+        assert!(!highlight || !self.cfg.palette.highlight.is_none());
         if highlight {
             out.extend_from_slice(self.cfg.palette.highlight.open());
         } else {
@@ -235,6 +298,14 @@ impl<'a> Text<'a> {
     #[inline(never)]
     pub fn write_exceeded(self, out: &mut Vec<u8>, line: &LineView<'_>, range: (usize, usize)) {
         let (start, end) = range;
+        assert!(
+            start <= end && end <= line.bytes.len(),
+            "the range is inside the line"
+        );
+        assert!(
+            self.cfg.max_columns.is_some(),
+            "only a column limit truncates a line"
+        );
         if self.cfg.preview {
             let cut = start + self.preview_len(&line.bytes[start..end]);
             self.write_matches(out, line, (start, cut), &mut 0);
@@ -273,6 +344,8 @@ impl<'a> Text<'a> {
             end += grapheme_len(&bytes[end..]);
             count += 1;
         }
+        assert!(end <= bytes.len(), "a grapheme never runs past the slice");
+        assert!(count <= limit);
         end
     }
 }
@@ -280,7 +353,9 @@ impl<'a> Text<'a> {
 /// Appends formatted text. Writing to a `Vec` cannot fail, so this always returns true.
 fn write_text(out: &mut Vec<u8>, args: std::fmt::Arguments<'_>) -> bool {
     use std::io::Write;
-    out.write_fmt(args).is_ok()
+    let written = out.write_fmt(args);
+    assert!(written.is_ok(), "writing to a Vec cannot fail");
+    written.is_ok()
 }
 
 /// Length in bytes of the first grapheme of `bytes`, approximated as a scalar value plus the
@@ -300,12 +375,17 @@ fn grapheme_len(bytes: &[u8]) -> usize {
         }
         len += next_len;
     }
+    assert!(
+        len >= 1 && len <= bytes.len(),
+        "a grapheme is at least one byte and fits"
+    );
     len
 }
 
 /// Decodes the scalar value at the start of `bytes`, with its length. An invalid or truncated
 /// sequence is `(None, 1)`.
 fn decode_scalar(bytes: &[u8]) -> (Option<char>, usize) {
+    assert!(bytes.len() < usize::MAX, "a slice has a real length");
     let width = match bytes.first() {
         Some(0x00..=0x7F) => 1,
         Some(0xC2..=0xDF) => 2,
@@ -313,6 +393,7 @@ fn decode_scalar(bytes: &[u8]) -> (Option<char>, usize) {
         Some(0xF0..=0xF4) => 4,
         _ => return (None, 1),
     };
+    assert!((1..=4).contains(&width));
     match bytes.get(..width).map(std::str::from_utf8) {
         Some(Ok(text)) => (text.chars().next(), width),
         _ => (None, 1),

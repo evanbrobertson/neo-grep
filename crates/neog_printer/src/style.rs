@@ -51,7 +51,14 @@ impl Style {
         let none = spec.foreground == ColorValue::None
             && spec.background == ColorValue::None
             && !(spec.bold || spec.italic || spec.underline || spec.intense);
-        assert!(open.len() >= RESET.len());
+        assert!(
+            open.starts_with(RESET),
+            "an opening sequence starts with a reset"
+        );
+        assert!(
+            !none || open == RESET,
+            "a style with nothing set is only a reset"
+        );
         Self { open, none }
     }
 }
@@ -59,6 +66,7 @@ impl Style {
 /// Appends the escape for one colour. Indexes 0 to 7 are the named colours.
 fn push_color(out: &mut Vec<u8>, foreground: bool, value: ColorValue, intense: bool) {
     let mut digits = itoa::Buffer::new();
+    let before = out.len();
     match value {
         ColorValue::None => {}
         ColorValue::Ansi(index) if index < 8 && !intense => {
@@ -91,6 +99,15 @@ fn push_color(out: &mut Vec<u8>, foreground: bool, value: ColorValue, intense: b
             out.push(b'm');
         }
     }
+    assert_eq!(
+        out.len() > before,
+        value != ColorValue::None,
+        "a colour writes bytes"
+    );
+    assert!(
+        out.len() == before || out.ends_with(b"m"),
+        "a colour escape ends with m"
+    );
 }
 
 /// The five scope styles of one printer.
@@ -120,9 +137,15 @@ impl Palette {
             default_spec(ColorScope::Highlight),
         ];
         for spec in specs {
+            assert!(
+                scope_index(spec.scope) < resolved.len(),
+                "a scope has a slot"
+            );
             resolved[scope_index(spec.scope)] = *spec;
         }
         let [path, line, column, matched, highlight] = resolved.map(|spec| Style::from_spec(&spec));
+        assert!(!path.open().is_empty() && !line.open().is_empty());
+        assert!(column.is_none() || !column.open().is_empty());
         Self {
             path,
             line,
@@ -134,6 +157,16 @@ impl Palette {
 }
 
 fn scope_index(scope: ColorScope) -> usize {
+    let index = scope_slot(scope);
+    assert!(index < 5, "there are five scopes");
+    assert!(
+        scope_slot(ColorScope::Highlight) == 4,
+        "slots follow the declaration order"
+    );
+    index
+}
+
+fn scope_slot(scope: ColorScope) -> usize {
     match scope {
         ColorScope::Path => 0,
         ColorScope::Line => 1,
@@ -155,6 +188,14 @@ fn default_spec(scope: ColorScope) -> ColorSpec {
         }
         ColorScope::Column | ColorScope::Highlight => {}
     }
+    assert!(
+        spec.scope == scope,
+        "the default is for the scope asked for"
+    );
+    assert!(
+        scope != ColorScope::Match || spec.bold,
+        "matches default to bold"
+    );
     spec
 }
 

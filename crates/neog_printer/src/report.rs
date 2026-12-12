@@ -7,12 +7,16 @@ use neog_common::{FileStats, SearchStats};
 
 /// Appends the decimal digits of `value`.
 pub fn push_u64(out: &mut Vec<u8>, value: u64) {
+    let before = out.len();
     out.extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
+    assert!(out.len() > before, "a number has at least one digit");
+    assert!(out.len() - before <= 20, "a u64 has at most 20 digits");
 }
 
 /// Bytes of ANSI colour and OSC 8 hyperlink escapes in `region`. `rg` leaves them out of the
 /// `bytes printed` figure, because its counter sits below the colour layer.
 pub fn escape_len(region: &[u8]) -> usize {
+    assert!(region.len() < usize::MAX / 2, "a region has a real length");
     let mut total = 0;
     let mut from = 0;
     while let Some(found) = memchr::memchr(0x1b, &region[from..]) {
@@ -36,6 +40,7 @@ pub fn escape_len(region: &[u8]) -> usize {
             None => from = start + 1,
         }
     }
+    assert!(total <= region.len(), "escapes are part of the region");
     total
 }
 
@@ -52,6 +57,10 @@ pub fn write_stats_text(
     bytes_printed: u64,
     run_elapsed: Duration,
 ) {
+    assert!(
+        total.searches_with_match <= total.searches,
+        "a match needs a search"
+    );
     let search_seconds = total.elapsed().as_secs_f64();
     let run_seconds = run_elapsed.as_secs_f64();
     push_fmt(
@@ -75,6 +84,7 @@ pub fn write_stats_text(
 /// Appends `{"secs":S,"nanos":N,"human":"0.000001s"}`, or the same keys in alphabetical order
 /// when `sorted`, which is how the `summary` message writes them.
 pub fn write_json_duration(out: &mut Vec<u8>, elapsed: Duration, sorted: bool) {
+    let before = out.len();
     let secs = elapsed.as_secs();
     let nanos = elapsed.subsec_nanos();
     let human = elapsed.as_secs_f64();
@@ -89,10 +99,17 @@ pub fn write_json_duration(out: &mut Vec<u8>, elapsed: Duration, sorted: bool) {
             format_args!("{{\"secs\":{secs},\"nanos\":{nanos},\"human\":\"{human:0.6}s\"}}"),
         );
     }
+    assert!(out[before..].starts_with(b"{\""), "a duration is an object");
+    assert!(out.ends_with(b"}"), "a duration object is closed");
 }
 
 /// Appends the `stats` object of an `end` message.
 pub fn write_json_file_stats(out: &mut Vec<u8>, stats: &FileStats, bytes_printed: u64) {
+    assert!(
+        stats.searches_with_match <= stats.searches,
+        "a match needs a search"
+    );
+    let before = out.len();
     out.extend_from_slice(b"{\"elapsed\":");
     write_json_duration(out, stats.elapsed(), false);
     push_fmt(
@@ -107,6 +124,11 @@ pub fn write_json_file_stats(out: &mut Vec<u8>, stats: &FileStats, bytes_printed
             stats.matches,
         ),
     );
+    assert!(
+        out[before..].starts_with(b"{\"elapsed\":"),
+        "stats start with the elapsed time"
+    );
+    assert!(out.ends_with(b"}"), "the stats object is closed");
 }
 
 /// Appends the whole `summary` message, newline included. Keys are alphabetical, as
@@ -117,6 +139,11 @@ pub fn write_json_summary(
     bytes_printed: u64,
     run_elapsed: Duration,
 ) {
+    assert!(
+        total.searches_with_match <= total.searches,
+        "a match needs a search"
+    );
+    let before = out.len();
     out.extend_from_slice(b"{\"data\":{\"elapsed_total\":");
     write_json_duration(out, run_elapsed, true);
     push_fmt(
@@ -135,6 +162,11 @@ pub fn write_json_summary(
             total.matched_lines, total.matches, total.searches, total.searches_with_match,
         ),
     );
+    assert!(
+        out[before..].starts_with(b"{\"data\""),
+        "a summary starts with its data"
+    );
+    assert!(out.ends_with(b"}\n"), "a summary is one line");
 }
 
 #[cfg(test)]

@@ -21,6 +21,17 @@ pub struct LineTerm {
 impl LineTerm {
     /// The terminator for `--crlf` and `--null-data`. `--null-data` wins when both are set.
     pub fn new(crlf: bool, null_data: bool) -> Self {
+        let term = Self::choose(crlf, null_data);
+        assert!(!term.bytes.is_empty(), "a terminator has bytes");
+        assert_eq!(
+            term.bytes.last(),
+            Some(&term.byte),
+            "the terminator ends with its byte"
+        );
+        term
+    }
+
+    fn choose(crlf: bool, null_data: bool) -> Self {
         if null_data {
             Self {
                 bytes: b"\0",
@@ -50,15 +61,22 @@ impl LineTerm {
     /// The length of the line without its terminator. Under `--crlf` a `\r` before the
     /// terminator is removed too.
     pub fn content_len(&self, line: &[u8]) -> usize {
+        assert!(!self.bytes.is_empty(), "a terminator has bytes");
         if !self.is_suffix(line) {
             return line.len();
         }
         let end = line.len() - 1;
-        if self.crlf && end > 0 && line[end - 1] == b'\r' {
+        let content = if self.crlf && end > 0 && line[end - 1] == b'\r' {
             end - 1
         } else {
             end
-        }
+        };
+        assert!(content < line.len(), "a terminator was removed");
+        assert!(
+            content + 1 >= end,
+            "at most the terminator and one carriage return go"
+        );
+        content
     }
 }
 
@@ -121,6 +139,10 @@ impl Settings {
     /// Resolves `config`. `context` says whether `-A`, `-B`, or `-C` is active, which turns on
     /// the separator between files.
     pub fn new(config: &PrinterConfig, context: &ContextConfig) -> Self {
+        assert!(
+            config.path_separator != Some(0),
+            "a NUL cannot replace the path separator"
+        );
         let color = matches!(config.color_choice, ColorChoice::Always | ColorChoice::Ansi);
         let palette = Palette::new(&config.color_specs);
         let granular = (color && !palette.matched.is_none())
@@ -141,7 +163,7 @@ impl Settings {
         } else {
             config.context_separator.clone()
         };
-        Self {
+        let settings = Self {
             color,
             palette,
             heading: config.heading,
@@ -167,7 +189,20 @@ impl Settings {
             include_zero: config.include_zero,
             link,
             binary_mode: config.binary_mode,
-        }
+        };
+        assert!(
+            settings.link.is_none() || settings.color,
+            "hyperlinks need colour"
+        );
+        assert!(
+            settings.file_separator.is_none() || settings.heading || !context.is_zero(),
+            "a file separator needs a heading or context"
+        );
+        assert!(
+            !settings.per_match || settings.granular,
+            "per-match output needs match spans"
+        );
+        settings
     }
 }
 

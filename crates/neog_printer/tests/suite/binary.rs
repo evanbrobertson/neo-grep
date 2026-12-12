@@ -162,15 +162,19 @@ fn json_reports_the_offset_and_keeps_printing() {
     let mut total = SearchStats::default();
     total.add_file(&stats());
     printer.finish(&total, &mut out);
-    let expected = "{\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"bigdir/big.dat\"}}}\n\
-{\"type\":\"match\",\"data\":{\"path\":{\"text\":\"bigdir/big.dat\"},\"lines\":{\"text\":\"foo first\\n\"},\
-\"line_number\":1,\"absolute_offset\":0,\"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n\
-{\"type\":\"end\",\"data\":{\"path\":{\"text\":\"bigdir/big.dat\"},\"binary_offset\":80020,\"stats\":\
-{\"elapsed\":{\"secs\":T,\"nanos\":T,\"human\":\"T\"},\"searches\":1,\"searches_with_match\":1,\
-\"bytes_searched\":65536,\"bytes_printed\":243,\"matched_lines\":1,\"matches\":1}}}\n\
-{\"data\":{\"elapsed_total\":{\"human\":\"T\",\"nanos\":T,\"secs\":T},\"stats\":{\"bytes_printed\":243,\
-\"bytes_searched\":65536,\"elapsed\":{\"human\":\"T\",\"nanos\":T,\"secs\":T},\"matched_lines\":1,\
-\"matches\":1,\"searches\":1,\"searches_with_match\":1}},\"type\":\"summary\"}\n";
+    let expected = "\
+        {\"type\":\"begin\",\"data\":{\"path\":{\"text\":\"bigdir/big.dat\"}}}\n\
+        {\"type\":\"match\",\"data\":{\"path\":{\"text\":\"bigdir/big.dat\"},\
+        \"lines\":{\"text\":\"foo first\\n\"},\"line_number\":1,\"absolute_offset\":0,\
+        \"submatches\":[{\"match\":{\"text\":\"foo\"},\"start\":0,\"end\":3}]}}\n\
+        {\"type\":\"end\",\"data\":{\"path\":{\"text\":\"bigdir/big.dat\"},\
+        \"binary_offset\":80020,\"stats\":{\"elapsed\":{\"secs\":T,\"nanos\":T,\
+        \"human\":\"T\"},\"searches\":1,\"searches_with_match\":1,\
+        \"bytes_searched\":65536,\"bytes_printed\":243,\"matched_lines\":1,\"matches\":1}}}\n\
+        {\"data\":{\"elapsed_total\":{\"human\":\"T\",\"nanos\":T,\"secs\":T},\
+        \"stats\":{\"bytes_printed\":243,\"bytes_searched\":65536,\
+        \"elapsed\":{\"human\":\"T\",\"nanos\":T,\"secs\":T},\"matched_lines\":1,\
+        \"matches\":1,\"searches\":1,\"searches_with_match\":1}},\"type\":\"summary\"}\n";
     assert_bytes_eq(&normalize_times(&out), expected.as_bytes(), "json quit");
 }
 

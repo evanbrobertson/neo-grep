@@ -67,8 +67,10 @@ pub struct StandardPrinter {
 /// True when `view` is the last chunk of its line. A call that sets neither flag is a whole
 /// line unless it is full, in which case the searcher must still send a continuation.
 pub fn chunk_is_last(flags: u8, span_count: usize) -> bool {
-    flags & LINE_FLAG_FINAL != 0
-        || (flags & LINE_FLAG_CONTINUATION == 0 && span_count < MATCH_SPAN_SLAB_CAPACITY)
+    let last = flags & LINE_FLAG_FINAL != 0
+        || (flags & LINE_FLAG_CONTINUATION == 0 && span_count < MATCH_SPAN_SLAB_CAPACITY);
+    assert!(!last || flags & LINE_FLAG_FINAL != 0 || span_count < MATCH_SPAN_SLAB_CAPACITY);
+    last
 }
 
 impl StandardPrinter {
@@ -76,6 +78,9 @@ impl StandardPrinter {
     /// separator between files.
     pub fn new(config: &PrinterConfig, context: &ContextConfig) -> Self {
         let cfg = Settings::new(config, context);
+        assert!(!cfg.term.bytes.is_empty(), "a line has a terminator");
+        assert!(cfg.link.is_none() || cfg.color, "hyperlinks need colour");
+        assert!(cfg.field_match.len() < 1 << 16 && cfg.field_context.len() < 1 << 16);
         let replace = cfg.replacement.is_some();
         let chunked = !(cfg.only_matching || cfg.per_match);
         let repl = if replace {
@@ -109,16 +114,24 @@ impl StandardPrinter {
     /// Adds what was appended to `out` since `before` to the bytes of this file. Colour and
     /// hyperlink escapes do not count, so `--stats` agrees with `rg`.
     fn account(&mut self, out: &[u8], before: usize) {
-        assert!(before <= out.len());
+        assert!(before <= out.len(), "a printer only appends");
         let mut written = out.len() - before;
         if self.cfg.color && self.cfg.stats {
             written -= escape_len(&out[before..]);
         }
         self.file.bytes += widen(written);
+        assert!(
+            self.file.bytes >= widen(written),
+            "the byte count does not wrap"
+        );
     }
 
     /// Formats the path and decides whether it can be a hyperlink. Idempotent per file.
     pub(crate) fn ensure_path_ready(&mut self) {
+        assert!(
+            self.cfg.link.is_none() || self.cfg.color,
+            "hyperlinks need colour"
+        );
         if !self.path.is_present() {
             return;
         }
@@ -132,6 +145,10 @@ impl StandardPrinter {
     /// Writes what must come before the first line of a file: the separator between files and
     /// the heading.
     pub(crate) fn begin_output(&mut self, out: &mut Vec<u8>) {
+        assert!(
+            self.file.binary.is_none(),
+            "nothing prints after a NUL under convert"
+        );
         if self.file.written {
             return;
         }
@@ -151,10 +168,12 @@ impl StandardPrinter {
             }
         }
         self.ever_written = true;
+        assert!(self.file.written && self.ever_written);
     }
 
     /// Appends the path, inside a hyperlink when it can be one.
     pub(crate) fn write_path_link(&self, out: &mut Vec<u8>) {
+        let before = out.len();
         let linked = self.link_active();
         if linked {
             self.write_link_open(out, (None, None));
@@ -163,6 +182,10 @@ impl StandardPrinter {
         if linked {
             write_link_close(out);
         }
+        assert!(
+            out.len() > before || !self.path.is_present(),
+            "a present path writes bytes"
+        );
     }
 
     fn link_active(&self) -> bool {
@@ -177,6 +200,9 @@ impl StandardPrinter {
 
     /// Writes the path, line number, column, and byte offset in front of a line.
     pub(crate) fn write_prelude(&mut self, out: &mut Vec<u8>, at: &Prelude) {
+        assert!(at.column != Some(0), "columns are one-based");
+        assert!(self.file.written, "the heading is out before any prelude");
+        let before = out.len();
         let per_line_link = self.link_active()
             && self
                 .cfg
@@ -221,10 +247,17 @@ impl StandardPrinter {
             write_link_close(out);
         }
         pending.flush(out, field, end);
+        assert!(out.len() >= before, "a prelude only appends");
+        assert!(per_line_link || !out[before..].starts_with(b"\x1b]8"));
     }
 
     /// Writes one context separator line.
     fn write_context_separator(&self, out: &mut Vec<u8>) {
+        assert!(!self.cfg.term.bytes.is_empty());
+        assert!(
+            self.file.binary.is_none(),
+            "nothing prints after a NUL under convert"
+        );
         if let Some(separator) = &self.cfg.context_separator {
             out.extend_from_slice(separator);
             out.extend_from_slice(self.cfg.term.bytes);
@@ -235,6 +268,11 @@ impl StandardPrinter {
     #[cold]
     #[inline(never)]
     fn write_binary_message(&mut self, out: &mut Vec<u8>, offset: u64) {
+        assert!(
+            self.file.mode != BinaryMode::Text,
+            "text mode never detects binary data"
+        );
+        let before = out.len();
         self.ensure_path_ready();
         if self.path.is_present() {
             self.write_path_link(out);
@@ -247,6 +285,7 @@ impl StandardPrinter {
         };
         let written = writeln!(out, "{lead} (found \"\\0\" byte around offset {offset})");
         assert!(written.is_ok(), "writing to a Vec cannot fail");
+        assert!(out.len() > before && out.ends_with(b")\n"));
     }
 
     /// The line number the printer works with: none unless `-n` is on, as in `rg`, whose
@@ -256,6 +295,14 @@ impl StandardPrinter {
     }
 
     fn match_line(&mut self, view: &MatchLineView<'_>, caps: &CaptureSlots, out: &mut Vec<u8>) {
+        assert!(
+            view.span_count() <= view.line.len() + 1,
+            "at most one match per position"
+        );
+        assert!(
+            view.line_number.is_none_or(|number| number.0 >= 1),
+            "line numbers are one-based"
+        );
         let item = Item {
             context: false,
             line: view.line,
@@ -279,6 +326,14 @@ impl StandardPrinter {
     }
 
     fn batch(&mut self, batch: &MatchBatchView<'_>, out: &mut Vec<u8>) {
+        assert!(
+            batch.records.len() < usize::MAX / 64,
+            "a batch has a bounded record count"
+        );
+        assert!(
+            batch.spans.len() < usize::MAX / 64,
+            "a batch has a bounded span count"
+        );
         for record in batch.records {
             if record.kind == LineKind::Separator {
                 if self.file.binary.is_none() {
@@ -318,6 +373,10 @@ enum Separator {
 
 impl Separator {
     fn flush(self, out: &mut Vec<u8>, field: &[u8], path_end: Option<u8>) {
+        assert!(
+            !matches!(self, Self::PathEnd) || path_end.is_some(),
+            "a path end is configured"
+        );
         match self {
             Self::None => {}
             Self::Field => out.extend_from_slice(field),
@@ -328,6 +387,8 @@ impl Separator {
 
 /// Appends `text`, inside `style` when colour is on.
 fn styled(out: &mut Vec<u8>, color: bool, style: &crate::style::Style, text: &[u8]) {
+    assert!(!text.is_empty(), "a styled field has text");
+    assert!(!color || !style.open().is_empty());
     if color {
         style.write(out, text);
     } else {
@@ -337,6 +398,11 @@ fn styled(out: &mut Vec<u8>, color: bool, style: &crate::style::Style, text: &[u
 
 /// Appends a decimal number, inside `style` when colour is on.
 fn styled_number(out: &mut Vec<u8>, color: bool, style: &crate::style::Style, value: u64) {
+    assert!(
+        !color || !style.open().is_empty(),
+        "a style opens with a reset"
+    );
+    let before = out.len();
     if color {
         out.extend_from_slice(style.open());
         push_u64(out, value);
@@ -344,15 +410,21 @@ fn styled_number(out: &mut Vec<u8>, color: bool, style: &crate::style::Style, va
     } else {
         push_u64(out, value);
     }
+    assert!(out.len() > before, "a number has at least one digit");
 }
 
 impl PrinterSink for StandardPrinter {
     fn begin_file(&mut self, target: &SearchTarget<'_>, _out: &mut Vec<u8>) {
+        assert!(
+            !self.pending.active,
+            "the previous file closed its last line"
+        );
         self.file = FileState::new(target.binary_mode(self.cfg.binary_mode));
         self.path
             .begin(target, self.cfg.path_separator, self.cfg.with_filename);
         self.lineno.reset();
         self.pending.active = false;
+        assert_eq!(self.file.bytes, 0, "a new file starts with no output");
     }
 
     fn write_match_line(
@@ -362,6 +434,10 @@ impl PrinterSink for StandardPrinter {
         out: &mut Vec<u8>,
     ) {
         let before = out.len();
+        assert!(
+            !self.pending.active || view.is_continuation(),
+            "a line is open only mid-chunks"
+        );
         self.match_line(view, captures, out);
         self.account(out, before);
     }
@@ -386,6 +462,10 @@ impl PrinterSink for StandardPrinter {
         stats: &FileStats,
         out: &mut Vec<u8>,
     ) {
+        assert!(
+            stats.searches_with_match <= stats.searches,
+            "a match needs a search"
+        );
         let before = out.len();
         self.pending.active = false;
         let offset = binary_offset.map(|offset| offset.0).or(self.file.binary);
@@ -399,6 +479,10 @@ impl PrinterSink for StandardPrinter {
         self.account(out, before);
         self.bytes_printed = self.bytes_printed.saturating_add(self.file.bytes);
         self.ever_written |= self.file.bytes > 0;
+        assert!(
+            self.bytes_printed >= self.file.bytes,
+            "the total covers the file"
+        );
     }
 
     fn finish(&mut self, total: &SearchStats, out: &mut Vec<u8>) {

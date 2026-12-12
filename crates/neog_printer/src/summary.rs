@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use neog_common::{
     BinaryMode, CaptureSlots, ContextConfig, FileOffset, FileStats, MatchBatchView, MatchLineView,
-    PrinterConfig, PrinterSink, SearchStats, SearchTarget, SummaryKind,
+    OutputMode, PrinterConfig, PrinterSink, SearchStats, SearchTarget, SummaryKind,
 };
 
 use crate::path::{PathState, write_link_close};
@@ -28,6 +28,11 @@ pub struct SummaryPrinter {
 impl SummaryPrinter {
     /// A printer for `kind`.
     pub fn new(config: &PrinterConfig, kind: SummaryKind) -> Self {
+        assert!(
+            config.output_mode != OutputMode::Json,
+            "JSON output is not a summary"
+        );
+        assert!(!matches!(kind, SummaryKind::Quiet) || config.output_mode != OutputMode::Json);
         Self {
             cfg: Settings::new(config, &ContextConfig::default()),
             kind,
@@ -53,6 +58,11 @@ impl SummaryPrinter {
 
     /// Formats the path and decides whether it can be a hyperlink.
     fn ensure_path_ready(&mut self) {
+        assert!(
+            self.cfg.link.is_none() || self.cfg.color,
+            "hyperlinks need colour"
+        );
+        assert!(!self.path.is_present() || self.cfg.with_filename || self.requires_path());
         if !self.path.is_present() {
             return;
         }
@@ -65,6 +75,8 @@ impl SummaryPrinter {
 
     /// Appends the path, inside a hyperlink when it can be one.
     fn write_path(&self, out: &mut Vec<u8>) {
+        assert!(self.path.is_present(), "only a file with a path prints one");
+        let before = out.len();
         let linked = self.link_ok == Some(true);
         if linked {
             if let Some(config) = &self.cfg.link {
@@ -75,40 +87,57 @@ impl SummaryPrinter {
         if linked {
             write_link_close(out);
         }
+        assert!(out.len() > before, "a path is at least one byte");
     }
 
     /// `path`, then its terminator or the field separator, when the file has a path.
     fn write_path_field(&self, out: &mut Vec<u8>) {
+        assert!(self.cfg.path_terminator.is_some() || !self.cfg.term.bytes.is_empty());
         if !self.path.is_present() {
             return;
         }
+        let before = out.len();
         self.write_path(out);
         match self.cfg.path_terminator {
             Some(byte) => out.push(byte),
             None => out.extend_from_slice(&self.cfg.field_match),
         }
+        assert!(out.len() > before, "a path field writes the path");
     }
 
     /// `path`, then its terminator or the line terminator.
     fn write_path_line(&self, out: &mut Vec<u8>) {
-        if !self.path.is_present() {
-            return;
-        }
+        assert!(
+            self.requires_path(),
+            "only -l and -L print a bare path line"
+        );
+        assert!(self.path.is_present(), "-l and -L always have a path");
+        let before = out.len();
         self.write_path(out);
         match self.cfg.path_terminator {
             Some(byte) => out.push(byte),
             None => out.extend_from_slice(self.cfg.term.bytes),
         }
+        assert!(out.len() > before, "a path line is not empty");
     }
 
     /// `count`, after the path field.
     fn write_count(&self, out: &mut Vec<u8>, count: u64) {
+        assert!(matches!(
+            self.kind,
+            SummaryKind::Count | SummaryKind::CountMatches
+        ));
         if count == 0 && !self.cfg.include_zero {
             return;
         }
+        let before = out.len();
         self.write_path_field(out);
         push_u64(out, count);
         out.extend_from_slice(self.cfg.term.bytes);
+        assert!(
+            out.len() > before + 1,
+            "a count line has digits and a terminator"
+        );
     }
 }
 
@@ -118,6 +147,8 @@ impl PrinterSink for SummaryPrinter {
         self.link_ok = None;
         let wanted = self.cfg.with_filename || self.requires_path();
         self.path.begin(target, self.cfg.path_separator, wanted);
+        assert_eq!(self.path.is_present(), wanted);
+        assert!(self.link_ok.is_none(), "a new file has not been linked");
     }
 
     fn write_match_line(
@@ -138,6 +169,14 @@ impl PrinterSink for SummaryPrinter {
         stats: &FileStats,
         out: &mut Vec<u8>,
     ) {
+        assert!(
+            stats.searches_with_match <= stats.searches,
+            "a match needs a search"
+        );
+        assert!(
+            stats.matches == 0 || stats.searches > 0,
+            "a match needs a search"
+        );
         // A file that quit at a NUL prints nothing, even with a match before the NUL.
         if binary_offset.is_some() && self.mode == BinaryMode::Quit {
             return;
@@ -158,6 +197,7 @@ impl PrinterSink for SummaryPrinter {
         if self.cfg.stats {
             // `rg` counts the bytes printed before it writes the count, so the figure is 0.
             write_stats_text(out, total, 0, self.started.elapsed());
+            assert!(!out.is_empty(), "the stats block is never empty");
         }
     }
 }

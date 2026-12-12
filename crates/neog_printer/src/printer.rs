@@ -32,7 +32,7 @@ pub enum Printer {
 impl Printer {
     /// Builds the printer for `printer`, with the context settings of `search`.
     pub fn new(printer: &PrinterConfig, search: &SearchConfig) -> Self {
-        match printer.output_mode {
+        let built = match printer.output_mode {
             OutputMode::Standard => {
                 Self::Standard(Box::new(StandardPrinter::new(printer, &search.context)))
             }
@@ -40,7 +40,17 @@ impl Printer {
                 Self::Summary(Box::new(SummaryPrinter::new(printer, kind)))
             }
             OutputMode::Json => Self::Json(Box::new(JsonPrinter::new(printer))),
-        }
+        };
+        assert!(
+            matches!(
+                (&built, printer.output_mode),
+                (Self::Standard(_), OutputMode::Standard)
+                    | (Self::Summary(_), OutputMode::Summary(_))
+                    | (Self::Json(_), OutputMode::Json)
+            ),
+            "the variant follows the output mode"
+        );
+        built
     }
 
     /// Sets the instant that "seconds total" and `elapsed_total` count from.
@@ -139,6 +149,8 @@ impl FilesPrinter {
 
     /// Appends `path` and its terminator, which is NUL under `-0` and a newline otherwise.
     pub fn write_entry(&mut self, path: &Path, out: &mut Vec<u8>) {
+        assert!(!path.as_os_str().is_empty(), "a listed path is never empty");
+        let before = out.len();
         let target = SearchTarget::walked(path, None);
         self.path.begin(&target, self.cfg.path_separator, true);
         let style = self.cfg.color.then_some(&self.cfg.palette.path);
@@ -152,6 +164,11 @@ impl FilesPrinter {
             write_link_close(out);
         }
         out.push(self.cfg.path_terminator.unwrap_or(b'\n'));
+        assert!(
+            out.len() > before + 1,
+            "an entry has a path and a terminator"
+        );
+        assert!(out.ends_with(b"\n") || self.cfg.path_terminator.is_some());
     }
 }
 

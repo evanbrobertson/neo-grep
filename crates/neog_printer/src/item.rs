@@ -5,6 +5,11 @@ use neog_common::{ByteOffset, CaptureSlots, InterpolateContext, MatchSpan, Repla
 
 use crate::text::SpanList;
 
+const _: () = assert!(
+    MATCH_SPAN_SLAB_CAPACITY > 1,
+    "a chunk holds more than one span"
+);
+
 /// One line to print, before replacement and before granularity gating.
 #[derive(Debug, Clone, Copy)]
 pub struct Item<'a> {
@@ -22,6 +27,16 @@ pub struct Item<'a> {
     pub caps_base: usize,
     /// The line is a multi-line block from `-U`.
     pub multi: bool,
+}
+
+impl Item<'_> {
+    /// True when every span lies inside the line, which is how spans are defined.
+    pub fn spans_fit(&self) -> bool {
+        let count = self.spans.len();
+        count == 0
+            || (self.spans.bounds(0).0 <= self.line.len()
+                && self.spans.bounds(count - 1).1 <= self.line.len())
+    }
 }
 
 /// The fields of the prelude that do not depend on the line text.
@@ -61,11 +76,20 @@ pub struct ReplScratch {
 impl ReplScratch {
     /// Room for a 64 KiB line and one chunk of spans, so that ordinary lines never grow it.
     pub fn with_capacity() -> Self {
-        Self {
+        let scratch = Self {
             buf: Vec::with_capacity(64 * 1024),
             spans: Vec::with_capacity(MATCH_SPAN_SLAB_CAPACITY),
             copied: 0,
-        }
+        };
+        assert!(
+            scratch.buf.capacity() >= 64 * 1024,
+            "room for an ordinary line"
+        );
+        assert!(
+            scratch.spans.capacity() >= MATCH_SPAN_SLAB_CAPACITY,
+            "room for one chunk"
+        );
+        scratch
     }
 
     /// Forgets the line.
@@ -77,6 +101,11 @@ impl ReplScratch {
 
     /// Replaces every span of `item`, in order, after what earlier calls did.
     pub fn append(&mut self, template: &ReplacementTemplate, item: &Item<'_>, caps: &CaptureSlots) {
+        assert!(item.spans_fit(), "spans are relative to the line");
+        assert!(
+            self.copied <= item.line.len(),
+            "the copy cursor stays inside the line"
+        );
         for index in 0..item.spans.len() {
             let span = item.spans.get(index);
             let start = span.start_bytes.to_usize();
@@ -140,6 +169,7 @@ pub struct Pending {
 impl Pending {
     /// Preallocates for `replace` (the `-r` buffers) or not.
     pub fn new(replace: bool, chunked: bool) -> Self {
+        assert!(!replace || chunked || MATCH_SPAN_SLAB_CAPACITY > 1);
         Self {
             active: false,
             spans: if chunked {

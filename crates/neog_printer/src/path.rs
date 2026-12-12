@@ -38,19 +38,32 @@ impl Default for PathState {
 impl PathState {
     /// Allocates the two 4 KiB buffers.
     pub fn new() -> Self {
-        Self {
+        let state = Self {
             raw: Vec::with_capacity(PATH_SCRATCH_CAPACITY),
             prefix: Vec::with_capacity(PATH_SCRATCH_CAPACITY),
             hyper: Vec::new(),
             present: false,
             prefix_ready: false,
             hyper_state: HyperState::Unknown,
-        }
+        };
+        assert!(
+            state.raw.capacity() >= PATH_SCRATCH_CAPACITY,
+            "the raw path is preallocated"
+        );
+        assert!(
+            state.prefix.capacity() >= PATH_SCRATCH_CAPACITY,
+            "the prefix is preallocated"
+        );
+        state
     }
 
     /// Copies the path of `target`, with `/` replaced by `separator` when it is set. Nothing
     /// is formatted yet. `wanted` false marks the file as having no path to print.
     pub fn begin(&mut self, target: &SearchTarget<'_>, separator: Option<u8>, wanted: bool) {
+        assert!(
+            separator != Some(0),
+            "a NUL cannot replace the path separator"
+        );
         self.raw.clear();
         self.prefix_ready = false;
         self.hyper_state = HyperState::Unknown;
@@ -70,6 +83,8 @@ impl PathState {
             ),
             None => self.raw.extend_from_slice(bytes),
         }
+        assert!(self.raw.len() == bytes.len(), "the path is copied whole");
+        assert!(!self.raw.is_empty() || bytes.is_empty());
     }
 
     /// True when this file has a path to print.
@@ -85,6 +100,7 @@ impl PathState {
 
     /// Formats the path as `<style>path<reset>`, or as plain text when `style` is `None`.
     pub fn format_display(&mut self, style: Option<&Style>) {
+        assert!(self.present, "only a present path is formatted");
         if self.prefix_ready {
             return;
         }
@@ -94,10 +110,15 @@ impl PathState {
             None => self.prefix.extend_from_slice(&self.raw),
         }
         self.prefix_ready = true;
+        assert!(
+            self.prefix.len() >= self.raw.len(),
+            "formatting never drops bytes"
+        );
     }
 
     /// Formats the path as `"path":{"text":"..."}` for a JSON message.
     pub fn format_json(&mut self, escaper: JsonEscaper) {
+        assert!(self.present, "only a present path is formatted");
         if self.prefix_ready {
             return;
         }
@@ -105,6 +126,10 @@ impl PathState {
         self.prefix.extend_from_slice(b"\"path\":");
         escaper.write_data(&mut self.prefix, &self.raw);
         self.prefix_ready = true;
+        assert!(
+            self.prefix.starts_with(b"\"path\":{"),
+            "a JSON path is a keyed object"
+        );
     }
 
     /// Computes the percent-encoded canonical path once per file. False when the path cannot
@@ -112,6 +137,7 @@ impl PathState {
     #[cold]
     #[inline(never)]
     pub fn ensure_link_path(&mut self) -> bool {
+        assert!(self.present, "only a present path is linked");
         if self.hyper_state == HyperState::Unknown {
             self.hyper.clear();
             let linked = link::encode_path(&self.raw, &mut self.hyper);
@@ -121,6 +147,7 @@ impl PathState {
                 HyperState::Failed
             };
         }
+        assert!(self.hyper_state != HyperState::Unknown);
         self.hyper_state == HyperState::Ready
     }
 
