@@ -1,0 +1,3158 @@
+[
+  {
+    "suite": "A1-bgrep-repo",
+    "name": "rust-3.9k literal 'fn '",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/rust-2530",
+    "args": [
+      "fn ",
+      "."
+    ],
+    "rg_bytes": 5890634,
+    "tools": {
+      "rg": {
+        "median_ms": 12.467,
+        "min_ms": 12.036,
+        "max_ms": 13.355,
+        "median_rss_kib": 9332,
+        "max_rss_kib": 9884,
+        "parity": "REF",
+        "out_bytes": 5890634
+      },
+      "bgrep": {
+        "median_ms": 9.587,
+        "min_ms": 9.159,
+        "max_ms": 10.364,
+        "median_rss_kib": 10040,
+        "max_rss_kib": 10424,
+        "parity": "SORTED",
+        "out_bytes": 5890634
+      },
+      "neog": {
+        "median_ms": 12.184,
+        "min_ms": 11.804,
+        "max_ms": 12.832,
+        "median_rss_kib": 8996,
+        "max_rss_kib": 9444,
+        "parity": "SORTED",
+        "out_bytes": 5890634
+      },
+      "neog-pgo": {
+        "median_ms": 10.812,
+        "min_ms": 10.239,
+        "max_ms": 10.986,
+        "median_rss_kib": 8932,
+        "max_rss_kib": 9068,
+        "parity": "SORTED",
+        "out_bytes": 5890634
+      }
+    }
+  },
+  {
+    "suite": "A1-bgrep-repo",
+    "name": "rust-3.9k -l fn",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/rust-2530",
+    "args": [
+      "-l",
+      "fn",
+      "."
+    ],
+    "rg_bytes": 63711,
+    "tools": {
+      "rg": {
+        "median_ms": 10.597,
+        "min_ms": 10.321,
+        "max_ms": 11.163,
+        "median_rss_kib": 7884,
+        "max_rss_kib": 8164,
+        "parity": "REF",
+        "out_bytes": 63711
+      },
+      "bgrep": {
+        "median_ms": 6.625,
+        "min_ms": 6.529,
+        "max_ms": 7.297,
+        "median_rss_kib": 7132,
+        "max_rss_kib": 7292,
+        "parity": "SORTED",
+        "out_bytes": 63711
+      },
+      "neog": {
+        "median_ms": 7.373,
+        "min_ms": 7.13,
+        "max_ms": 7.907,
+        "median_rss_kib": 8612,
+        "max_rss_kib": 8992,
+        "parity": "SORTED",
+        "out_bytes": 63711
+      },
+      "neog-pgo": {
+        "median_ms": 7.091,
+        "min_ms": 6.854,
+        "max_ms": 7.939,
+        "median_rss_kib": 8440,
+        "max_rss_kib": 8948,
+        "parity": "SORTED",
+        "out_bytes": 63711
+      }
+    }
+  },
+  {
+    "suite": "A1-bgrep-repo",
+    "name": "rust-3.9k -c fn",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/rust-2530",
+    "args": [
+      "-c",
+      "fn",
+      "."
+    ],
+    "rg_bytes": 67024,
+    "tools": {
+      "rg": {
+        "median_ms": 11.377,
+        "min_ms": 10.754,
+        "max_ms": 12.177,
+        "median_rss_kib": 7888,
+        "max_rss_kib": 8168,
+        "parity": "REF",
+        "out_bytes": 67024
+      },
+      "bgrep": {
+        "median_ms": 7.924,
+        "min_ms": 7.64,
+        "max_ms": 8.878,
+        "median_rss_kib": 9768,
+        "max_rss_kib": 10028,
+        "parity": "SORTED",
+        "out_bytes": 67024
+      },
+      "neog": {
+        "median_ms": 8.566,
+        "min_ms": 7.943,
+        "max_ms": 9.078,
+        "median_rss_kib": 8788,
+        "max_rss_kib": 9060,
+        "parity": "SORTED",
+        "out_bytes": 67024
+      },
+      "neog-pgo": {
+        "median_ms": 8.238,
+        "min_ms": 7.951,
+        "max_ms": 8.86,
+        "median_rss_kib": 8400,
+        "max_rss_kib": 9056,
+        "parity": "SORTED",
+        "out_bytes": 67024
+      }
+    }
+  },
+  {
+    "suite": "A1-bgrep-repo",
+    "name": "rust-3.9k 3-way alt",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/rust-2530",
+    "args": [
+      "fn |struct |enum ",
+      "."
+    ],
+    "rg_bytes": 6572709,
+    "tools": {
+      "rg": {
+        "median_ms": 13.08,
+        "min_ms": 12.199,
+        "max_ms": 13.92,
+        "median_rss_kib": 9500,
+        "max_rss_kib": 10312,
+        "parity": "REF",
+        "out_bytes": 6572709
+      },
+      "bgrep": {
+        "median_ms": 11.98,
+        "min_ms": 11.287,
+        "max_ms": 13.558,
+        "median_rss_kib": 10176,
+        "max_rss_kib": 10416,
+        "parity": "SORTED",
+        "out_bytes": 6572709
+      },
+      "neog": {
+        "median_ms": 15.687,
+        "min_ms": 15.006,
+        "max_ms": 16.233,
+        "median_rss_kib": 9688,
+        "max_rss_kib": 9816,
+        "parity": "SORTED",
+        "out_bytes": 6572709
+      },
+      "neog-pgo": {
+        "median_ms": 14.021,
+        "min_ms": 13.561,
+        "max_ms": 14.734,
+        "median_rss_kib": 9248,
+        "max_rss_kib": 9576,
+        "parity": "SORTED",
+        "out_bytes": 6572709
+      }
+    }
+  },
+  {
+    "suite": "A1-bgrep-repo",
+    "name": "rust-3.9k --files",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/rust-2530",
+    "args": [
+      "--files",
+      "."
+    ],
+    "rg_bytes": 223095,
+    "tools": {
+      "rg": {
+        "median_ms": 5.585,
+        "min_ms": 5.419,
+        "max_ms": 5.862,
+        "median_rss_kib": 6980,
+        "max_rss_kib": 7244,
+        "parity": "REF",
+        "out_bytes": 223095
+      },
+      "bgrep": {
+        "median_ms": 2.324,
+        "min_ms": 2.28,
+        "max_ms": 2.625,
+        "median_rss_kib": 5576,
+        "max_rss_kib": 6052,
+        "parity": "SORTED",
+        "out_bytes": 223095
+      },
+      "neog": {
+        "median_ms": 2.269,
+        "min_ms": 2.209,
+        "max_ms": 2.315,
+        "median_rss_kib": 5028,
+        "max_rss_kib": 5284,
+        "parity": "SORTED",
+        "out_bytes": 223095
+      },
+      "neog-pgo": {
+        "median_ms": 2.234,
+        "min_ms": 2.118,
+        "max_ms": 2.388,
+        "median_rss_kib": 4980,
+        "max_rss_kib": 5148,
+        "parity": "SORTED",
+        "out_bytes": 223095
+      }
+    }
+  },
+  {
+    "suite": "A1-bgrep-repo",
+    "name": "rust-3.9k --sort path regex",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/rust-2530",
+    "args": [
+      "--sort",
+      "path",
+      "fn [a-z_]+\\(",
+      "."
+    ],
+    "rg_bytes": 1200614,
+    "tools": {
+      "rg": {
+        "median_ms": 42.005,
+        "min_ms": 41.622,
+        "max_ms": 42.722,
+        "median_rss_kib": 6344,
+        "max_rss_kib": 6544,
+        "parity": "REF",
+        "out_bytes": 1200614
+      },
+      "bgrep": {
+        "median_ms": 16.047,
+        "min_ms": 15.296,
+        "max_ms": 16.402,
+        "median_rss_kib": 13528,
+        "max_rss_kib": 13904,
+        "parity": "EXACT",
+        "out_bytes": 1200614
+      },
+      "neog": {
+        "median_ms": 36.199,
+        "min_ms": 35.755,
+        "max_ms": 37.368,
+        "median_rss_kib": 5544,
+        "max_rss_kib": 5672,
+        "parity": "EXACT",
+        "out_bytes": 1200614
+      },
+      "neog-pgo": {
+        "median_ms": 35.607,
+        "min_ms": 35.002,
+        "max_ms": 35.875,
+        "median_rss_kib": 5336,
+        "max_rss_kib": 5416,
+        "parity": "EXACT",
+        "out_bytes": 1200614
+      }
+    }
+  },
+  {
+    "suite": "A2-crates-65k",
+    "name": "crates-65k literal 'fn '",
+    "cwd": "/home/evan/.cargo/registry/src",
+    "args": [
+      "fn ",
+      "."
+    ],
+    "rg_bytes": 127363303,
+    "tools": {
+      "rg": {
+        "median_ms": 135.031,
+        "min_ms": 132.621,
+        "max_ms": 144.89,
+        "median_rss_kib": 44244,
+        "max_rss_kib": 46828,
+        "parity": "REF",
+        "out_bytes": 127363303
+      },
+      "bgrep": {
+        "median_ms": 107.705,
+        "min_ms": 105.761,
+        "max_ms": 109.18,
+        "median_rss_kib": 30420,
+        "max_rss_kib": 30656,
+        "parity": "SORTED",
+        "out_bytes": 127363303
+      },
+      "neog": {
+        "median_ms": 129.581,
+        "min_ms": 127.323,
+        "max_ms": 135.596,
+        "median_rss_kib": 43480,
+        "max_rss_kib": 48932,
+        "parity": "SORTED",
+        "out_bytes": 127363303
+      },
+      "neog-pgo": {
+        "median_ms": 122.569,
+        "min_ms": 120.839,
+        "max_ms": 123.557,
+        "median_rss_kib": 42804,
+        "max_rss_kib": 44236,
+        "parity": "SORTED",
+        "out_bytes": 127363303
+      }
+    }
+  },
+  {
+    "suite": "A2-crates-65k",
+    "name": "crates-65k -l fn",
+    "cwd": "/home/evan/.cargo/registry/src",
+    "args": [
+      "-l",
+      "fn",
+      "."
+    ],
+    "rg_bytes": 2842966,
+    "tools": {
+      "rg": {
+        "median_ms": 114.601,
+        "min_ms": 112.33,
+        "max_ms": 116.248,
+        "median_rss_kib": 36168,
+        "max_rss_kib": 36772,
+        "parity": "REF",
+        "out_bytes": 2842966
+      },
+      "bgrep": {
+        "median_ms": 71.971,
+        "min_ms": 71.174,
+        "max_ms": 78.361,
+        "median_rss_kib": 21144,
+        "max_rss_kib": 25132,
+        "parity": "SORTED",
+        "out_bytes": 2842966
+      },
+      "neog": {
+        "median_ms": 90.668,
+        "min_ms": 89.788,
+        "max_ms": 91.143,
+        "median_rss_kib": 39396,
+        "max_rss_kib": 41820,
+        "parity": "SORTED",
+        "out_bytes": 2842966
+      },
+      "neog-pgo": {
+        "median_ms": 89.275,
+        "min_ms": 88.437,
+        "max_ms": 89.999,
+        "median_rss_kib": 38384,
+        "max_rss_kib": 38508,
+        "parity": "SORTED",
+        "out_bytes": 2842966
+      }
+    }
+  },
+  {
+    "suite": "A2-crates-65k",
+    "name": "crates-65k -c fn",
+    "cwd": "/home/evan/.cargo/registry/src",
+    "args": [
+      "-c",
+      "fn",
+      "."
+    ],
+    "rg_bytes": 2931958,
+    "tools": {
+      "rg": {
+        "median_ms": 129.333,
+        "min_ms": 127.553,
+        "max_ms": 147.334,
+        "median_rss_kib": 34984,
+        "max_rss_kib": 37428,
+        "parity": "REF",
+        "out_bytes": 2931958
+      },
+      "bgrep": {
+        "median_ms": 89.772,
+        "min_ms": 85.312,
+        "max_ms": 95.3,
+        "median_rss_kib": 22188,
+        "max_rss_kib": 22672,
+        "parity": "SORTED",
+        "out_bytes": 2931958
+      },
+      "neog": {
+        "median_ms": 100.171,
+        "min_ms": 94.959,
+        "max_ms": 102.552,
+        "median_rss_kib": 36516,
+        "max_rss_kib": 41956,
+        "parity": "SORTED",
+        "out_bytes": 2931958
+      },
+      "neog-pgo": {
+        "median_ms": 98.43,
+        "min_ms": 95.165,
+        "max_ms": 115.167,
+        "median_rss_kib": 37988,
+        "max_rss_kib": 38292,
+        "parity": "SORTED",
+        "out_bytes": 2931958
+      }
+    }
+  },
+  {
+    "suite": "A2-crates-65k",
+    "name": "crates-65k 3-way alt",
+    "cwd": "/home/evan/.cargo/registry/src",
+    "args": [
+      "fn |struct |enum ",
+      "."
+    ],
+    "rg_bytes": 155956146,
+    "tools": {
+      "rg": {
+        "median_ms": 153.409,
+        "min_ms": 152.455,
+        "max_ms": 155.265,
+        "median_rss_kib": 47104,
+        "max_rss_kib": 47644,
+        "parity": "REF",
+        "out_bytes": 155956146
+      },
+      "bgrep": {
+        "median_ms": 118.989,
+        "min_ms": 117.455,
+        "max_ms": 121.446,
+        "median_rss_kib": 31024,
+        "max_rss_kib": 31412,
+        "parity": "SORTED",
+        "out_bytes": 155956146
+      },
+      "neog": {
+        "median_ms": 149.745,
+        "min_ms": 149.154,
+        "max_ms": 152.823,
+        "median_rss_kib": 47784,
+        "max_rss_kib": 50152,
+        "parity": "SORTED",
+        "out_bytes": 155956146
+      },
+      "neog-pgo": {
+        "median_ms": 145.151,
+        "min_ms": 141.295,
+        "max_ms": 151.838,
+        "median_rss_kib": 44144,
+        "max_rss_kib": 46588,
+        "parity": "SORTED",
+        "out_bytes": 155956146
+      }
+    }
+  },
+  {
+    "suite": "A2-crates-65k",
+    "name": "crates-65k --files",
+    "cwd": "/home/evan/.cargo/registry/src",
+    "args": [
+      "--files",
+      "."
+    ],
+    "rg_bytes": 5093582,
+    "tools": {
+      "rg": {
+        "median_ms": 29.034,
+        "min_ms": 26.903,
+        "max_ms": 29.852,
+        "median_rss_kib": 13884,
+        "max_rss_kib": 19028,
+        "parity": "REF",
+        "out_bytes": 5093582
+      },
+      "bgrep": {
+        "median_ms": 16.681,
+        "min_ms": 16.408,
+        "max_ms": 18.681,
+        "median_rss_kib": 8244,
+        "max_rss_kib": 8528,
+        "parity": "SORTED",
+        "out_bytes": 5093582
+      },
+      "neog": {
+        "median_ms": 13.825,
+        "min_ms": 13.386,
+        "max_ms": 15.58,
+        "median_rss_kib": 6944,
+        "max_rss_kib": 7076,
+        "parity": "SORTED",
+        "out_bytes": 5093582
+      },
+      "neog-pgo": {
+        "median_ms": 13.322,
+        "min_ms": 13.022,
+        "max_ms": 14.827,
+        "median_rss_kib": 7220,
+        "max_rss_kib": 7456,
+        "parity": "SORTED",
+        "out_bytes": 5093582
+      }
+    }
+  },
+  {
+    "suite": "A2-crates-65k",
+    "name": "crates-65k --sort path regex",
+    "cwd": "/home/evan/.cargo/registry/src",
+    "args": [
+      "--sort",
+      "path",
+      "fn [a-z_]+\\(",
+      "."
+    ],
+    "rg_bytes": 63092387,
+    "tools": {
+      "rg": {
+        "median_ms": 686.55,
+        "min_ms": 677.143,
+        "max_ms": 704.04,
+        "median_rss_kib": 22500,
+        "max_rss_kib": 22600,
+        "parity": "REF",
+        "out_bytes": 63092387
+      },
+      "bgrep": {
+        "median_ms": 213.039,
+        "min_ms": 210.478,
+        "max_ms": 217.894,
+        "median_rss_kib": 31104,
+        "max_rss_kib": 32388,
+        "parity": "EXACT",
+        "out_bytes": 63092387
+      },
+      "neog": {
+        "median_ms": 579.161,
+        "min_ms": 572.226,
+        "max_ms": 596.768,
+        "median_rss_kib": 22632,
+        "max_rss_kib": 22748,
+        "parity": "EXACT",
+        "out_bytes": 63092387
+      },
+      "neog-pgo": {
+        "median_ms": 550.544,
+        "min_ms": 547.104,
+        "max_ms": 572.434,
+        "median_rss_kib": 22244,
+        "max_rss_kib": 22552,
+        "parity": "EXACT",
+        "out_bytes": 63092387
+      }
+    }
+  },
+  {
+    "suite": "A2-crates-65k",
+    "name": "crates-65k regex \\w{5} (no lit)",
+    "cwd": "/home/evan/.cargo/registry/src",
+    "args": [
+      "\\w{5}",
+      "."
+    ],
+    "rg_bytes": 2094471914,
+    "tools": {
+      "rg": {
+        "median_ms": 703.186,
+        "min_ms": 694.775,
+        "max_ms": 711.527,
+        "median_rss_kib": 170180,
+        "max_rss_kib": 189940,
+        "parity": "REF",
+        "out_bytes": 2094471914
+      },
+      "bgrep": {
+        "median_ms": 754.843,
+        "min_ms": 746.793,
+        "max_ms": 761.23,
+        "median_rss_kib": 136028,
+        "max_rss_kib": 142876,
+        "parity": "DIFF(15710435L/2095585976B vs 15704430L/2094471914B)",
+        "out_bytes": 2095585976
+      },
+      "neog": {
+        "median_ms": 987.329,
+        "min_ms": 980.542,
+        "max_ms": 992.299,
+        "median_rss_kib": 63488,
+        "max_rss_kib": 75056,
+        "parity": "SORTED",
+        "out_bytes": 2094471914
+      },
+      "neog-pgo": {
+        "median_ms": 856.964,
+        "min_ms": 851.345,
+        "max_ms": 859.089,
+        "median_rss_kib": 67580,
+        "max_rss_kib": 76392,
+        "parity": "SORTED",
+        "out_bytes": 2094471914
+      }
+    }
+  },
+  {
+    "suite": "A3-compressed",
+    "name": "zst-40 -z 'fn '",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/zcorpus_zst",
+    "args": [
+      "-z",
+      "fn ",
+      "."
+    ],
+    "rg_bytes": 942684,
+    "tools": {
+      "rg": {
+        "median_ms": 11.993,
+        "min_ms": 11.487,
+        "max_ms": 12.293,
+        "median_rss_kib": 7720,
+        "max_rss_kib": 7904,
+        "parity": "REF",
+        "out_bytes": 942684
+      },
+      "bgrep": {
+        "median_ms": 22.155,
+        "min_ms": 21.868,
+        "max_ms": 22.518,
+        "median_rss_kib": 6260,
+        "max_rss_kib": 6452,
+        "parity": "SORTED",
+        "out_bytes": 942684
+      },
+      "neog": {
+        "median_ms": 51.187,
+        "min_ms": 50.509,
+        "max_ms": 52.453,
+        "median_rss_kib": 6236,
+        "max_rss_kib": 6432,
+        "parity": "SORTED",
+        "out_bytes": 942684
+      },
+      "neog-pgo": {
+        "median_ms": 49.954,
+        "min_ms": 49.745,
+        "max_ms": 50.311,
+        "median_rss_kib": 6156,
+        "max_rss_kib": 6356,
+        "parity": "SORTED",
+        "out_bytes": 942684
+      }
+    }
+  },
+  {
+    "suite": "A3-compressed",
+    "name": "zst-40 -z -c 'fn '",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/zcorpus_zst",
+    "args": [
+      "-z",
+      "-c",
+      "fn ",
+      "."
+    ],
+    "rg_bytes": 857,
+    "tools": {
+      "rg": {
+        "median_ms": 11.937,
+        "min_ms": 11.587,
+        "max_ms": 12.743,
+        "median_rss_kib": 7472,
+        "max_rss_kib": 7512,
+        "parity": "REF",
+        "out_bytes": 857
+      },
+      "bgrep": {
+        "median_ms": 21.69,
+        "min_ms": 21.531,
+        "max_ms": 22.207,
+        "median_rss_kib": 6104,
+        "max_rss_kib": 6328,
+        "parity": "SORTED",
+        "out_bytes": 857
+      },
+      "neog": {
+        "median_ms": 50.19,
+        "min_ms": 49.986,
+        "max_ms": 51.543,
+        "median_rss_kib": 6176,
+        "max_rss_kib": 6280,
+        "parity": "SORTED",
+        "out_bytes": 857
+      },
+      "neog-pgo": {
+        "median_ms": 49.803,
+        "min_ms": 48.898,
+        "max_ms": 50.898,
+        "median_rss_kib": 6060,
+        "max_rss_kib": 6216,
+        "parity": "SORTED",
+        "out_bytes": 857
+      }
+    }
+  },
+  {
+    "suite": "A3-compressed",
+    "name": "gz-40 -z 'fn '",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/zcorpus_gz",
+    "args": [
+      "-z",
+      "fn ",
+      "."
+    ],
+    "rg_bytes": 928609,
+    "tools": {
+      "rg": {
+        "median_ms": 12.286,
+        "min_ms": 11.294,
+        "max_ms": 13.243,
+        "median_rss_kib": 7672,
+        "max_rss_kib": 7964,
+        "parity": "REF",
+        "out_bytes": 928609
+      },
+      "bgrep": {
+        "median_ms": 43.547,
+        "min_ms": 42.713,
+        "max_ms": 44.276,
+        "median_rss_kib": 5744,
+        "max_rss_kib": 5876,
+        "parity": "SORTED",
+        "out_bytes": 928609
+      },
+      "neog": {
+        "median_ms": 52.853,
+        "min_ms": 52.329,
+        "max_ms": 60.422,
+        "median_rss_kib": 6096,
+        "max_rss_kib": 6256,
+        "parity": "SORTED",
+        "out_bytes": 928609
+      },
+      "neog-pgo": {
+        "median_ms": 52.192,
+        "min_ms": 51.72,
+        "max_ms": 68.461,
+        "median_rss_kib": 5952,
+        "max_rss_kib": 6072,
+        "parity": "SORTED",
+        "out_bytes": 928609
+      }
+    }
+  },
+  {
+    "suite": "A3-compressed",
+    "name": "gz-40 -z -c 'fn '",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/zcorpus_gz",
+    "args": [
+      "-z",
+      "-c",
+      "fn ",
+      "."
+    ],
+    "rg_bytes": 818,
+    "tools": {
+      "rg": {
+        "median_ms": 11.702,
+        "min_ms": 10.903,
+        "max_ms": 12.363,
+        "median_rss_kib": 7492,
+        "max_rss_kib": 7564,
+        "parity": "REF",
+        "out_bytes": 818
+      },
+      "bgrep": {
+        "median_ms": 42.329,
+        "min_ms": 41.896,
+        "max_ms": 43.882,
+        "median_rss_kib": 5632,
+        "max_rss_kib": 5732,
+        "parity": "SORTED",
+        "out_bytes": 818
+      },
+      "neog": {
+        "median_ms": 52.273,
+        "min_ms": 52.052,
+        "max_ms": 53.956,
+        "median_rss_kib": 6084,
+        "max_rss_kib": 6432,
+        "parity": "SORTED",
+        "out_bytes": 818
+      },
+      "neog-pgo": {
+        "median_ms": 52.069,
+        "min_ms": 51.709,
+        "max_ms": 53.686,
+        "median_rss_kib": 5916,
+        "max_rss_kib": 6228,
+        "parity": "SORTED",
+        "out_bytes": 818
+      }
+    }
+  },
+  {
+    "suite": "A4-single-j1",
+    "name": "dense-50m -j1 ERROR",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/dense-match",
+    "args": [
+      "-j",
+      "1",
+      "ERROR",
+      "dense.log"
+    ],
+    "rg_bytes": 50061514,
+    "tools": {
+      "rg": {
+        "median_ms": 49.652,
+        "min_ms": 48.834,
+        "max_ms": 51.521,
+        "median_rss_kib": 57296,
+        "max_rss_kib": 57384,
+        "parity": "REF",
+        "out_bytes": 50061514
+      },
+      "bgrep": {
+        "median_ms": 26.454,
+        "min_ms": 25.971,
+        "max_ms": 27.473,
+        "median_rss_kib": 5444,
+        "max_rss_kib": 5616,
+        "parity": "EXACT",
+        "out_bytes": 50061514
+      },
+      "neog": {
+        "median_ms": 36.111,
+        "min_ms": 35.414,
+        "max_ms": 40.192,
+        "median_rss_kib": 8164,
+        "max_rss_kib": 8400,
+        "parity": "EXACT",
+        "out_bytes": 50061514
+      },
+      "neog-pgo": {
+        "median_ms": 25.273,
+        "min_ms": 24.895,
+        "max_ms": 26.183,
+        "median_rss_kib": 7980,
+        "max_rss_kib": 8120,
+        "parity": "EXACT",
+        "out_bytes": 50061514
+      }
+    }
+  },
+  {
+    "suite": "A5-pcre2",
+    "name": "rust-3.9k -P lookbehind",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/rust-2530",
+    "args": [
+      "-P",
+      "(?<=pub )fn [a-z_]+",
+      "."
+    ],
+    "rg_bytes": 657549,
+    "tools": {
+      "rg": {
+        "median_ms": 29.403,
+        "min_ms": 25.967,
+        "max_ms": 30.835,
+        "median_rss_kib": 8544,
+        "max_rss_kib": 8704,
+        "parity": "REF",
+        "out_bytes": 657549
+      },
+      "bgrep": {
+        "median_ms": 11.089,
+        "min_ms": 10.944,
+        "max_ms": 12.296,
+        "median_rss_kib": 9904,
+        "max_rss_kib": 9992,
+        "parity": "SORTED",
+        "out_bytes": 657549
+      }
+    }
+  },
+  {
+    "suite": "A5-pcre2",
+    "name": "rust-3.9k -P lookahead",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/rust-2530",
+    "args": [
+      "-P",
+      "fn [a-z_]+(?=\\()",
+      "."
+    ],
+    "rg_bytes": 1200614,
+    "tools": {
+      "rg": {
+        "median_ms": 29.662,
+        "min_ms": 26.976,
+        "max_ms": 35.989,
+        "median_rss_kib": 8676,
+        "max_rss_kib": 8948,
+        "parity": "REF",
+        "out_bytes": 1200614
+      },
+      "bgrep": {
+        "median_ms": 12.551,
+        "min_ms": 12.484,
+        "max_ms": 12.878,
+        "median_rss_kib": 9948,
+        "max_rss_kib": 10020,
+        "parity": "SORTED",
+        "out_bytes": 1200614
+      }
+    }
+  },
+  {
+    "suite": "A5-pcre2",
+    "name": "rust-3.9k -P backref",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/rust-2530",
+    "args": [
+      "-P",
+      "(\\w+) == \\1",
+      "."
+    ],
+    "rg_bytes": 30424,
+    "tools": {
+      "rg": {
+        "median_ms": 188.77,
+        "min_ms": 185.303,
+        "max_ms": 192.28,
+        "median_rss_kib": 8316,
+        "max_rss_kib": 8628,
+        "parity": "REF",
+        "out_bytes": 30424
+      },
+      "bgrep": {
+        "median_ms": 9.41,
+        "min_ms": 8.335,
+        "max_ms": 10.55,
+        "median_rss_kib": 9560,
+        "max_rss_kib": 9732,
+        "parity": "SORTED",
+        "out_bytes": 30424
+      }
+    }
+  },
+  {
+    "suite": "B1-tiny-tree",
+    "name": "tiny-tree literal",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/tiny-tree",
+    "args": [
+      "NEO_TREE_HIT",
+      "."
+    ],
+    "rg_bytes": 149424,
+    "tools": {
+      "rg": {
+        "median_ms": 36.254,
+        "min_ms": 35.381,
+        "max_ms": 37.669,
+        "median_rss_kib": 8724,
+        "max_rss_kib": 9032,
+        "parity": "REF",
+        "out_bytes": 149424
+      },
+      "bgrep": {
+        "median_ms": 25.529,
+        "min_ms": 25.081,
+        "max_ms": 25.772,
+        "median_rss_kib": 6572,
+        "max_rss_kib": 6720,
+        "parity": "SORTED",
+        "out_bytes": 149424
+      },
+      "neog": {
+        "median_ms": 26.064,
+        "min_ms": 25.562,
+        "max_ms": 26.33,
+        "median_rss_kib": 6356,
+        "max_rss_kib": 6536,
+        "parity": "SORTED",
+        "out_bytes": 149424
+      },
+      "neog-pgo": {
+        "median_ms": 24.333,
+        "min_ms": 24.128,
+        "max_ms": 25.69,
+        "median_rss_kib": 5936,
+        "max_rss_kib": 6104,
+        "parity": "SORTED",
+        "out_bytes": 149424
+      }
+    }
+  },
+  {
+    "suite": "B1-tiny-tree",
+    "name": "tiny-tree -l",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/tiny-tree",
+    "args": [
+      "-l",
+      "NEO_TREE_HIT",
+      "."
+    ],
+    "rg_bytes": 78650,
+    "tools": {
+      "rg": {
+        "median_ms": 37.454,
+        "min_ms": 35.923,
+        "max_ms": 38.845,
+        "median_rss_kib": 8408,
+        "max_rss_kib": 8768,
+        "parity": "REF",
+        "out_bytes": 78650
+      },
+      "bgrep": {
+        "median_ms": 25.653,
+        "min_ms": 25.353,
+        "max_ms": 26.089,
+        "median_rss_kib": 6724,
+        "max_rss_kib": 6804,
+        "parity": "SORTED",
+        "out_bytes": 78650
+      },
+      "neog": {
+        "median_ms": 25.9,
+        "min_ms": 25.194,
+        "max_ms": 26.524,
+        "median_rss_kib": 6364,
+        "max_rss_kib": 6512,
+        "parity": "SORTED",
+        "out_bytes": 78650
+      },
+      "neog-pgo": {
+        "median_ms": 24.389,
+        "min_ms": 23.774,
+        "max_ms": 25.814,
+        "median_rss_kib": 6108,
+        "max_rss_kib": 6288,
+        "parity": "SORTED",
+        "out_bytes": 78650
+      }
+    }
+  },
+  {
+    "suite": "B1-tiny-tree",
+    "name": "tiny-tree -c",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/tiny-tree",
+    "args": [
+      "-c",
+      "NEO_TREE_HIT",
+      "."
+    ],
+    "rg_bytes": 85150,
+    "tools": {
+      "rg": {
+        "median_ms": 37.534,
+        "min_ms": 37.025,
+        "max_ms": 38.73,
+        "median_rss_kib": 8600,
+        "max_rss_kib": 8804,
+        "parity": "REF",
+        "out_bytes": 85150
+      },
+      "bgrep": {
+        "median_ms": 26.445,
+        "min_ms": 26.194,
+        "max_ms": 26.894,
+        "median_rss_kib": 6564,
+        "max_rss_kib": 6880,
+        "parity": "SORTED",
+        "out_bytes": 85150
+      },
+      "neog": {
+        "median_ms": 25.68,
+        "min_ms": 25.285,
+        "max_ms": 26.541,
+        "median_rss_kib": 6272,
+        "max_rss_kib": 6588,
+        "parity": "SORTED",
+        "out_bytes": 85150
+      },
+      "neog-pgo": {
+        "median_ms": 24.522,
+        "min_ms": 23.937,
+        "max_ms": 25.841,
+        "median_rss_kib": 5972,
+        "max_rss_kib": 6212,
+        "parity": "SORTED",
+        "out_bytes": 85150
+      }
+    }
+  },
+  {
+    "suite": "B1-tiny-tree",
+    "name": "tiny-tree -uuu literal",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/tiny-tree",
+    "args": [
+      "-uuu",
+      "NEO_TREE_HIT",
+      "."
+    ],
+    "rg_bytes": 232039,
+    "tools": {
+      "rg": {
+        "median_ms": 44.312,
+        "min_ms": 43.711,
+        "max_ms": 45.455,
+        "median_rss_kib": 7680,
+        "max_rss_kib": 8004,
+        "parity": "REF",
+        "out_bytes": 232039
+      },
+      "bgrep": {
+        "median_ms": 34.878,
+        "min_ms": 34.436,
+        "max_ms": 37.318,
+        "median_rss_kib": 5532,
+        "max_rss_kib": 6436,
+        "parity": "SORTED",
+        "out_bytes": 232039
+      },
+      "neog": {
+        "median_ms": 37.271,
+        "min_ms": 36.911,
+        "max_ms": 38.844,
+        "median_rss_kib": 6104,
+        "max_rss_kib": 6536,
+        "parity": "SORTED",
+        "out_bytes": 232039
+      },
+      "neog-pgo": {
+        "median_ms": 34.616,
+        "min_ms": 34.012,
+        "max_ms": 35.506,
+        "median_rss_kib": 5988,
+        "max_rss_kib": 6188,
+        "parity": "SORTED",
+        "out_bytes": 232039
+      }
+    }
+  },
+  {
+    "suite": "B1-tiny-tree",
+    "name": "tiny-tree --files",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/tiny-tree",
+    "args": [
+      "--files",
+      "."
+    ],
+    "rg_bytes": 784700,
+    "tools": {
+      "rg": {
+        "median_ms": 14.824,
+        "min_ms": 14.057,
+        "max_ms": 15.634,
+        "median_rss_kib": 7808,
+        "max_rss_kib": 9216,
+        "parity": "REF",
+        "out_bytes": 784700
+      },
+      "bgrep": {
+        "median_ms": 7.054,
+        "min_ms": 6.923,
+        "max_ms": 7.486,
+        "median_rss_kib": 6612,
+        "max_rss_kib": 6968,
+        "parity": "SORTED",
+        "out_bytes": 784700
+      },
+      "neog": {
+        "median_ms": 4.67,
+        "min_ms": 4.542,
+        "max_ms": 5.049,
+        "median_rss_kib": 5724,
+        "max_rss_kib": 5840,
+        "parity": "SORTED",
+        "out_bytes": 784700
+      },
+      "neog-pgo": {
+        "median_ms": 4.662,
+        "min_ms": 4.501,
+        "max_ms": 5.015,
+        "median_rss_kib": 6000,
+        "max_rss_kib": 6028,
+        "parity": "SORTED",
+        "out_bytes": 784700
+      }
+    }
+  },
+  {
+    "suite": "B2-dense-match",
+    "name": "dense-match plain",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/dense-match",
+    "args": [
+      "ERROR",
+      "dense.log"
+    ],
+    "rg_bytes": 50061514,
+    "tools": {
+      "rg": {
+        "median_ms": 49.365,
+        "min_ms": 48.456,
+        "max_ms": 54.653,
+        "median_rss_kib": 57404,
+        "max_rss_kib": 57480,
+        "parity": "REF",
+        "out_bytes": 50061514
+      },
+      "bgrep": {
+        "median_ms": 19.903,
+        "min_ms": 19.042,
+        "max_ms": 20.558,
+        "median_rss_kib": 8240,
+        "max_rss_kib": 8400,
+        "parity": "EXACT",
+        "out_bytes": 50061514
+      },
+      "neog": {
+        "median_ms": 35.864,
+        "min_ms": 35.08,
+        "max_ms": 37.248,
+        "median_rss_kib": 8080,
+        "max_rss_kib": 8272,
+        "parity": "EXACT",
+        "out_bytes": 50061514
+      },
+      "neog-pgo": {
+        "median_ms": 25.582,
+        "min_ms": 24.99,
+        "max_ms": 27.573,
+        "median_rss_kib": 7928,
+        "max_rss_kib": 8052,
+        "parity": "EXACT",
+        "out_bytes": 50061514
+      }
+    }
+  },
+  {
+    "suite": "B2-dense-match",
+    "name": "dense-match -n",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/dense-match",
+    "args": [
+      "-n",
+      "ERROR",
+      "dense.log"
+    ],
+    "rg_bytes": 53570705,
+    "tools": {
+      "rg": {
+        "median_ms": 90.919,
+        "min_ms": 90.552,
+        "max_ms": 92.326,
+        "median_rss_kib": 57372,
+        "max_rss_kib": 57440,
+        "parity": "REF",
+        "out_bytes": 53570705
+      },
+      "bgrep": {
+        "median_ms": 22.616,
+        "min_ms": 22.158,
+        "max_ms": 24.323,
+        "median_rss_kib": 8628,
+        "max_rss_kib": 8880,
+        "parity": "EXACT",
+        "out_bytes": 53570705
+      },
+      "neog": {
+        "median_ms": 44.563,
+        "min_ms": 43.317,
+        "max_ms": 46.742,
+        "median_rss_kib": 8168,
+        "max_rss_kib": 8392,
+        "parity": "EXACT",
+        "out_bytes": 53570705
+      },
+      "neog-pgo": {
+        "median_ms": 31.482,
+        "min_ms": 30.733,
+        "max_ms": 33.41,
+        "median_rss_kib": 8028,
+        "max_rss_kib": 8228,
+        "parity": "EXACT",
+        "out_bytes": 53570705
+      }
+    }
+  },
+  {
+    "suite": "B2-dense-match",
+    "name": "dense-match -c",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/dense-match",
+    "args": [
+      "-c",
+      "ERROR",
+      "dense.log"
+    ],
+    "rg_bytes": 7,
+    "tools": {
+      "rg": {
+        "median_ms": 27.011,
+        "min_ms": 26.867,
+        "max_ms": 30.466,
+        "median_rss_kib": 57352,
+        "max_rss_kib": 57432,
+        "parity": "REF",
+        "out_bytes": 7
+      },
+      "bgrep": {
+        "median_ms": 5.292,
+        "min_ms": 5.148,
+        "max_ms": 5.499,
+        "median_rss_kib": 6908,
+        "max_rss_kib": 7108,
+        "parity": "EXACT",
+        "out_bytes": 7
+      },
+      "neog": {
+        "median_ms": 10.94,
+        "min_ms": 10.837,
+        "max_ms": 13.246,
+        "median_rss_kib": 7132,
+        "max_rss_kib": 7388,
+        "parity": "EXACT",
+        "out_bytes": 7
+      },
+      "neog-pgo": {
+        "median_ms": 10.801,
+        "min_ms": 10.57,
+        "max_ms": 10.953,
+        "median_rss_kib": 7124,
+        "max_rss_kib": 7328,
+        "parity": "EXACT",
+        "out_bytes": 7
+      }
+    }
+  },
+  {
+    "suite": "B2-dense-match",
+    "name": "dense-match --count-matches",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/dense-match",
+    "args": [
+      "--count-matches",
+      "ERROR",
+      "dense.log"
+    ],
+    "rg_bytes": 7,
+    "tools": {
+      "rg": {
+        "median_ms": 59.735,
+        "min_ms": 59.506,
+        "max_ms": 60.757,
+        "median_rss_kib": 57288,
+        "max_rss_kib": 57420,
+        "parity": "REF",
+        "out_bytes": 7
+      },
+      "bgrep": {
+        "median_ms": 15.899,
+        "min_ms": 15.683,
+        "max_ms": 16.187,
+        "median_rss_kib": 8856,
+        "max_rss_kib": 9152,
+        "parity": "EXACT",
+        "out_bytes": 7
+      },
+      "neog": {
+        "median_ms": 10.782,
+        "min_ms": 10.29,
+        "max_ms": 11.909,
+        "median_rss_kib": 7200,
+        "max_rss_kib": 7384,
+        "parity": "EXACT",
+        "out_bytes": 7
+      },
+      "neog-pgo": {
+        "median_ms": 10.066,
+        "min_ms": 9.464,
+        "max_ms": 11.559,
+        "median_rss_kib": 7188,
+        "max_rss_kib": 7356,
+        "parity": "EXACT",
+        "out_bytes": 7
+      }
+    }
+  },
+  {
+    "suite": "B2-dense-match",
+    "name": "dense-match --json",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/dense-match",
+    "args": [
+      "--json",
+      "ERROR",
+      "dense.log"
+    ],
+    "rg_bytes": 145392454,
+    "tools": {
+      "rg": {
+        "median_ms": 655.439,
+        "min_ms": 652.245,
+        "max_ms": 670.921,
+        "median_rss_kib": 57364,
+        "max_rss_kib": 57428,
+        "parity": "REF",
+        "out_bytes": 145392454
+      },
+      "bgrep": {
+        "median_ms": 190.892,
+        "min_ms": 188.168,
+        "max_ms": 192.779,
+        "median_rss_kib": 5692,
+        "max_rss_kib": 5980,
+        "parity": "EXACT",
+        "out_bytes": 145392454
+      },
+      "neog": {
+        "median_ms": 118.942,
+        "min_ms": 117.311,
+        "max_ms": 121.347,
+        "median_rss_kib": 8144,
+        "max_rss_kib": 8196,
+        "parity": "EXACT",
+        "out_bytes": 145392454
+      },
+      "neog-pgo": {
+        "median_ms": 83.253,
+        "min_ms": 81.893,
+        "max_ms": 83.806,
+        "median_rss_kib": 8004,
+        "max_rss_kib": 8124,
+        "parity": "EXACT",
+        "out_bytes": 145392451
+      }
+    }
+  },
+  {
+    "suite": "B2-dense-match",
+    "name": "dense-match -o",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/dense-match",
+    "args": [
+      "-o",
+      "ERROR",
+      "dense.log"
+    ],
+    "rg_bytes": 3098784,
+    "tools": {
+      "rg": {
+        "median_ms": 78.86,
+        "min_ms": 78.091,
+        "max_ms": 79.595,
+        "median_rss_kib": 57412,
+        "max_rss_kib": 57484,
+        "parity": "REF",
+        "out_bytes": 3098784
+      },
+      "bgrep": {
+        "median_ms": 21.367,
+        "min_ms": 20.818,
+        "max_ms": 22.082,
+        "median_rss_kib": 6340,
+        "max_rss_kib": 6548,
+        "parity": "EXACT",
+        "out_bytes": 3098784
+      },
+      "neog": {
+        "median_ms": 69.257,
+        "min_ms": 68.789,
+        "max_ms": 70.681,
+        "median_rss_kib": 8084,
+        "max_rss_kib": 8196,
+        "parity": "EXACT",
+        "out_bytes": 3098784
+      },
+      "neog-pgo": {
+        "median_ms": 35.218,
+        "min_ms": 35.169,
+        "max_ms": 36.106,
+        "median_rss_kib": 7904,
+        "max_rss_kib": 7992,
+        "parity": "EXACT",
+        "out_bytes": 3098784
+      }
+    }
+  },
+  {
+    "suite": "B2-dense-match",
+    "name": "dense-match -v",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/dense-match",
+    "args": [
+      "-v",
+      "ERROR",
+      "dense.log"
+    ],
+    "rg_bytes": 2367331,
+    "tools": {
+      "rg": {
+        "median_ms": 22.007,
+        "min_ms": 21.914,
+        "max_ms": 22.489,
+        "median_rss_kib": 57348,
+        "max_rss_kib": 57396,
+        "parity": "REF",
+        "out_bytes": 2367331
+      },
+      "bgrep": {
+        "median_ms": 9.578,
+        "min_ms": 9.387,
+        "max_ms": 11.498,
+        "median_rss_kib": 7140,
+        "max_rss_kib": 7348,
+        "parity": "EXACT",
+        "out_bytes": 2367331
+      },
+      "neog": {
+        "median_ms": 16.207,
+        "min_ms": 16.156,
+        "max_ms": 16.976,
+        "median_rss_kib": 8088,
+        "max_rss_kib": 8152,
+        "parity": "EXACT",
+        "out_bytes": 2367331
+      },
+      "neog-pgo": {
+        "median_ms": 14.158,
+        "min_ms": 14.012,
+        "max_ms": 14.313,
+        "median_rss_kib": 7972,
+        "max_rss_kib": 8156,
+        "parity": "EXACT",
+        "out_bytes": 2367331
+      }
+    }
+  },
+  {
+    "suite": "A3b-compressed-tree",
+    "name": "zst-40-tree -z 'fn '",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/zcorpus_zst_tree",
+    "args": [
+      "-z",
+      "fn ",
+      "."
+    ],
+    "rg_bytes": 1027134,
+    "tools": {
+      "rg": {
+        "median_ms": 12.318,
+        "min_ms": 11.912,
+        "max_ms": 12.896,
+        "median_rss_kib": 7892,
+        "max_rss_kib": 8072,
+        "parity": "REF",
+        "out_bytes": 1027134
+      },
+      "bgrep": {
+        "median_ms": 5.528,
+        "min_ms": 5.396,
+        "max_ms": 5.704,
+        "median_rss_kib": 14372,
+        "max_rss_kib": 14584,
+        "parity": "SORTED",
+        "out_bytes": 1027134
+      },
+      "neog": {
+        "median_ms": 14.821,
+        "min_ms": 13.73,
+        "max_ms": 16.963,
+        "median_rss_kib": 8700,
+        "max_rss_kib": 8912,
+        "parity": "SORTED",
+        "out_bytes": 1027134
+      },
+      "neog-pgo": {
+        "median_ms": 15.893,
+        "min_ms": 12.909,
+        "max_ms": 17.736,
+        "median_rss_kib": 8548,
+        "max_rss_kib": 8804,
+        "parity": "SORTED",
+        "out_bytes": 1027134
+      }
+    }
+  },
+  {
+    "suite": "A3b-compressed-tree",
+    "name": "zst-40-tree -z -c 'fn '",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/zcorpus_zst_tree",
+    "args": [
+      "-z",
+      "-c",
+      "fn ",
+      "."
+    ],
+    "rg_bytes": 1091,
+    "tools": {
+      "rg": {
+        "median_ms": 11.719,
+        "min_ms": 11.389,
+        "max_ms": 12.559,
+        "median_rss_kib": 7444,
+        "max_rss_kib": 7488,
+        "parity": "REF",
+        "out_bytes": 1091
+      },
+      "bgrep": {
+        "median_ms": 5.349,
+        "min_ms": 5.321,
+        "max_ms": 8.517,
+        "median_rss_kib": 14420,
+        "max_rss_kib": 14648,
+        "parity": "SORTED",
+        "out_bytes": 1091
+      },
+      "neog": {
+        "median_ms": 14.919,
+        "min_ms": 13.131,
+        "max_ms": 17.354,
+        "median_rss_kib": 8480,
+        "max_rss_kib": 8644,
+        "parity": "SORTED",
+        "out_bytes": 1091
+      },
+      "neog-pgo": {
+        "median_ms": 13.934,
+        "min_ms": 12.137,
+        "max_ms": 14.892,
+        "median_rss_kib": 8204,
+        "max_rss_kib": 8616,
+        "parity": "SORTED",
+        "out_bytes": 1091
+      }
+    }
+  },
+  {
+    "suite": "A3b-compressed-tree",
+    "name": "gz-40-tree -z 'fn '",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/zcorpus_gz_tree",
+    "args": [
+      "-z",
+      "fn ",
+      "."
+    ],
+    "rg_bytes": 1013059,
+    "tools": {
+      "rg": {
+        "median_ms": 11.736,
+        "min_ms": 11.09,
+        "max_ms": 13.909,
+        "median_rss_kib": 7888,
+        "max_rss_kib": 8104,
+        "parity": "REF",
+        "out_bytes": 1013059
+      },
+      "bgrep": {
+        "median_ms": 9.149,
+        "min_ms": 8.909,
+        "max_ms": 12.296,
+        "median_rss_kib": 10764,
+        "max_rss_kib": 10940,
+        "parity": "SORTED",
+        "out_bytes": 1013059
+      },
+      "neog": {
+        "median_ms": 14.096,
+        "min_ms": 13.133,
+        "max_ms": 15.526,
+        "median_rss_kib": 8268,
+        "max_rss_kib": 8400,
+        "parity": "SORTED",
+        "out_bytes": 1013059
+      },
+      "neog-pgo": {
+        "median_ms": 13.333,
+        "min_ms": 11.949,
+        "max_ms": 15.769,
+        "median_rss_kib": 8232,
+        "max_rss_kib": 8460,
+        "parity": "SORTED",
+        "out_bytes": 1013059
+      }
+    }
+  },
+  {
+    "suite": "A3b-compressed-tree",
+    "name": "gz-40-tree -z -c 'fn '",
+    "cwd": "/home/evan/.gemini/antigravity-cli/brain/9816136e-f5a7-4357-b04e-964d3a6a249b/scratch/zcorpus_gz_tree",
+    "args": [
+      "-z",
+      "-c",
+      "fn ",
+      "."
+    ],
+    "rg_bytes": 1052,
+    "tools": {
+      "rg": {
+        "median_ms": 12.142,
+        "min_ms": 11.211,
+        "max_ms": 12.846,
+        "median_rss_kib": 7392,
+        "max_rss_kib": 7484,
+        "parity": "REF",
+        "out_bytes": 1052
+      },
+      "bgrep": {
+        "median_ms": 9.015,
+        "min_ms": 8.755,
+        "max_ms": 9.422,
+        "median_rss_kib": 10468,
+        "max_rss_kib": 10696,
+        "parity": "SORTED",
+        "out_bytes": 1052
+      },
+      "neog": {
+        "median_ms": 12.907,
+        "min_ms": 12.132,
+        "max_ms": 14.611,
+        "median_rss_kib": 7972,
+        "max_rss_kib": 8228,
+        "parity": "SORTED",
+        "out_bytes": 1052
+      },
+      "neog-pgo": {
+        "median_ms": 11.658,
+        "min_ms": 9.818,
+        "max_ms": 14.813,
+        "median_rss_kib": 7856,
+        "max_rss_kib": 8120,
+        "parity": "SORTED",
+        "out_bytes": 1052
+      }
+    }
+  },
+  {
+    "suite": "B3-huge-sparse",
+    "name": "huge-sparse literal",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/huge-sparse",
+    "args": [
+      "zq9x-rare-needle",
+      "sparse.txt"
+    ],
+    "rg_bytes": 230,
+    "tools": {
+      "rg": {
+        "median_ms": 40.772,
+        "min_ms": 40.195,
+        "max_ms": 42.37,
+        "median_rss_kib": 518184,
+        "max_rss_kib": 518208,
+        "parity": "REF",
+        "out_bytes": 230
+      },
+      "bgrep": {
+        "median_ms": 31.825,
+        "min_ms": 31.534,
+        "max_ms": 34.377,
+        "median_rss_kib": 6168,
+        "max_rss_kib": 6392,
+        "parity": "EXACT",
+        "out_bytes": 230
+      },
+      "neog": {
+        "median_ms": 33.171,
+        "min_ms": 32.063,
+        "max_ms": 35.324,
+        "median_rss_kib": 8532,
+        "max_rss_kib": 8656,
+        "parity": "EXACT",
+        "out_bytes": 230
+      },
+      "neog-pgo": {
+        "median_ms": 30.18,
+        "min_ms": 29.772,
+        "max_ms": 35.95,
+        "median_rss_kib": 8356,
+        "max_rss_kib": 8568,
+        "parity": "EXACT",
+        "out_bytes": 230
+      }
+    }
+  },
+  {
+    "suite": "B3-huge-sparse",
+    "name": "huge-sparse -i",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/huge-sparse",
+    "args": [
+      "-i",
+      "ZQ9X-RARE-NEEDLE",
+      "sparse.txt"
+    ],
+    "rg_bytes": 230,
+    "tools": {
+      "rg": {
+        "median_ms": 86.597,
+        "min_ms": 86.351,
+        "max_ms": 102.564,
+        "median_rss_kib": 518164,
+        "max_rss_kib": 518236,
+        "parity": "REF",
+        "out_bytes": 230
+      },
+      "bgrep": {
+        "median_ms": 33.001,
+        "min_ms": 32.053,
+        "max_ms": 44.29,
+        "median_rss_kib": 6268,
+        "max_rss_kib": 6364,
+        "parity": "EXACT",
+        "out_bytes": 230
+      },
+      "neog": {
+        "median_ms": 30.354,
+        "min_ms": 29.819,
+        "max_ms": 36.397,
+        "median_rss_kib": 8500,
+        "max_rss_kib": 8656,
+        "parity": "EXACT",
+        "out_bytes": 230
+      },
+      "neog-pgo": {
+        "median_ms": 30.222,
+        "min_ms": 29.194,
+        "max_ms": 31.327,
+        "median_rss_kib": 8388,
+        "max_rss_kib": 8564,
+        "parity": "EXACT",
+        "out_bytes": 230
+      }
+    }
+  },
+  {
+    "suite": "B3-huge-sparse",
+    "name": "huge-sparse -l",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/huge-sparse",
+    "args": [
+      "-l",
+      "zq9x-rare-needle",
+      "sparse.txt"
+    ],
+    "rg_bytes": 11,
+    "tools": {
+      "rg": {
+        "median_ms": 8.531,
+        "min_ms": 8.451,
+        "max_ms": 9.479,
+        "median_rss_kib": 92480,
+        "max_rss_kib": 92532,
+        "parity": "REF",
+        "out_bytes": 11
+      },
+      "bgrep": {
+        "median_ms": 6.566,
+        "min_ms": 6.427,
+        "max_ms": 6.858,
+        "median_rss_kib": 6976,
+        "max_rss_kib": 7108,
+        "parity": "EXACT",
+        "out_bytes": 11
+      },
+      "neog": {
+        "median_ms": 6.985,
+        "min_ms": 6.853,
+        "max_ms": 7.045,
+        "median_rss_kib": 8340,
+        "max_rss_kib": 8416,
+        "parity": "EXACT",
+        "out_bytes": 11
+      },
+      "neog-pgo": {
+        "median_ms": 6.78,
+        "min_ms": 6.537,
+        "max_ms": 7.479,
+        "median_rss_kib": 8296,
+        "max_rss_kib": 8380,
+        "parity": "EXACT",
+        "out_bytes": 11
+      }
+    }
+  },
+  {
+    "suite": "B3-huge-sparse",
+    "name": "huge-sparse -c",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/huge-sparse",
+    "args": [
+      "-c",
+      "zq9x-rare-needle",
+      "sparse.txt"
+    ],
+    "rg_bytes": 2,
+    "tools": {
+      "rg": {
+        "median_ms": 41.209,
+        "min_ms": 40.419,
+        "max_ms": 41.413,
+        "median_rss_kib": 518140,
+        "max_rss_kib": 518276,
+        "parity": "REF",
+        "out_bytes": 2
+      },
+      "bgrep": {
+        "median_ms": 28.621,
+        "min_ms": 28.438,
+        "max_ms": 30.396,
+        "median_rss_kib": 7036,
+        "max_rss_kib": 7148,
+        "parity": "EXACT",
+        "out_bytes": 2
+      },
+      "neog": {
+        "median_ms": 32.178,
+        "min_ms": 31.479,
+        "max_ms": 33.279,
+        "median_rss_kib": 8464,
+        "max_rss_kib": 8632,
+        "parity": "EXACT",
+        "out_bytes": 2
+      },
+      "neog-pgo": {
+        "median_ms": 30.358,
+        "min_ms": 29.506,
+        "max_ms": 31.742,
+        "median_rss_kib": 8496,
+        "max_rss_kib": 8552,
+        "parity": "EXACT",
+        "out_bytes": 2
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress err-code",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "ERR[0-9]{3}",
+      "stress.txt"
+    ],
+    "rg_bytes": 3509320,
+    "tools": {
+      "rg": {
+        "median_ms": 11.013,
+        "min_ms": 10.939,
+        "max_ms": 11.155,
+        "median_rss_kib": 26588,
+        "max_rss_kib": 26604,
+        "parity": "REF",
+        "out_bytes": 3509320
+      },
+      "bgrep": {
+        "median_ms": 4.982,
+        "min_ms": 4.836,
+        "max_ms": 5.388,
+        "median_rss_kib": 7248,
+        "max_rss_kib": 7364,
+        "parity": "EXACT",
+        "out_bytes": 3509320
+      },
+      "neog": {
+        "median_ms": 5.818,
+        "min_ms": 5.798,
+        "max_ms": 6.516,
+        "median_rss_kib": 8088,
+        "max_rss_kib": 8272,
+        "parity": "EXACT",
+        "out_bytes": 3509320
+      },
+      "neog-pgo": {
+        "median_ms": 5.31,
+        "min_ms": 5.278,
+        "max_ms": 5.45,
+        "median_rss_kib": 8024,
+        "max_rss_kib": 8056,
+        "parity": "EXACT",
+        "out_bytes": 3509320
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress ticket",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "[A-Z]{2}-[0-9]{4}",
+      "stress.txt"
+    ],
+    "rg_bytes": 3566830,
+    "tools": {
+      "rg": {
+        "median_ms": 14.286,
+        "min_ms": 14.213,
+        "max_ms": 14.601,
+        "median_rss_kib": 26652,
+        "max_rss_kib": 26716,
+        "parity": "REF",
+        "out_bytes": 3566830
+      },
+      "bgrep": {
+        "median_ms": 5.368,
+        "min_ms": 5.259,
+        "max_ms": 5.807,
+        "median_rss_kib": 7100,
+        "max_rss_kib": 7236,
+        "parity": "EXACT",
+        "out_bytes": 3566830
+      },
+      "neog": {
+        "median_ms": 8.199,
+        "min_ms": 8.149,
+        "max_ms": 8.411,
+        "median_rss_kib": 8032,
+        "max_rss_kib": 8108,
+        "parity": "EXACT",
+        "out_bytes": 3566830
+      },
+      "neog-pgo": {
+        "median_ms": 7.438,
+        "min_ms": 7.38,
+        "max_ms": 7.527,
+        "median_rss_kib": 8020,
+        "max_rss_kib": 8060,
+        "parity": "EXACT",
+        "out_bytes": 3566830
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress icase-warning",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "-i",
+      "warning",
+      "stress.txt"
+    ],
+    "rg_bytes": 2277067,
+    "tools": {
+      "rg": {
+        "median_ms": 9.169,
+        "min_ms": 9.071,
+        "max_ms": 9.348,
+        "median_rss_kib": 26700,
+        "max_rss_kib": 26752,
+        "parity": "REF",
+        "out_bytes": 2277067
+      },
+      "bgrep": {
+        "median_ms": 3.626,
+        "min_ms": 3.598,
+        "max_ms": 3.957,
+        "median_rss_kib": 6464,
+        "max_rss_kib": 6568,
+        "parity": "EXACT",
+        "out_bytes": 2277067
+      },
+      "neog": {
+        "median_ms": 6.128,
+        "min_ms": 6.083,
+        "max_ms": 7.513,
+        "median_rss_kib": 8088,
+        "max_rss_kib": 8156,
+        "parity": "EXACT",
+        "out_bytes": 2277067
+      },
+      "neog-pgo": {
+        "median_ms": 5.931,
+        "min_ms": 5.846,
+        "max_ms": 5.981,
+        "median_rss_kib": 7960,
+        "max_rss_kib": 8056,
+        "parity": "EXACT",
+        "out_bytes": 2277067
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress word-data",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "-w",
+      "data",
+      "stress.txt"
+    ],
+    "rg_bytes": 1881373,
+    "tools": {
+      "rg": {
+        "median_ms": 7.478,
+        "min_ms": 7.398,
+        "max_ms": 7.948,
+        "median_rss_kib": 26648,
+        "max_rss_kib": 26760,
+        "parity": "REF",
+        "out_bytes": 1881373
+      },
+      "bgrep": {
+        "median_ms": 3.523,
+        "min_ms": 3.463,
+        "max_ms": 3.868,
+        "median_rss_kib": 6356,
+        "max_rss_kib": 6480,
+        "parity": "EXACT",
+        "out_bytes": 1881373
+      },
+      "neog": {
+        "median_ms": 5.689,
+        "min_ms": 5.625,
+        "max_ms": 5.915,
+        "median_rss_kib": 8620,
+        "max_rss_kib": 8688,
+        "parity": "EXACT",
+        "out_bytes": 1881373
+      },
+      "neog-pgo": {
+        "median_ms": 4.842,
+        "min_ms": 4.746,
+        "max_ms": 4.884,
+        "median_rss_kib": 8232,
+        "max_rss_kib": 8244,
+        "parity": "EXACT",
+        "out_bytes": 1881373
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress alt-levels",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "error|warn|fatal",
+      "stress.txt"
+    ],
+    "rg_bytes": 1437281,
+    "tools": {
+      "rg": {
+        "median_ms": 7.161,
+        "min_ms": 7.066,
+        "max_ms": 7.308,
+        "median_rss_kib": 26692,
+        "max_rss_kib": 26756,
+        "parity": "REF",
+        "out_bytes": 1437281
+      },
+      "bgrep": {
+        "median_ms": 3.761,
+        "min_ms": 3.666,
+        "max_ms": 4.381,
+        "median_rss_kib": 6240,
+        "max_rss_kib": 6380,
+        "parity": "EXACT",
+        "out_bytes": 1437281
+      },
+      "neog": {
+        "median_ms": 6.376,
+        "min_ms": 6.345,
+        "max_ms": 6.612,
+        "median_rss_kib": 8528,
+        "max_rss_kib": 8676,
+        "parity": "EXACT",
+        "out_bytes": 1437281
+      },
+      "neog-pgo": {
+        "median_ms": 6.176,
+        "min_ms": 6.109,
+        "max_ms": 7.679,
+        "median_rss_kib": 8168,
+        "max_rss_kib": 8280,
+        "parity": "EXACT",
+        "out_bytes": 1437281
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress inner-literal",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "fn [a-z_]+_handler",
+      "stress.txt"
+    ],
+    "rg_bytes": 4247415,
+    "tools": {
+      "rg": {
+        "median_ms": 12.519,
+        "min_ms": 12.389,
+        "max_ms": 12.694,
+        "median_rss_kib": 26620,
+        "max_rss_kib": 26776,
+        "parity": "REF",
+        "out_bytes": 4247415
+      },
+      "bgrep": {
+        "median_ms": 6.689,
+        "min_ms": 6.495,
+        "max_ms": 9.737,
+        "median_rss_kib": 7188,
+        "max_rss_kib": 7308,
+        "parity": "EXACT",
+        "out_bytes": 4247415
+      },
+      "neog": {
+        "median_ms": 12.076,
+        "min_ms": 11.857,
+        "max_ms": 12.434,
+        "median_rss_kib": 8412,
+        "max_rss_kib": 8532,
+        "parity": "EXACT",
+        "out_bytes": 4247415
+      },
+      "neog-pgo": {
+        "median_ms": 9.949,
+        "min_ms": 9.922,
+        "max_ms": 10.523,
+        "median_rss_kib": 8072,
+        "max_rss_kib": 8192,
+        "parity": "EXACT",
+        "out_bytes": 4247415
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress ipv4",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}",
+      "stress.txt"
+    ],
+    "rg_bytes": 4748870,
+    "tools": {
+      "rg": {
+        "median_ms": 12.985,
+        "min_ms": 12.911,
+        "max_ms": 13.126,
+        "median_rss_kib": 26664,
+        "max_rss_kib": 26716,
+        "parity": "REF",
+        "out_bytes": 4748870
+      },
+      "bgrep": {
+        "median_ms": 5.72,
+        "min_ms": 5.548,
+        "max_ms": 6.037,
+        "median_rss_kib": 7008,
+        "max_rss_kib": 7136,
+        "parity": "EXACT",
+        "out_bytes": 4748870
+      },
+      "neog": {
+        "median_ms": 11.252,
+        "min_ms": 11.155,
+        "max_ms": 11.369,
+        "median_rss_kib": 8568,
+        "max_rss_kib": 8620,
+        "parity": "EXACT",
+        "out_bytes": 4748870
+      },
+      "neog-pgo": {
+        "median_ms": 9.453,
+        "min_ms": 9.356,
+        "max_ms": 9.973,
+        "median_rss_kib": 8100,
+        "max_rss_kib": 8252,
+        "parity": "EXACT",
+        "out_bytes": 4748870
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress hash8",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "\\b[a-f0-9]{8}\\b",
+      "stress.txt"
+    ],
+    "rg_bytes": 2438214,
+    "tools": {
+      "rg": {
+        "median_ms": 36.378,
+        "min_ms": 36.281,
+        "max_ms": 36.613,
+        "median_rss_kib": 26628,
+        "max_rss_kib": 26740,
+        "parity": "REF",
+        "out_bytes": 2438214
+      },
+      "bgrep": {
+        "median_ms": 16.514,
+        "min_ms": 16.091,
+        "max_ms": 17.077,
+        "median_rss_kib": 6628,
+        "max_rss_kib": 6728,
+        "parity": "EXACT",
+        "out_bytes": 2438214
+      },
+      "neog": {
+        "median_ms": 24.707,
+        "min_ms": 24.598,
+        "max_ms": 25.244,
+        "median_rss_kib": 8536,
+        "max_rss_kib": 8608,
+        "parity": "EXACT",
+        "out_bytes": 2438214
+      },
+      "neog-pgo": {
+        "median_ms": 24.439,
+        "min_ms": 24.12,
+        "max_ms": 24.757,
+        "median_rss_kib": 8040,
+        "max_rss_kib": 8188,
+        "parity": "EXACT",
+        "out_bytes": 2438214
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress http-verb",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "(GET|POST|PUT) /api/v[0-9]/[a-z]+",
+      "stress.txt"
+    ],
+    "rg_bytes": 2790515,
+    "tools": {
+      "rg": {
+        "median_ms": 10.379,
+        "min_ms": 10.317,
+        "max_ms": 11.521,
+        "median_rss_kib": 26700,
+        "max_rss_kib": 26740,
+        "parity": "REF",
+        "out_bytes": 2790515
+      },
+      "bgrep": {
+        "median_ms": 5.105,
+        "min_ms": 5.078,
+        "max_ms": 5.205,
+        "median_rss_kib": 6956,
+        "max_rss_kib": 7088,
+        "parity": "EXACT",
+        "out_bytes": 2790515
+      },
+      "neog": {
+        "median_ms": 8.851,
+        "min_ms": 8.677,
+        "max_ms": 9.007,
+        "median_rss_kib": 8612,
+        "max_rss_kib": 8660,
+        "parity": "EXACT",
+        "out_bytes": 2790515
+      },
+      "neog-pgo": {
+        "median_ms": 7.788,
+        "min_ms": 7.724,
+        "max_ms": 7.91,
+        "median_rss_kib": 8184,
+        "max_rss_kib": 8256,
+        "parity": "EXACT",
+        "out_bytes": 2790515
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress let-mut",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "let mut [a-z_]+",
+      "stress.txt"
+    ],
+    "rg_bytes": 1496162,
+    "tools": {
+      "rg": {
+        "median_ms": 9.672,
+        "min_ms": 9.574,
+        "max_ms": 9.916,
+        "median_rss_kib": 26584,
+        "max_rss_kib": 26752,
+        "parity": "REF",
+        "out_bytes": 1496162
+      },
+      "bgrep": {
+        "median_ms": 4.611,
+        "min_ms": 4.554,
+        "max_ms": 5.264,
+        "median_rss_kib": 6560,
+        "max_rss_kib": 6704,
+        "parity": "EXACT",
+        "out_bytes": 1496162
+      },
+      "neog": {
+        "median_ms": 7.253,
+        "min_ms": 7.149,
+        "max_ms": 7.541,
+        "median_rss_kib": 8544,
+        "max_rss_kib": 8644,
+        "parity": "EXACT",
+        "out_bytes": 1496162
+      },
+      "neog-pgo": {
+        "median_ms": 6.208,
+        "min_ms": 6.128,
+        "max_ms": 6.757,
+        "median_rss_kib": 8104,
+        "max_rss_kib": 8252,
+        "parity": "EXACT",
+        "out_bytes": 1496162
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress ctor",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "[A-Za-z_][A-Za-z0-9_]*::new",
+      "stress.txt"
+    ],
+    "rg_bytes": 3103619,
+    "tools": {
+      "rg": {
+        "median_ms": 15.241,
+        "min_ms": 15.168,
+        "max_ms": 15.321,
+        "median_rss_kib": 26692,
+        "max_rss_kib": 26700,
+        "parity": "REF",
+        "out_bytes": 3103619
+      },
+      "bgrep": {
+        "median_ms": 6.315,
+        "min_ms": 6.272,
+        "max_ms": 8.488,
+        "median_rss_kib": 7268,
+        "max_rss_kib": 7364,
+        "parity": "EXACT",
+        "out_bytes": 3103619
+      },
+      "neog": {
+        "median_ms": 13.284,
+        "min_ms": 13.167,
+        "max_ms": 13.587,
+        "median_rss_kib": 8468,
+        "max_rss_kib": 8660,
+        "parity": "EXACT",
+        "out_bytes": 3103619
+      },
+      "neog-pgo": {
+        "median_ms": 10.749,
+        "min_ms": 10.611,
+        "max_ms": 11.234,
+        "median_rss_kib": 8104,
+        "max_rss_kib": 8320,
+        "parity": "EXACT",
+        "out_bytes": 3103619
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress timestamp",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}",
+      "stress.txt"
+    ],
+    "rg_bytes": 6786798,
+    "tools": {
+      "rg": {
+        "median_ms": 17.147,
+        "min_ms": 16.978,
+        "max_ms": 17.353,
+        "median_rss_kib": 26632,
+        "max_rss_kib": 26732,
+        "parity": "REF",
+        "out_bytes": 6786798
+      },
+      "bgrep": {
+        "median_ms": 7.036,
+        "min_ms": 6.749,
+        "max_ms": 7.352,
+        "median_rss_kib": 7588,
+        "max_rss_kib": 7640,
+        "parity": "EXACT",
+        "out_bytes": 6786798
+      },
+      "neog": {
+        "median_ms": 9.711,
+        "min_ms": 9.476,
+        "max_ms": 9.9,
+        "median_rss_kib": 8080,
+        "max_rss_kib": 8128,
+        "parity": "EXACT",
+        "out_bytes": 6786798
+      },
+      "neog-pgo": {
+        "median_ms": 8.333,
+        "min_ms": 8.242,
+        "max_ms": 8.703,
+        "median_rss_kib": 7968,
+        "max_rss_kib": 8056,
+        "parity": "EXACT",
+        "out_bytes": 6786798
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress icase-alt",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "-i",
+      "timeout|refused|reset",
+      "stress.txt"
+    ],
+    "rg_bytes": 1994055,
+    "tools": {
+      "rg": {
+        "median_ms": 19.234,
+        "min_ms": 18.973,
+        "max_ms": 19.639,
+        "median_rss_kib": 26644,
+        "max_rss_kib": 26732,
+        "parity": "REF",
+        "out_bytes": 1994055
+      },
+      "bgrep": {
+        "median_ms": 5.252,
+        "min_ms": 5.11,
+        "max_ms": 6.816,
+        "median_rss_kib": 6536,
+        "max_rss_kib": 6640,
+        "parity": "EXACT",
+        "out_bytes": 1994055
+      },
+      "neog": {
+        "median_ms": 18.489,
+        "min_ms": 18.269,
+        "max_ms": 18.813,
+        "median_rss_kib": 8980,
+        "max_rss_kib": 8992,
+        "parity": "EXACT",
+        "out_bytes": 1994055
+      },
+      "neog-pgo": {
+        "median_ms": 16.594,
+        "min_ms": 16.457,
+        "max_ms": 16.919,
+        "median_rss_kib": 8484,
+        "max_rss_kib": 8552,
+        "parity": "EXACT",
+        "out_bytes": 1994055
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress user-id",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "user_id=[0-9]+",
+      "stress.txt"
+    ],
+    "rg_bytes": 3636138,
+    "tools": {
+      "rg": {
+        "median_ms": 8.883,
+        "min_ms": 8.8,
+        "max_ms": 9.246,
+        "median_rss_kib": 26656,
+        "max_rss_kib": 26748,
+        "parity": "REF",
+        "out_bytes": 3636138
+      },
+      "bgrep": {
+        "median_ms": 5.022,
+        "min_ms": 4.869,
+        "max_ms": 6.638,
+        "median_rss_kib": 7100,
+        "max_rss_kib": 7128,
+        "parity": "EXACT",
+        "out_bytes": 3636138
+      },
+      "neog": {
+        "median_ms": 7.181,
+        "min_ms": 7.058,
+        "max_ms": 8.549,
+        "median_rss_kib": 8540,
+        "max_rss_kib": 8648,
+        "parity": "EXACT",
+        "out_bytes": 3636138
+      },
+      "neog-pgo": {
+        "median_ms": 5.979,
+        "min_ms": 5.885,
+        "max_ms": 6.032,
+        "median_rss_kib": 8104,
+        "max_rss_kib": 8256,
+        "parity": "EXACT",
+        "out_bytes": 3636138
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress word-error",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "-w",
+      "error",
+      "stress.txt"
+    ],
+    "rg_bytes": 738113,
+    "tools": {
+      "rg": {
+        "median_ms": 5.542,
+        "min_ms": 5.467,
+        "max_ms": 5.704,
+        "median_rss_kib": 26676,
+        "max_rss_kib": 26712,
+        "parity": "REF",
+        "out_bytes": 738113
+      },
+      "bgrep": {
+        "median_ms": 3.452,
+        "min_ms": 3.246,
+        "max_ms": 3.752,
+        "median_rss_kib": 7172,
+        "max_rss_kib": 7268,
+        "parity": "EXACT",
+        "out_bytes": 738113
+      },
+      "neog": {
+        "median_ms": 4.597,
+        "min_ms": 4.523,
+        "max_ms": 5.301,
+        "median_rss_kib": 8340,
+        "max_rss_kib": 8692,
+        "parity": "EXACT",
+        "out_bytes": 738113
+      },
+      "neog-pgo": {
+        "median_ms": 4.385,
+        "min_ms": 4.288,
+        "max_ms": 4.554,
+        "median_rss_kib": 7996,
+        "max_rss_kib": 8256,
+        "parity": "EXACT",
+        "out_bytes": 738113
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress unsafe-block",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "unsafe\\s*\\{",
+      "stress.txt"
+    ],
+    "rg_bytes": 592195,
+    "tools": {
+      "rg": {
+        "median_ms": 5.787,
+        "min_ms": 5.734,
+        "max_ms": 6.031,
+        "median_rss_kib": 26580,
+        "max_rss_kib": 26760,
+        "parity": "REF",
+        "out_bytes": 592195
+      },
+      "bgrep": {
+        "median_ms": 3.639,
+        "min_ms": 3.586,
+        "max_ms": 3.745,
+        "median_rss_kib": 6700,
+        "max_rss_kib": 6788,
+        "parity": "EXACT",
+        "out_bytes": 592195
+      },
+      "neog": {
+        "median_ms": 5.068,
+        "min_ms": 4.923,
+        "max_ms": 5.221,
+        "median_rss_kib": 8652,
+        "max_rss_kib": 8800,
+        "parity": "EXACT",
+        "out_bytes": 592195
+      },
+      "neog-pgo": {
+        "median_ms": 4.532,
+        "min_ms": 4.45,
+        "max_ms": 4.605,
+        "median_rss_kib": 8304,
+        "max_rss_kib": 8448,
+        "parity": "EXACT",
+        "out_bytes": 592195
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress email",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "\\w+@\\w+\\.com",
+      "stress.txt"
+    ],
+    "rg_bytes": 1357755,
+    "tools": {
+      "rg": {
+        "median_ms": 10.368,
+        "min_ms": 10.346,
+        "max_ms": 11.557,
+        "median_rss_kib": 27136,
+        "max_rss_kib": 27240,
+        "parity": "REF",
+        "out_bytes": 1357755
+      },
+      "bgrep": {
+        "median_ms": 4.556,
+        "min_ms": 4.444,
+        "max_ms": 4.737,
+        "median_rss_kib": 6712,
+        "max_rss_kib": 6856,
+        "parity": "EXACT",
+        "out_bytes": 1357755
+      },
+      "neog": {
+        "median_ms": 6.3,
+        "min_ms": 6.29,
+        "max_ms": 6.532,
+        "median_rss_kib": 9704,
+        "max_rss_kib": 9824,
+        "parity": "EXACT",
+        "out_bytes": 1357755
+      },
+      "neog-pgo": {
+        "median_ms": 5.934,
+        "min_ms": 5.766,
+        "max_ms": 5.957,
+        "median_rss_kib": 9272,
+        "max_rss_kib": 9344,
+        "parity": "EXACT",
+        "out_bytes": 1357755
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress error-type",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "[A-Z][a-z]+Error",
+      "stress.txt"
+    ],
+    "rg_bytes": 933689,
+    "tools": {
+      "rg": {
+        "median_ms": 15.965,
+        "min_ms": 15.868,
+        "max_ms": 16.218,
+        "median_rss_kib": 26664,
+        "max_rss_kib": 26680,
+        "parity": "REF",
+        "out_bytes": 933689
+      },
+      "bgrep": {
+        "median_ms": 5.291,
+        "min_ms": 5.116,
+        "max_ms": 5.885,
+        "median_rss_kib": 6588,
+        "max_rss_kib": 6624,
+        "parity": "EXACT",
+        "out_bytes": 933689
+      },
+      "neog": {
+        "median_ms": 14.095,
+        "min_ms": 13.974,
+        "max_ms": 14.503,
+        "median_rss_kib": 8520,
+        "max_rss_kib": 8712,
+        "parity": "EXACT",
+        "out_bytes": 933689
+      },
+      "neog-pgo": {
+        "median_ms": 12.96,
+        "min_ms": 12.876,
+        "max_ms": 13.1,
+        "median_rss_kib": 8084,
+        "max_rss_kib": 8316,
+        "parity": "EXACT",
+        "out_bytes": 933689
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress hex-addr",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "0x[0-9a-fA-F]{8}",
+      "stress.txt"
+    ],
+    "rg_bytes": 1924864,
+    "tools": {
+      "rg": {
+        "median_ms": 5.789,
+        "min_ms": 5.758,
+        "max_ms": 5.879,
+        "median_rss_kib": 26644,
+        "max_rss_kib": 26764,
+        "parity": "REF",
+        "out_bytes": 1924864
+      },
+      "bgrep": {
+        "median_ms": 3.93,
+        "min_ms": 3.789,
+        "max_ms": 4.442,
+        "median_rss_kib": 6564,
+        "max_rss_kib": 6632,
+        "parity": "EXACT",
+        "out_bytes": 1924864
+      },
+      "neog": {
+        "median_ms": 4.375,
+        "min_ms": 4.274,
+        "max_ms": 4.427,
+        "median_rss_kib": 8116,
+        "max_rss_kib": 8168,
+        "parity": "EXACT",
+        "out_bytes": 1924864
+      },
+      "neog-pgo": {
+        "median_ms": 4.144,
+        "min_ms": 4.105,
+        "max_ms": 4.156,
+        "median_rss_kib": 8024,
+        "max_rss_kib": 8120,
+        "parity": "EXACT",
+        "out_bytes": 1924864
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress todo-comment",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "^\\s*//.*TODO",
+      "stress.txt"
+    ],
+    "rg_bytes": 743691,
+    "tools": {
+      "rg": {
+        "median_ms": 9.274,
+        "min_ms": 9.165,
+        "max_ms": 9.558,
+        "median_rss_kib": 26636,
+        "max_rss_kib": 26732,
+        "parity": "REF",
+        "out_bytes": 743691
+      },
+      "bgrep": {
+        "median_ms": 3.591,
+        "min_ms": 3.531,
+        "max_ms": 3.93,
+        "median_rss_kib": 6472,
+        "max_rss_kib": 6480,
+        "parity": "EXACT",
+        "out_bytes": 743691
+      },
+      "neog": {
+        "median_ms": 5.839,
+        "min_ms": 5.749,
+        "max_ms": 5.991,
+        "median_rss_kib": 8796,
+        "max_rss_kib": 8980,
+        "parity": "EXACT",
+        "out_bytes": 743691
+      },
+      "neog-pgo": {
+        "median_ms": 5.017,
+        "min_ms": 4.969,
+        "max_ms": 5.107,
+        "median_rss_kib": 8500,
+        "max_rss_kib": 8636,
+        "parity": "EXACT",
+        "out_bytes": 743691
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress long-token",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "[A-Za-z0-9]{40,}",
+      "stress.txt"
+    ],
+    "rg_bytes": 1293816,
+    "tools": {
+      "rg": {
+        "median_ms": 36.543,
+        "min_ms": 36.422,
+        "max_ms": 36.717,
+        "median_rss_kib": 26692,
+        "max_rss_kib": 26712,
+        "parity": "REF",
+        "out_bytes": 1293816
+      },
+      "bgrep": {
+        "median_ms": 15.315,
+        "min_ms": 15.268,
+        "max_ms": 15.441,
+        "median_rss_kib": 6496,
+        "max_rss_kib": 6608,
+        "parity": "EXACT",
+        "out_bytes": 1293816
+      },
+      "neog": {
+        "median_ms": 11.916,
+        "min_ms": 11.831,
+        "max_ms": 11.97,
+        "median_rss_kib": 8416,
+        "max_rss_kib": 8500,
+        "parity": "EXACT",
+        "out_bytes": 1293816
+      },
+      "neog-pgo": {
+        "median_ms": 11.492,
+        "min_ms": 11.392,
+        "max_ms": 11.621,
+        "median_rss_kib": 7980,
+        "max_rss_kib": 8140,
+        "parity": "EXACT",
+        "out_bytes": 1293816
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress prefixed-ident",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "(foo|bar|baz)_[a-z]{3,6}",
+      "stress.txt"
+    ],
+    "rg_bytes": 616446,
+    "tools": {
+      "rg": {
+        "median_ms": 7.889,
+        "min_ms": 7.82,
+        "max_ms": 8.163,
+        "median_rss_kib": 26716,
+        "max_rss_kib": 26768,
+        "parity": "REF",
+        "out_bytes": 616446
+      },
+      "bgrep": {
+        "median_ms": 4.113,
+        "min_ms": 3.97,
+        "max_ms": 4.251,
+        "median_rss_kib": 6648,
+        "max_rss_kib": 6756,
+        "parity": "EXACT",
+        "out_bytes": 616446
+      },
+      "neog": {
+        "median_ms": 6.964,
+        "min_ms": 6.944,
+        "max_ms": 7.159,
+        "median_rss_kib": 8404,
+        "max_rss_kib": 8604,
+        "parity": "EXACT",
+        "out_bytes": 616446
+      },
+      "neog-pgo": {
+        "median_ms": 6.633,
+        "min_ms": 6.529,
+        "max_ms": 6.867,
+        "median_rss_kib": 8064,
+        "max_rss_kib": 8128,
+        "parity": "EXACT",
+        "out_bytes": 616446
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress icase-conn",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "-i",
+      "connection (lost|closed)",
+      "stress.txt"
+    ],
+    "rg_bytes": 1371152,
+    "tools": {
+      "rg": {
+        "median_ms": 9.586,
+        "min_ms": 9.484,
+        "max_ms": 9.802,
+        "median_rss_kib": 26696,
+        "max_rss_kib": 26744,
+        "parity": "REF",
+        "out_bytes": 1371152
+      },
+      "bgrep": {
+        "median_ms": 4.85,
+        "min_ms": 4.711,
+        "max_ms": 5.383,
+        "median_rss_kib": 6744,
+        "max_rss_kib": 6816,
+        "parity": "EXACT",
+        "out_bytes": 1371152
+      },
+      "neog": {
+        "median_ms": 8.981,
+        "min_ms": 8.938,
+        "max_ms": 9.09,
+        "median_rss_kib": 9272,
+        "max_rss_kib": 9348,
+        "parity": "EXACT",
+        "out_bytes": 1371152
+      },
+      "neog-pgo": {
+        "median_ms": 8.565,
+        "min_ms": 8.454,
+        "max_ms": 8.591,
+        "median_rss_kib": 8728,
+        "max_rss_kib": 8812,
+        "parity": "EXACT",
+        "out_bytes": 1371152
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress http-status",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "status=(4|5)[0-9]{2}",
+      "stress.txt"
+    ],
+    "rg_bytes": 1797415,
+    "tools": {
+      "rg": {
+        "median_ms": 6.799,
+        "min_ms": 6.691,
+        "max_ms": 7.092,
+        "median_rss_kib": 26668,
+        "max_rss_kib": 26680,
+        "parity": "REF",
+        "out_bytes": 1797415
+      },
+      "bgrep": {
+        "median_ms": 4.254,
+        "min_ms": 4.184,
+        "max_ms": 4.272,
+        "median_rss_kib": 6556,
+        "max_rss_kib": 6632,
+        "parity": "EXACT",
+        "out_bytes": 1797415
+      },
+      "neog": {
+        "median_ms": 5.779,
+        "min_ms": 5.684,
+        "max_ms": 6.104,
+        "median_rss_kib": 8480,
+        "max_rss_kib": 8688,
+        "parity": "EXACT",
+        "out_bytes": 1797415
+      },
+      "neog-pgo": {
+        "median_ms": 5.137,
+        "min_ms": 5.068,
+        "max_ms": 5.184,
+        "median_rss_kib": 8164,
+        "max_rss_kib": 8252,
+        "parity": "EXACT",
+        "out_bytes": 1797415
+      }
+    }
+  },
+  {
+    "suite": "B4-regex-stress",
+    "name": "regex-stress impl-generic",
+    "cwd": "/home/evan/personal/neo-grep/target/bench-corpus/regex-stress",
+    "args": [
+      "\\bimpl<[A-Z]>",
+      "stress.txt"
+    ],
+    "rg_bytes": 718890,
+    "tools": {
+      "rg": {
+        "median_ms": 6.125,
+        "min_ms": 6.074,
+        "max_ms": 6.238,
+        "median_rss_kib": 26640,
+        "max_rss_kib": 26808,
+        "parity": "REF",
+        "out_bytes": 718890
+      },
+      "bgrep": {
+        "median_ms": 3.794,
+        "min_ms": 3.726,
+        "max_ms": 3.968,
+        "median_rss_kib": 6640,
+        "max_rss_kib": 6744,
+        "parity": "EXACT",
+        "out_bytes": 718890
+      },
+      "neog": {
+        "median_ms": 4.752,
+        "min_ms": 4.676,
+        "max_ms": 4.798,
+        "median_rss_kib": 8396,
+        "max_rss_kib": 8564,
+        "parity": "EXACT",
+        "out_bytes": 718890
+      },
+      "neog-pgo": {
+        "median_ms": 4.114,
+        "min_ms": 4.033,
+        "max_ms": 4.148,
+        "median_rss_kib": 7964,
+        "max_rss_kib": 8112,
+        "parity": "EXACT",
+        "out_bytes": 718890
+      }
+    }
+  }
+]

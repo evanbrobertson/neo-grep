@@ -1,31 +1,67 @@
-# neo-grep (neog)
+# neo-grep (`neog`)
 
-A byte-identical, safe-Rust rebuild of ripgrep 16.0.0. The design is in `docs/SPEC.txt`.
+A safe-Rust (`#![deny(unsafe_code)]`), TigerStyle reimplementation of `ripgrep 16.0.0` engineered for **byte-identical output**, **zero hot-path allocations**, and **lower wall time and peak RSS**.
 
-The spec calls the project `rgx`. The code uses `neog` everywhere the spec says `rgx`: crates are `neog_*`, the binary is `neog`.
+First drop from **Neon Systems** — *The future is Neon*.
 
-## Layout
+## Highlights
 
-- `crates/neog_common`: frozen shared contracts (limits, layouts, configs, traits). Standard library only.
-- `crates/neog_flags`, `neog_ignore`, `neog_walk`, `neog_regex`, `neog_search`, `neog_printer`: subsystem crates.
-- `crates/neog`: the binary. Nothing depends on it.
-- `crates/neog_bench`: Criterion benches and the allocation-budget test.
-- `xtask`: project automation, standard library only.
+- **100% `ripgrep 16.0.0` parity:** **1,108 / 1,108** differential blackbox oracle & seeded CLI fuzz tests pass byte-for-byte against `rg 16.0.0` (stdout, stderr, and exit codes).
+- **Zero `unsafe`:** `#![deny(unsafe_code)]` enforced workspace-wide, zero `#[allow(...)]` suppressions in crates, strict 100-column TigerStyle CI gate.
+- **2.64×–2.77× faster than `rg 16.0.0`:** Wins **41 / 41** benchmark cases on `cargo xtask bench` (up to **7.87×–9.40×** on dense `--json`, **5.93×** on `--count-matches`, **3.18×** on `--files`, **2.87×** on 500 MiB case-insensitive scans).
+- **Flat single-file RSS:** Streams large files through bounded buffers (**7.8–8.2 MiB** RSS on 50–500 MiB files vs `rg`'s `mmap`-backed **56–506 MiB** RSS).
+- **Compact binary:** **3.13 MiB** stripped Linux x86_64 (`neog-pgo`, with full WHATWG/CJK encoding tables and runtime SIMD dispatch) vs `rg 16.0.0`'s **4.07 MiB**.
 
-## The binary
+## Benchmarks (`evans-desktop`, i5-10400F 6C/12T, Linux x86_64, piped stdout)
 
-`neog` takes the flags of `rg 16.0.0` and wires them through the library crates: flags, walk, regex, search, printer. Each worker thread owns its buffers and printer. Output reaches stdout through one lock: a file that fits in one buffer takes it at the end of the file, and a file that fills the buffer holds it from its first flush to its last, so two files never interleave. The separator between files (`--` with context, a blank line with `--heading`) is written there too, once, whatever the thread count.
+| Benchmark | `rg 16.0.0` | `bgrep 0.1.7` | `neog` | `neog-pgo` | Peak RSS (`rg / bgrep / pgo`) |
+|---|---:|---:|---:|---:|---:|
+| **41-case suite total** | 1,642.0 ms | 645.4 ms (2.54×) | 752.5 ms (2.18×) | **622.7 ms (2.64×)** | — |
+| `tiny-tree` (50k files, 5 cases) | 170.4 ms | 119.6 ms (1.43×) | 119.6 ms (1.42×) | **112.5 ms (1.51×)** | 8.1 / 6.3 / **5.9 MiB** |
+| `tiny-tree --files` | 14.82 ms | 7.05 ms (2.10×) | 4.67 ms (3.17×) | **4.66 ms (3.18×)** | 7.6 / 6.5 / **5.9 MiB** |
+| `dense-match --json` (145 MB out) | 655.4 ms | 190.9 ms (3.43×) | 118.9 ms (5.51×) | **83.3 ms (7.87×)** | 56.0 / **5.6** / 7.8 MiB |
+| `dense-match --count-matches` | 59.73 ms | 15.90 ms (3.76×) | 10.78 ms (5.54×) | **10.07 ms (5.93×)** | 55.9 / 8.6 / **7.0 MiB** |
+| `huge-sparse -i` (500 MiB) | 86.60 ms | 33.00 ms (2.62×) | 30.35 ms (2.85×) | **30.22 ms (2.87×)** | 506.0 / **6.1** / 8.2 MiB |
+| `crates-65k --files` (65k files) | 29.03 ms | 16.68 ms (1.74×) | 13.82 ms (2.10×) | **13.32 ms (2.18×)** | 13.6 / 8.1 / **7.1 MiB** |
+| `rg 16.0.0` oracle parity | ref | 887 / 1,108 (80.1%) | **1,108 / 1,108 (100%)** | **1,108 / 1,108 (100%)** | — |
 
-- `-z` runs `gzip`, `bzip2`, `xz`, `lz4`, `zstd`, `brotli`, or `uncompress` on a file whose extension or first bytes name a format. A missing tool means the file is searched as it is. `--pre CMD` runs `CMD PATH` with the file as stdin. The later of `-z` and `--pre` wins.
-- Exit status: 0 for a match, 1 for none, 2 for any error (also with `--no-messages`), and 0 for a match under `-q` whatever else failed. A closed stdout ends the run with 0. A walk of the working directory that searches no file is an error, as in `rg`.
-- With one thread (`-j1`, `--sort`, or one file) the walk is sequential: depth first, directories entered where the listing reaches them, and walk errors worded as `rg` words them (`IO error for operation on PATH: ...`). With several threads the order is unspecified.
-- `cargo test -p neog_bench --test alloc_budget` fails when a search hot path allocates, or when the walk allocates per file.
+Full raw measurements are stored in [bench/results_evans_desktop.json](bench/results_evans_desktop.json).
 
-## Commands
+## Build & Install
 
-- `cargo xtask ci`: fmt check, tigerstyle, tests, allocation budget, oracle smoke check.
-- `cargo xtask tigerstyle`: clippy with `-D warnings`, plus no `unsafe`, no `allow(...)`, no line over 100 columns, workspace lints in every crate.
-- `cargo xtask oracle`: checks that `rg` is the pinned 16.0.0 and that `neog` builds.
-- `cargo xtask bench`: times `neog` against `rg` on the four corpus presets (`tiny-tree`, `dense-match`, `huge-sparse`, `regex-stress`), one case at a time. Every case first checks that both tools give the same exit code and output. Corpora are generated once under `target/bench-corpus/`. Options: `--bin PATH` (repeatable, adds a column), `--preset NAME`, `--runs N`, `--scale N` (smaller corpora), `--rg PATH`, `--filter TEXT`. `--criterion -- <cargo bench args>` runs the Criterion benches instead.
-- `cargo xtask build-pgo`: builds `target/release/neog-pgo` with profile-guided optimization, trained on the benchmark suite. The `llvm-profdata` version must match the one `rustc` uses (`rustc -vV`); the command stops with the fix when it does not. It also runs `llvm-bolt` when `llvm-bolt` and `merge-fdata` are on `PATH`, and writes `target/release/neog-bolt`.
-- `cargo xtask mutants`: see `cargo xtask` for usage.
+Requires Rust 1.88+ (Edition 2024).
+
+```sh
+# Release binary (target/release/neog)
+cargo build --release -p neog
+
+# Profile-guided optimized binary (target/release/neog-pgo, needs matching llvm-profdata)
+cargo xtask build-pgo
+```
+
+## Reproducing the Benchmarks & Oracle
+
+Every benchmark and correctness check is reproducible from this repository:
+
+```sh
+# 1. Full CI gate: rustfmt, TigerStyle lints, unit tests, alloc budget, and 1,108-case rg 16.0.0 oracle
+cargo xtask ci
+
+# 2. 41-case parity-checked benchmark suite against rg 16.0.0 (auto-generates corpora in target/bench-corpus/)
+cargo xtask bench --bin target/release/neog --bin target/release/neog-pgo --runs 7
+
+# 3. Head-to-head piped-stdout wall-time + kernel wait4 Peak RSS comparison vs rg (and bgrep if installed)
+python3 bench/compare_rivals.py
+```
+
+See [bench/README.md](bench/README.md) for `compare_rivals.py` options (custom rival binaries, `--runs`, optional real-repo/compressed suites) and [docs/SPEC.txt](docs/SPEC.txt) for the full TigerStyle architecture spec.
+
+## Workspace Layout
+
+- `crates/neog_common`: shared limits, configs, and zero-dependency contracts
+- `crates/neog_flags`, `neog_ignore`, `neog_walk`, `neog_regex`, `neog_search`, `neog_printer`: subsystem crates
+- `crates/neog`: CLI binary
+- `crates/neog_bench`: Criterion microbenchmarks and allocation-budget assertions
+- `xtask`: CI, TigerStyle linter, 1,108-case `rg` oracle, PGO/BOLT builder, and benchmark harness
+- `bench`: reproducible piped-stdout + kernel `ru_maxrss` comparison harness
+- `site`: static website for Neon Systems — Drop 01 (`neo-grep`)

@@ -1,0 +1,383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Neon Systems — Drop 01: neo-grep (neog). A zero-unsafe, TigerStyle Rust rebuild of ripgrep 16.0.0 with 1,108/1,108 byte-identical oracle parity and 2.64x faster throughput.">
+  <meta name="theme-color" content="#0a0a0a">
+  <title>NEON SYSTEMS // DROP 01 — neo-grep (neog)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=JetBrains+Mono:wght@400;500;700;800&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="data.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#drop-01">Skip to content</a>
+
+  <!-- 1. TOP INDUSTRIAL UTILITY BAR -->
+  <header class="top-bar">
+    <div class="top-bar-inner">
+      <a class="brand-mark" href="#top" aria-label="Neon Systems Home">
+        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-text">NEON SYSTEMS</span>
+        <span class="brand-divider" aria-hidden="true">//</span>
+        <span class="brand-est">EST. 2026</span>
+      </a>
+
+      <nav class="top-nav" aria-label="Primary navigation">
+        <a href="#drop-01">DROP 01</a>
+        <a href="#benchmarks">BENCHMARKS</a>
+        <a href="#memory">MEMORY</a>
+        <a href="#parity">PARITY</a>
+        <a href="#reproduce">REPRODUCE</a>
+      </nav>
+
+      <div class="top-actions">
+        <span class="status-pill" aria-label="Release status">
+          <span class="status-led" aria-hidden="true"></span>
+          DROP 01 LIVE // NEO-GREP
+        </span>
+        <a class="btn-github-top" href="https://github.com/evanbrobertson/neo-grep" target="_blank" rel="noopener noreferrer">
+          GITHUB ↗
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- 2. HERO WALL -->
+    <section class="hero surface-brick" aria-labelledby="hero-title">
+      <div class="container hero-container">
+        <div class="hero-signage">
+          <div class="stencil-badge">
+            <span class="reg-mark" aria-hidden="true">+</span>
+            <span>NEON SYSTEMS — FIRST DROP</span>
+            <span class="reg-mark" aria-hidden="true">+</span>
+          </div>
+
+          <h1 id="hero-title" class="neon-headline">NEON SYSTEMS</h1>
+          <p class="neon-tagline">The future is Neon</p>
+
+          <div class="stencil-stamps" aria-label="Engineering specifications">
+            <span class="stamp stamp-cyan">DROP 01</span>
+            <span class="stamp stamp-lime">0 UNSAFE</span>
+            <span class="stamp stamp-amber">1,108/1,108 ORACLE</span>
+            <span class="stamp stamp-crimson">2.64× VS RG 16</span>
+          </div>
+        </div>
+
+        <!-- Brutalist Cement Drop 01 Slab bolted onto the brick wall -->
+        <article id="drop-01" class="drop-slab surface-cement" aria-labelledby="drop-01-title">
+          <span class="bolt bolt-tl" aria-hidden="true"></span>
+          <span class="bolt bolt-tr" aria-hidden="true"></span>
+          <span class="bolt bolt-bl" aria-hidden="true"></span>
+          <span class="bolt bolt-br" aria-hidden="true"></span>
+
+          <div class="drop-slab-header">
+            <div class="drop-kicker">
+              <span class="drop-tag">DROP 01</span>
+              <span class="drop-spec">SYS-SPEC // RUST EDITION 2024 // #![deny(unsafe_code)]</span>
+            </div>
+            <span class="drop-serial">NS-001-NEOG</span>
+          </div>
+
+          <div class="drop-title-row">
+            <h2 id="drop-01-title" class="drop-title">
+              neo-grep <span class="drop-cmd">(neog)</span>
+            </h2>
+            <p class="drop-subtitle">
+              Safe-Rust drop-in ripgrep 16.0.0 replacement. Zero unsafe. 100% oracle parity. Built TigerStyle.
+            </p>
+          </div>
+
+          <div class="hero-stats" aria-label="Headline benchmark figures">
+            <div class="hero-stat-card stat-cyan">
+              <div class="hero-stat-value">2.64×</div>
+              <div class="hero-stat-label">41-CASE SUITE VS <code>rg 16.0</code></div>
+              <div class="hero-stat-meta">622.7 ms vs 1,642.0 ms · 41/41 wins</div>
+            </div>
+            <div class="hero-stat-card stat-lime">
+              <div class="hero-stat-value">7.87×</div>
+              <div class="hero-stat-label">DENSE <code>--json</code> VS <code>rg</code></div>
+              <div class="hero-stat-meta">2.29× vs bgrep · 145 MB piped output</div>
+            </div>
+            <div class="hero-stat-card stat-amber">
+              <div class="hero-stat-value">8.2 MiB</div>
+              <div class="hero-stat-label">PEAK RSS ON 500 MiB FILE</div>
+              <div class="hero-stat-meta">vs rg 506 MiB · 61× lower memory</div>
+            </div>
+            <div class="hero-stat-card stat-crimson">
+              <div class="hero-stat-value">1,108 / 1,108</div>
+              <div class="hero-stat-label">EXACT <code>rg 16.0</code> PARITY</div>
+              <div class="hero-stat-meta">stdout, stderr &amp; exit codes byte-identical</div>
+            </div>
+          </div>
+
+          <div class="hero-cta-row">
+            <a class="btn btn-primary" href="#benchmarks">VIEW BENCHMARKS ↓</a>
+            <a class="btn btn-secondary" href="#reproduce">REPRODUCE LOCALLY</a>
+            <a class="btn btn-dark" href="https://github.com/evanbrobertson/neo-grep" target="_blank" rel="noopener noreferrer">GITHUB REPO ↗</a>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <div class="hazard-bar" aria-hidden="true"></div>
+
+    <!-- 3. INTERACTIVE BENCHMARK ARENA -->
+    <section id="benchmarks" class="section surface-cement" aria-labelledby="benchmarks-title">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">
+            <span class="eyebrow-code">SEC // 02</span>
+            <span class="eyebrow-tag">HEAD-TO-HEAD TELEMETRY</span>
+          </div>
+          <h2 id="benchmarks-title" class="section-title">
+            BENCHMARK ARENA // NEO-GREP vs BGREP 0.1.7 vs RIPGREP 16.0.0
+          </h2>
+          <div class="hardware-stamp">
+            <span class="hw-prefix">RIG</span>
+            <span>Intel i5-10400F (6C/12T, AVX2) · Linux x86_64 · Warm cache · Piped stdout · Kernel wait4 RSS</span>
+          </div>
+        </div>
+
+        <div class="bench-controls">
+          <div id="bench-tabs" class="tab-bar" role="tablist" aria-label="Benchmark suites"></div>
+          <div id="metric-toggle" class="toggle-group" role="group" aria-label="Benchmark metric selector"></div>
+        </div>
+
+        <div id="bench-summary" class="summary-strip" aria-live="polite"></div>
+
+        <div id="bench-chart" class="bench-chart" aria-live="polite"></div>
+
+        <div id="bench-note" class="bench-note" aria-live="polite"></div>
+
+        <noscript>
+          <div class="noscript-banner">
+            Enable JavaScript to load interactive benchmark charts, RSS meters, and the parity matrix.
+          </div>
+        </noscript>
+      </div>
+    </section>
+
+    <div class="hazard-bar hazard-bar-cyan" aria-hidden="true"></div>
+
+    <!-- 4. MEMORY & FOOTPRINT CONCRETE SLAB -->
+    <section id="memory" class="section surface-brick" aria-labelledby="memory-title">
+      <div class="container">
+        <div class="section-head section-head-brick">
+          <div class="section-eyebrow eyebrow-neon">
+            <span class="eyebrow-code">SEC // 03</span>
+            <span class="eyebrow-tag">BOUNDED MEMORY &amp; BINARY FOOTPRINT</span>
+          </div>
+          <h2 id="memory-title" class="section-title section-title-neon">
+            MEMORY &amp; FOOTPRINT // FLAT STREAMING RSS
+          </h2>
+          <p class="section-lead-brick">
+            Bounded buffers replace <code>mmap</code> address-space spikes. Zero hot-path heap churn, full WHATWG/CJK encoding tables, and runtime SIMD dispatch inside a compact stripped binary.
+          </p>
+        </div>
+
+        <div class="memory-slabs">
+          <article class="concrete-card surface-cement" aria-labelledby="rss-card-title">
+            <span class="bolt bolt-tl" aria-hidden="true"></span>
+            <span class="bolt bolt-tr" aria-hidden="true"></span>
+            <div class="concrete-card-head">
+              <div>
+                <span class="card-index">SLAB 03A</span>
+                <h3 id="rss-card-title" class="concrete-card-title">PEAK RSS COMPARISON</h3>
+              </div>
+              <span class="card-badge badge-cyan">KERNEL wait4 ru_maxrss</span>
+            </div>
+            <div id="rss-grid" class="rss-grid"></div>
+          </article>
+
+          <article class="concrete-card surface-cement" aria-labelledby="binary-card-title">
+            <span class="bolt bolt-tl" aria-hidden="true"></span>
+            <span class="bolt bolt-tr" aria-hidden="true"></span>
+            <div class="concrete-card-head">
+              <div>
+                <span class="card-index">SLAB 03B</span>
+                <h3 id="binary-card-title" class="concrete-card-title">BINARY SIZE &amp; DEPENDENCIES</h3>
+              </div>
+              <span class="card-badge badge-lime">STRIPPED LINUX x86_64</span>
+            </div>
+            <div id="binary-grid" class="binary-grid"></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <div class="hazard-bar" aria-hidden="true"></div>
+
+    <!-- 5. ORACLE PARITY & FEATURE MATRIX -->
+    <section id="parity" class="section surface-cement" aria-labelledby="parity-title">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-eyebrow">
+            <span class="eyebrow-code">SEC // 04</span>
+            <span class="eyebrow-tag">DIFFERENTIAL BLACKBOX VERIFICATION</span>
+          </div>
+          <h2 id="parity-title" class="section-title">
+            ORACLE PARITY &amp; FEATURE MATRIX // VS RIPGREP 16.0.0
+          </h2>
+        </div>
+
+        <!-- Big Brutalist Parity Scoreboard -->
+        <div class="parity-scoreboard" aria-label="Oracle parity scores against ripgrep 16.0.0">
+          <div class="score-panel score-neog">
+            <div class="score-panel-top">
+              <span class="score-tool">neog (neo-grep)</span>
+              <span class="score-verdict verdict-pass">100.0% EXACT PARITY</span>
+            </div>
+            <div class="score-big">
+              1,108 <span class="score-denom">/ 1,108</span>
+            </div>
+            <div class="score-meter" role="progressbar" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100" aria-label="neog oracle parity 100 percent">
+              <div class="score-meter-fill fill-lime" style="width: 100%;"></div>
+            </div>
+            <p class="score-caption">
+              Byte-identical <strong>stdout</strong>, <strong>stderr</strong>, and <strong>exit codes</strong> across all 1,108 differential oracle &amp; seeded CLI fuzz cases against <code>rg 16.0.0</code>.
+            </p>
+          </div>
+
+          <div class="score-vs" aria-hidden="true">VS</div>
+
+          <div class="score-panel score-bgrep">
+            <div class="score-panel-top">
+              <span class="score-tool">bgrep 0.1.7</span>
+              <span class="score-verdict verdict-warn">PARTIAL COMPATIBILITY</span>
+            </div>
+            <div class="score-dual">
+              <div class="score-sub-block">
+                <div class="score-big score-big-amber">
+                  887 <span class="score-denom">/ 1,108</span>
+                </div>
+                <div class="score-tag">80.1% STRICT (stdout + stderr + exit)</div>
+              </div>
+              <div class="score-sub-block">
+                <div class="score-big score-big-muted">
+                  978 <span class="score-denom">/ 1,108</span>
+                </div>
+                <div class="score-tag">88.3% STDOUT + EXIT-CODE ONLY</div>
+              </div>
+            </div>
+            <div class="score-meter" role="progressbar" aria-valuenow="80.1" aria-valuemin="0" aria-valuemax="100" aria-label="bgrep strict oracle parity 80.1 percent">
+              <div class="score-meter-fill fill-amber" style="width: 80.1%;"></div>
+              <div class="score-meter-fill fill-amber-soft" style="width: 8.2%;"></div>
+            </div>
+            <p class="score-caption">
+              Measured on the exact same 1,108-case <code>rg 16.0.0</code> differential harness: 221 strict mismatches (130 stdout/exit mismatches).
+            </p>
+          </div>
+        </div>
+
+        <div id="parity-matrix" class="parity-matrix"></div>
+      </div>
+    </section>
+
+    <div class="hazard-bar hazard-bar-crimson" aria-hidden="true"></div>
+
+    <!-- 6. REPRODUCE EVERY NUMBER -->
+    <section id="reproduce" class="section surface-cement-dark" aria-labelledby="reproduce-title">
+      <div class="container">
+        <div class="section-head section-head-dark">
+          <div class="section-eyebrow eyebrow-neon">
+            <span class="eyebrow-code">SEC // 05</span>
+            <span class="eyebrow-tag">ZERO TRUST — VERIFY ON YOUR OWN METAL</span>
+          </div>
+          <h2 id="reproduce-title" class="section-title section-title-light">
+            REPRODUCE EVERY NUMBER
+          </h2>
+          <p class="section-lead-dark">
+            Every wall-time median, kernel <code>wait4</code> RSS measurement, and 1,108-case oracle assertion ships in the repository. Requires Rust 1.88+ (Edition 2024).
+          </p>
+        </div>
+
+        <div class="repro-grid">
+          <article class="code-slab">
+            <div class="code-slab-head">
+              <div class="code-slab-meta">
+                <span class="step-num">01</span>
+                <h3 class="code-slab-title">BUILD &amp; PGO</h3>
+              </div>
+              <button type="button" class="copy-btn" data-copy="cargo build --release -p neog && cargo xtask build-pgo" aria-label="Copy Build and PGO command">
+                COPY
+              </button>
+            </div>
+            <p class="code-slab-desc">
+              Compiles the standard release binary (<code>target/release/neog</code>) and profile-guided optimized build (<code>target/release/neog-pgo</code>).
+            </p>
+            <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo build --release -p neog &amp;&amp; cargo xtask build-pgo</code></pre>
+          </article>
+
+          <article class="code-slab">
+            <div class="code-slab-head">
+              <div class="code-slab-meta">
+                <span class="step-num">02</span>
+                <h3 class="code-slab-title">41-CASE RG PARITY + BENCH SUITE</h3>
+              </div>
+              <button type="button" class="copy-btn" data-copy="cargo xtask bench --bin target/release/neog --bin target/release/neog-pgo --runs 7" aria-label="Copy 41-case benchmark suite command">
+                COPY
+              </button>
+            </div>
+            <p class="code-slab-desc">
+              Auto-generates synthetic corpora in <code>target/bench-corpus/</code> and verifies byte-for-byte parity on every single benchmark case.
+            </p>
+            <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo xtask bench --bin target/release/neog --bin target/release/neog-pgo --runs 7</code></pre>
+          </article>
+
+          <article class="code-slab">
+            <div class="code-slab-head">
+              <div class="code-slab-meta">
+                <span class="step-num">03</span>
+                <h3 class="code-slab-title">4-WAY RIVAL COMPARISON (PIPED STDOUT + KERNEL RSS)</h3>
+              </div>
+              <button type="button" class="copy-btn" data-copy="python3 bench/compare_rivals.py" aria-label="Copy 4-way rival comparison command">
+                COPY
+              </button>
+            </div>
+            <p class="code-slab-desc">
+              Runs <code>rg</code>, <code>bgrep</code>, <code>neog</code>, and <code>neog-pgo</code> head-to-head with piped stdout and kernel <code>wait4</code> peak RSS capture.
+            </p>
+            <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> python3 bench/compare_rivals.py</code></pre>
+          </article>
+
+          <article class="code-slab">
+            <div class="code-slab-head">
+              <div class="code-slab-meta">
+                <span class="step-num">04</span>
+                <h3 class="code-slab-title">FULL 1,108-CASE ORACLE + TIGERSTYLE CI</h3>
+              </div>
+              <button type="button" class="copy-btn" data-copy="cargo xtask ci" aria-label="Copy full CI command">
+                COPY
+              </button>
+            </div>
+            <p class="code-slab-desc">
+              Enforces <code>rustfmt</code>, zero-<code>unsafe</code> TigerStyle lints, unit tests, allocation budgets, and the complete 1,108-case <code>rg 16.0.0</code> oracle.
+            </p>
+            <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo xtask ci</code></pre>
+          </article>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- 7. FOOTER -->
+  <footer class="site-footer surface-brick">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <span class="footer-sign">NEON SYSTEMS // THE FUTURE IS NEON // DROP 01: NEO-GREP</span>
+        <span class="footer-sub">ZERO UNSAFE RUST · TIGERSTYLE ARCHITECTURE · 100% RG 16.0.0 PARITY</span>
+      </div>
+      <div class="footer-links">
+        <a class="footer-gh-btn" href="https://github.com/evanbrobertson/neo-grep" target="_blank" rel="noopener noreferrer">
+          GITHUB.COM/EVANBROBERTSON/NEO-GREP ↗
+        </a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
