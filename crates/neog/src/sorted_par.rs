@@ -239,7 +239,7 @@ impl<'s, 'a> Pipeline<'s, 'a> {
             shared.errors.report(diagnostic);
         }
         if !bytes.is_empty() {
-            let written = StdoutSink::new(&shared.output).finish_file(&mut bytes);
+            let written = StdoutSink::new(&shared.output, false).finish_file(&mut bytes);
             if let Err(error) = written {
                 searched.result = Err(SearchError::from_write(error));
             }
@@ -343,6 +343,13 @@ impl OutputSink for WorkerSink<'_, '_, '_> {
             Self::Buffered(sink) => sink.finish_file(out),
         }
     }
+
+    fn flush_pending(&mut self) -> io::Result<()> {
+        match self {
+            Self::Stdout(sink) => sink.flush_pending(),
+            Self::Buffered(sink) => sink.flush_pending(),
+        }
+    }
 }
 
 /// A `--sort` worker's sink: output waits in memory for its turn, unless it grows large.
@@ -392,7 +399,7 @@ impl<'p, 's, 'a> BufferSink<'p, 's, 'a> {
         for diagnostic in self.held.drain(..) {
             self.pipe.shared.errors.report(&diagnostic);
         }
-        let mut direct = StdoutSink::new(&self.pipe.shared.output);
+        let mut direct = StdoutSink::new(&self.pipe.shared.output, false);
         direct.flush_chunk(&mut self.bytes)?;
         self.direct = Some(direct);
         Ok(())

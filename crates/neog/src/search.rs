@@ -5,8 +5,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use neog_common::{
-    CachePadded, Diagnostic, ErrorSink, OutputMode, OutputSink, PrinterSink, SearchStats,
-    SearchTarget, Severity, SummaryKind, TypeConfig, WalkConfig,
+    BufferMode, CachePadded, Diagnostic, ErrorSink, OutputMode, OutputSink, PrinterSink,
+    SearchStats, SearchTarget, Severity, SummaryKind, TypeConfig, WalkConfig,
 };
 use neog_flags::ParsedArgs;
 use neog_ignore::TypeMatcher;
@@ -105,8 +105,9 @@ pub fn run_with(
         files_without_match: parsed.files_without_match,
         parallel: parsed.walk.threads > 1,
     };
+    let batch = batches_output(&parsed);
     drive(&shared, &parsed.walk, || {
-        WorkerSink::Stdout(StdoutSink::new(&shared.output))
+        WorkerSink::Stdout(StdoutSink::new(&shared.output, batch))
     });
     report_nothing_searched(&shared, &parsed.walk);
     write_footer(&shared, started);
@@ -115,6 +116,19 @@ pub fn run_with(
         quiet: shared.quiet,
     };
     exit_code(outcome, errors)
+}
+
+/// True when a worker may hold the output of small files back and write it in blocks. That
+/// needs several threads, so that the lock is contended and a `-j 1` run keeps writing each
+/// file as `rg` does, which fixes when a closed pipe stops it. A terminal gets each file as it
+/// finishes unless `--block-buffered` asks otherwise.
+fn batches_output(parsed: &ParsedArgs) -> bool {
+    let block = match parsed.printer.buffer_mode {
+        BufferMode::Block => true,
+        BufferMode::Auto => !parsed.is_stdout_tty,
+        BufferMode::Line => false,
+    };
+    parsed.walk.threads > 1 && block
 }
 
 /// Searches stdin when asked, then walks the paths.
@@ -176,9 +190,45 @@ fn write_footer(shared: &Shared<'_>, started: Instant) {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::path::PathBuf;
 
+    use neog_flags::{CliEnv, parse_args};
+
     use super::*;
+
+    fn parsed(args: &[&str], tty: bool) -> ParsedArgs {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        let env = CliEnv {
+            is_stdout_tty: tty,
+            available_parallelism: 8,
+            ..CliEnv::default()
+        };
+        let errors = ErrorSink::with_writer(false, Box::new(std::io::sink()));
+        parse_args(&args, &env, &errors).expect("the arguments parse")
+    }
+
+    #[test]
+    fn output_batches_only_with_threads_and_without_a_terminal() {
+        assert!(batches_output(&parsed(&["fn", "."], false)));
+        assert!(batches_output(&parsed(&["-j4", "-l", "fn", "."], false)));
+        assert!(
+            !batches_output(&parsed(&["-j1", "fn", "."], false)),
+            "-j1 keeps rg's pipe timing"
+        );
+        assert!(
+            !batches_output(&parsed(&["fn", "."], true)),
+            "a terminal sees each file"
+        );
+        assert!(batches_output(&parsed(
+            &["--block-buffered", "fn", "."],
+            true
+        )));
+        assert!(!batches_output(&parsed(
+            &["--line-buffered", "fn", "."],
+            false
+        )));
+    }
 
     fn walk(paths: &[&str], requested_threads: usize) -> WalkConfig {
         WalkConfig {
