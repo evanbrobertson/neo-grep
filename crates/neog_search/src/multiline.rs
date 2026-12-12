@@ -8,7 +8,7 @@ use neog_common::limits::BINARY_SNIFF_WINDOW_BYTES;
 use neog_common::{BinaryMode, FileOffset, OutputSink, PrinterSink};
 use neog_regex::{EngineOps, MatchRange};
 
-use crate::core::Core;
+use crate::core::{Core, buffer_index};
 use crate::error::SearchError;
 use crate::feed::Feed;
 use crate::lines::{count_terminators, line_end_after, line_start_before};
@@ -51,7 +51,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     fn note_binary(&mut self, index: u64) -> bool {
         if self.st.binary_offset.is_none() {
             let offset = self.st.abs_base + index;
-            self.st.binary_offset = Some(offset);
+            self.st.binary_offset.set(offset);
             if self.st.binary_mode == BinaryMode::Convert {
                 self.printer.on_binary_detected(FileOffset(offset));
             }
@@ -76,7 +76,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
     /// How many matches the search may still count before `-m` is reached. `rg` counts every
     /// match, so a region with two of them uses two.
     fn matches_left(&self) -> u64 {
-        match self.plan.max_count {
+        match self.plan.max_count() {
             Some(limit) => limit.saturating_sub(self.st.sunk_total),
             None => u64::MAX,
         }
@@ -112,7 +112,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             let same = next.start < end;
             let adjacent = !same
                 && self.joins_blocks
-                && self.plan.spans_lines
+                && self.plan.spans_lines()
                 && counted < room
                 && line_start_before(buf, end, next.start, self.plan.line_term) == end;
             if !same && !adjacent {
@@ -148,7 +148,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             if found.is_empty() && found.start == len && buf[len - 1] == term {
                 // `rg` never reports this match, but it shows the lines before it first.
                 self.finish_range(buf, cursor, len)?;
-                if self.plan.before > 0 && !self.st.stop && !self.st.limit_hit {
+                if self.plan.before() > 0 && !self.st.stop && !self.st.limit_hit {
                     self.before_context(buf, len)?;
                 }
                 return Ok(());
@@ -179,7 +179,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         if self.region_stops_on_binary(buf, start, end) {
             return Ok(());
         }
-        if self.plan.invert {
+        if self.plan.invert() {
             let mut position = start;
             while position < end && !self.st.stop {
                 let next = line_end_after(buf, position, end, self.plan.line_term);
@@ -221,7 +221,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         let lines = count_terminators(&buf[start..end], self.plan.line_term)
             + u64::from(buf[end - 1] != self.plan.line_term);
         assert!(lines > 0, "a region holds a line");
-        if self.plan.spans_lines {
+        if self.plan.spans_lines() {
             self.st.sunk_total += counted.saturating_sub(1);
             self.stats.record_spanning_block(lines, matches);
         } else {
@@ -229,7 +229,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             self.stats.matched_lines += lines - 1;
         }
         self.st.line_no += lines;
-        self.st.count_pos = end;
+        self.st.count_pos = buffer_index(end);
         self.finish_sunk(end);
         Ok(())
     }

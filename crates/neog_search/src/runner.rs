@@ -136,7 +136,7 @@ impl WorkerContext {
             started: Instant::now(),
         };
         printer.begin_file(target, &mut self.io.output_buffer);
-        if runner.plan.max_count == Some(0) {
+        if runner.plan.max_count() == Some(0) {
             return finish_empty(&mut self.io, printer, sink);
         }
         let plan = &runner.plan;
@@ -200,7 +200,7 @@ fn run_with_lines<E: EngineOps, P: PrinterSink, O: OutputSink>(
     source: Source<'_>,
     meta: FileMeta,
 ) -> Result<FileStats, SearchError> {
-    if job.plan.need_line_numbers {
+    if job.plan.need_line_numbers() {
         search_file_inner::<E, P, O, true>(job, source, meta)
     } else {
         search_file_inner::<E, P, O, false>(job, source, meta)
@@ -253,10 +253,10 @@ where
     let mut feed = Feed::new(
         (read_buffer, transcode_buffer),
         source,
-        plan.encoding,
-        plan.max_bytes,
+        plan.encoding(),
+        plan.max_bytes(),
     );
-    if plan.search_zip {
+    if plan.search_zip() {
         feed.peek_zip_header();
     }
     if plan.searches_regions() {
@@ -265,7 +265,7 @@ where
         feed.allow_prefetch(MIN_FILE_BYTES);
     }
     let mut core = Core::<E, P, O, COUNT_LINES>::new(plan, engine, scratch, out, (printer, sink));
-    core.st.binary_mode = if plan.null_data {
+    core.st.binary_mode = if plan.null_data() {
         BinaryMode::Text
     } else {
         meta.binary
@@ -275,7 +275,11 @@ where
     } else {
         core.run(&mut feed)
     };
-    let searched = core.st.stopped_at.unwrap_or_else(|| feed.consumed_offset());
+    let searched = core
+        .st
+        .stopped_at
+        .get()
+        .unwrap_or_else(|| feed.consumed_offset());
     feed.finish();
     core.complete(result, searched, meta.started)
 }
