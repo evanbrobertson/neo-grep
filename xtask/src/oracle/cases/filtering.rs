@@ -375,6 +375,35 @@ fn preprocessors() -> Vec<Case> {
     )
 }
 
+/// The `.zst` files `neog` decodes itself or hands to `zstd`, one by one and as a tree. The
+/// error of a corrupt or dictionary file is the error `zstd` words.
+fn zstd_edges() -> Vec<Case> {
+    let need = Need::Tool("zstd");
+    let mut cases = Vec::new();
+    for name in [
+        "empty",
+        "plain",
+        "multi",
+        "dictionary",
+        "window",
+        "payload",
+        "big",
+        "repeat",
+    ] {
+        let path = format!("zst/{name}.zst");
+        for flags in [&["-z"][..], &["-z", "-c"], &["-z", "-n", "-o", "fo+"]] {
+            let mut args = flags.to_vec();
+            args.extend(["foo", &path]);
+            cases.push(Case::new("compressed", &args).need(need));
+        }
+    }
+    cases.push(Case::new("compressed", &["--sort", "path", "-z", "-c", "foo", "zst"]).need(need));
+    for path in ["zst/plain.zst", "zst/multi.zst", "zst/big.zst"] {
+        cases.push(Case::new("compressed", &["-z", "-l", "foo", path]).need(need));
+    }
+    cases
+}
+
 fn compressed() -> Vec<Case> {
     let mut cases = Vec::new();
     for (tool, extension) in [
@@ -396,6 +425,7 @@ fn compressed() -> Vec<Case> {
                 .no_mmap(),
         );
     }
+    cases.extend(zstd_edges());
     let gzip = Need::Tool("gzip");
     cases.push(Case::new("compressed", &["--sort", "path", "-z", "foo", "comp"]).need(gzip));
     cases.push(
