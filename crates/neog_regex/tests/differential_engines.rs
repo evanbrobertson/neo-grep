@@ -181,6 +181,20 @@ impl Runner {
         }
     }
 
+    /// A position on the first matching line, for an engine whose matches stay on one line.
+    fn find_line(&mut self, hay: &[u8], at: usize) -> Option<MatchRange> {
+        let scratch = &mut self.scratch;
+        match self.compiled.engine() {
+            SearchEngine::SingleLiteral(e) => e.find_line_hit(hay, at, scratch),
+            SearchEngine::AsciiCaseInsensitiveLiteral(e) => e.find_line_hit(hay, at, scratch),
+            SearchEngine::MultiLiteral(e) => e.find_line_hit(hay, at, scratch),
+            SearchEngine::RegexAutomata(e) => e.find_line_hit(hay, at, scratch),
+            SearchEngine::ShortBitap(e) => e.find_line_hit(hay, at, scratch),
+            SearchEngine::CustomFlatDfa(e) => e.find_line_hit(hay, at, scratch),
+            SearchEngine::CustomBoundedNfa(e) => e.find_line_hit(hay, at, scratch),
+        }
+    }
+
     fn find(&mut self, hay: &[u8], at: usize) -> Option<MatchRange> {
         let scratch = &mut self.scratch;
         match self.compiled.engine() {
@@ -262,7 +276,35 @@ fn all_matches(runner: &mut Runner, hay: &[u8], stats: Option<&mut Stats>) -> Ve
     found
 }
 
-fn compare_one(runners: &mut [(&str, Runner)], hay: &[u8], rng: &mut Rng, stats: &mut Stats) {
+/// True when `hit` is on the line of the match `want`, or both are absent.
+fn line_hit_is_right(
+    hay: &[u8],
+    hit: Option<MatchRange>,
+    want: Option<&MatchRange>,
+    term: u8,
+) -> bool {
+    let (Some(hit), Some(want)) = (hit, want) else {
+        return hit.is_none() && want.is_none();
+    };
+    let at = want.start;
+    let from = hay[..at]
+        .iter()
+        .rposition(|&b| b == term)
+        .map_or(0, |i| i + 1);
+    let to = hay[at..]
+        .iter()
+        .position(|&b| b == term)
+        .map_or(hay.len(), |i| at + i);
+    from <= hit.start && hit.start <= to
+}
+
+fn compare_one(
+    runners: &mut [(&str, Runner)],
+    case: (&[u8], u8),
+    rng: &mut Rng,
+    stats: &mut Stats,
+) {
+    let (hay, term) = case;
     let (head, tail) = runners.split_at_mut(1);
     let reference = &mut head[0].1;
     reference.begin(hay);
@@ -275,7 +317,12 @@ fn compare_one(runners: &mut [(&str, Runner)], hay: &[u8], rng: &mut Rng, stats:
         let actual = all_matches(runner, hay, Some(stats));
         let actual_from: Vec<Option<MatchRange>> =
             offsets.iter().map(|&at| runner.find(hay, at)).collect();
-        if actual != expected || actual_from != expected_from {
+        let lines_differ = !runner.compiled.props().can_match_line_term
+            && offsets.iter().zip(&expected_from).any(|(&at, want)| {
+                let hit = runner.find_line(hay, at);
+                !line_hit_is_right(hay, hit, want.as_ref(), term)
+            });
+        if actual != expected || actual_from != expected_from || lines_differ {
             stats.mismatches += 1;
             let shown = &hay[..hay.len().min(120)];
             eprintln!(
@@ -331,7 +378,12 @@ fn run_differential(seed: u64, target_bytes: u64) -> Stats {
         for _ in 0..8 {
             let hay = gen_haystack(&mut rng, &alphabet);
             let before = stats.mismatches;
-            compare_one(&mut runners, &hay, &mut rng, &mut stats);
+            compare_one(
+                &mut runners,
+                (&hay, config.line_terminator()),
+                &mut rng,
+                &mut stats,
+            );
             stats.haystacks += 1;
             if stats.mismatches != before {
                 eprintln!("  config: {}", describe(&config));
@@ -408,5 +460,12 @@ fn state_explosion_falls_back_to_the_nfa_and_stays_exact() {
     assert!(
         dfa.scratch.dfa_fell_back(),
         "2^16 states cannot fit the cache"
+    );
+    dfa.scratch.begin_file();
+    assert!(!dfa.scratch.dfa_fell_back(), "a new file starts on the DFA");
+    dfa.begin(&hay);
+    assert_eq!(
+        all_matches(&mut dfa, &hay, None),
+        all_matches(&mut oracle, &hay, None)
     );
 }

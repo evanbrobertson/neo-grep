@@ -130,6 +130,7 @@ impl WorkerContext {
     ) -> Result<FileStats, SearchError> {
         let (printer, sink) = outputs;
         self.io.reset_for_next_file();
+        self.scratch.begin_file();
         let meta = FileMeta {
             binary: target.binary_mode(runner.cfg.binary_mode),
             started: Instant::now(),

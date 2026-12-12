@@ -59,6 +59,8 @@ pub struct StandardPrinter {
     pub(crate) repl: ReplScratch,
     pub(crate) pending: Pending,
     pub(crate) file: FileState,
+    /// The path of the file in front of every line is empty, so `write_plain` may print.
+    path_free: bool,
     ever_written: bool,
     bytes_printed: u64,
     started: Instant,
@@ -95,6 +97,7 @@ impl StandardPrinter {
             lineno: LineNumberFormatter::new(),
             file: FileState::new(config.binary_mode),
             cfg,
+            path_free: false,
             ever_written: false,
             bytes_printed: 0,
             started: Instant::now(),
@@ -305,6 +308,40 @@ impl StandardPrinter {
         number.filter(|_| self.cfg.line_number)
     }
 
+    /// The common case, a whole line that prints as itself after the first line of its file
+    /// has written the heading. Returns false when the line needs the general path.
+    fn write_plain(&mut self, view: &MatchLineView<'_>, out: &mut Vec<u8>) -> bool {
+        let number = match (self.cfg.line_number, view.line_number) {
+            (false, _) => None,
+            (true, Some(number)) => Some(number.0),
+            (true, None) => return false,
+        };
+        let ready = self.cfg.plain_body
+            && self.path_free
+            && self.file.written
+            && self.file.binary.is_none()
+            && !self.pending.active
+            && !view.is_continuation()
+            && !self.cfg.term.bytes.is_empty();
+        if !ready {
+            return false;
+        }
+        if let Some(number) = number {
+            assert!(number >= 1, "line numbers are one-based");
+            out.extend_from_slice(self.lineno.format(number));
+            out.extend_from_slice(&self.cfg.field_match);
+        }
+        out.extend_from_slice(view.line);
+        if !self.cfg.term.is_suffix(view.line) {
+            out.extend_from_slice(self.cfg.term.bytes);
+        }
+        assert!(
+            out.ends_with(self.cfg.term.bytes),
+            "a line ends with its terminator"
+        );
+        true
+    }
+
     fn match_line(&mut self, view: &MatchLineView<'_>, caps: &CaptureSlots, out: &mut Vec<u8>) {
         assert!(
             view.span_count() <= view.line.len() + 1,
@@ -437,6 +474,7 @@ impl PrinterSink for StandardPrinter {
         self.file = FileState::new(target.binary_mode(self.cfg.binary_mode));
         self.path
             .begin(target, self.cfg.path_separator, self.cfg.with_filename);
+        self.path_free = !self.path.is_present() || self.cfg.heading;
         self.lineno.reset();
         self.pending.active = false;
         assert_eq!(self.file.bytes, 0, "a new file starts with no output");
@@ -453,7 +491,9 @@ impl PrinterSink for StandardPrinter {
             !self.pending.active || view.is_continuation(),
             "a line is open only mid-chunks"
         );
-        self.match_line(view, captures, out);
+        if !self.write_plain(view, out) {
+            self.match_line(view, captures, out);
+        }
         self.account(out, before);
     }
 

@@ -125,6 +125,9 @@ pub struct Settings {
     pub term: LineTerm,
     /// True when the printer needs the position of each match.
     pub granular: bool,
+    /// True when a matching line prints as itself, with at most a path and a line number in
+    /// front: no colour, columns, offsets, trimming, truncation, or replacement.
+    pub plain_body: bool,
     /// `--stats`.
     pub stats: bool,
     /// `--include-zero`.
@@ -185,6 +188,11 @@ impl Settings {
             per_match: config.vimgrep,
             term: LineTerm::new(config.crlf, config.null_data),
             granular,
+            plain_body: !granular
+                && !color
+                && !config.byte_offset
+                && config.max_columns.is_none()
+                && !config.trim_ascii,
             stats: config.stats,
             include_zero: config.include_zero,
             link,
