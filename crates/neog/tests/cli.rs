@@ -416,6 +416,71 @@ fn a_large_file_streams_between_batched_small_files_without_a_split() {
     assert_eq!(names.len(), 803, "each file is one contiguous block");
 }
 
+/// Files whose output is under and over what a worker holds before it takes the stdout lock, so
+/// a run has to keep their lines together both ways.
+fn files_around_the_hold_limit(tree: &Tree) -> usize {
+    let hold =
+        neog_common::limits::SINK_HOLD_BYTES.max(neog_common::limits::OUTPUT_BUFFER_CAPACITY);
+    let line = "needle padding padding padding padding padding padding padding\n";
+    let sizes = [hold + hold / 4, hold / 2, hold / 8, hold + hold / 8];
+    for (index, size) in sizes.iter().enumerate() {
+        let lines = size / (line.len() + 12);
+        tree.write(&format!("big{index}.txt"), line.repeat(lines).as_bytes());
+    }
+    sizes.len()
+}
+
+#[test]
+fn files_around_the_hold_limit_stay_contiguous_and_complete_at_j4() {
+    let tree = Tree::new("hold_contiguous");
+    let big = files_around_the_hold_limit(&tree);
+    small_files(&tree, 300, "needle small\n");
+    let ordered = tree.run(&["-j", "1", "--sort", "path", "needle"]);
+    let run = tree.run(&["-j", "4", "needle"]);
+    assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+    let split = |bytes: &[u8]| -> Vec<Vec<u8>> {
+        let mut rows: Vec<Vec<u8>> = bytes
+            .split_inclusive(|b| *b == b'\n')
+            .map(<[u8]>::to_vec)
+            .collect();
+        rows.sort_unstable();
+        rows
+    };
+    assert!(
+        split(&run.stdout) == split(&ordered.stdout),
+        "every line appears once"
+    );
+    let text = run.out();
+    let mut names: Vec<&str> = text
+        .lines()
+        .map(|row| row.split(':').next().unwrap())
+        .collect();
+    names.dedup();
+    assert_eq!(names.len(), 300 + big, "each file is one contiguous block");
+}
+
+#[test]
+fn files_around_the_hold_limit_keep_the_heading_separators_at_j4() {
+    let tree = Tree::new("hold_heading");
+    let big = files_around_the_hold_limit(&tree);
+    small_files(&tree, 100, "needle small\n");
+    let run = tree.run(&["-j", "4", "--heading", "needle"]);
+    assert_eq!((run.code, run.stderr.as_str()), (0, ""));
+    let text = run.out();
+    assert!(!text.starts_with('\n') && !text.ends_with("\n\n"));
+    let blocks: Vec<&str> = text.split("\n\n").collect();
+    assert_eq!(
+        blocks.len(),
+        100 + big,
+        "one blank line between each pair of files"
+    );
+    for block in blocks {
+        let (name, rows) = block.split_once('\n').unwrap();
+        assert!(name.contains(".txt") && !name.contains(':'), "{name:?}");
+        assert!(rows.lines().all(|row| row.starts_with("needle")));
+    }
+}
+
 #[test]
 fn a_pipe_that_closes_inside_a_batch_ends_the_run_quietly() {
     let tree = Tree::new("batch_pipe");

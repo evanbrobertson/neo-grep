@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use neog_common::OutputSink;
-use neog_common::limits::SINK_BATCH_BYTES;
+use neog_common::limits::{SINK_BATCH_BYTES, SINK_HOLD_BYTES, SINK_HOLD_RETAIN_BYTES};
 
 /// The writer behind stdout. Boxed so the binary compiles on targets without raw descriptors.
 pub type StdoutWriter = Box<dyn Write + Send>;
@@ -109,11 +109,20 @@ impl Output {
 /// [`SINK_BATCH_BYTES`]. The files of one worker stay in order and the separator goes between
 /// them, so the bytes are those of one write per file. `flush_pending` writes what remains, and
 /// the worker calls it when it is done.
+///
+/// A batching sink also keeps the output of a larger file in `held`, up to
+/// [`SINK_HOLD_BYTES`], instead of taking the lock at the file's first full buffer. The lock
+/// then covers one write at the end of the file, not the search of the rest of it. A file whose
+/// output outgrows the limit takes the lock and streams as an unbatched sink does.
 pub struct StdoutSink<'a> {
     output: &'a Output,
     guard: Option<MutexGuard<'a, Inner>>,
     batch: bool,
     pending: Vec<u8>,
+    /// Output of the file in progress that has not taken the lock. Empty while `guard` is set.
+    held: Vec<u8>,
+    /// Bytes `held` may grow to. 0 when the sink does not batch.
+    hold_limit: usize,
 }
 
 impl<'a> StdoutSink<'a> {
@@ -123,7 +132,16 @@ impl<'a> StdoutSink<'a> {
             guard: None,
             batch,
             pending: Vec::new(),
+            held: Vec::new(),
+            hold_limit: if batch { SINK_HOLD_BYTES } else { 0 },
         }
+    }
+
+    /// Like `new`, with a smaller limit on the output a file may hold.
+    #[cfg(test)]
+    fn with_hold_limit(mut self, bytes: usize) -> Self {
+        self.hold_limit = bytes;
+        self
     }
 
     /// True while this sink holds the stdout lock between two chunks of one file.
@@ -166,22 +184,51 @@ impl<'a> StdoutSink<'a> {
         written
     }
 
-    /// Writes `out`, taking the lock first and writing the file separator if this is the
-    /// first output of the file and another file printed before it.
+    /// Writes what the file holds and `out`, taking the lock first and writing the file
+    /// separator if this is the first output of the file and another file printed before it.
     fn write(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
-        assert!(!out.is_empty(), "an empty chunk takes no lock");
+        assert!(
+            !out.is_empty() || !self.held.is_empty(),
+            "an empty chunk takes no lock"
+        );
         if self.guard.is_none() {
-            self.begin_write()?;
+            if let Err(error) = self.begin_write() {
+                self.release_held();
+                return Err(error);
+            }
         }
         let Some(guard) = self.guard.as_mut() else {
             return Ok(());
         };
         guard.printed = true;
-        let written = guard.put(&[], out);
+        let written = guard.put(&self.held, out);
+        self.release_held();
         if written.is_ok() {
             out.clear();
         }
         written
+    }
+
+    /// Empties `held` after it was written or dropped, and gives a large allocation back.
+    fn release_held(&mut self) {
+        self.held.clear();
+        if self.held.capacity() > SINK_HOLD_RETAIN_BYTES {
+            self.held = Vec::new();
+        }
+    }
+
+    /// Keeps `out`, part of the file in progress, in memory. The caller checked that it fits.
+    fn hold(&mut self, out: &mut Vec<u8>) {
+        let need = self.held.len() + out.len();
+        assert!(need <= self.hold_limit && self.guard.is_none());
+        if need > self.held.capacity() {
+            // Doubling, but never past the limit, so the allocation stays within it.
+            let target = need.max(self.held.capacity().saturating_mul(2));
+            self.held
+                .reserve_exact(target.min(self.hold_limit) - self.held.len());
+        }
+        self.held.extend_from_slice(out);
+        out.clear();
     }
 
     /// Moves a small file's output into the batch.
@@ -208,13 +255,21 @@ impl OutputSink for StdoutSink<'_> {
         if out.is_empty() {
             return Ok(());
         }
+        if self.guard.is_none() && self.held.len() + out.len() <= self.hold_limit {
+            self.hold(out);
+            return Ok(());
+        }
         self.write(out)
     }
 
     fn finish_file(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
-        let written = if out.is_empty() {
+        let written = if out.is_empty() && self.held.is_empty() {
             Ok(())
-        } else if self.batch && self.guard.is_none() && out.len() < SINK_BATCH_BYTES {
+        } else if self.batch
+            && self.guard.is_none()
+            && self.held.is_empty()
+            && out.len() < SINK_BATCH_BYTES
+        {
             return self.batch_file(out);
         } else {
             self.write(out)
@@ -225,6 +280,7 @@ impl OutputSink for StdoutSink<'_> {
     }
 
     fn flush_pending(&mut self) -> io::Result<()> {
+        self.release_held();
         if self.pending.is_empty() {
             return Ok(());
         }
@@ -394,7 +450,7 @@ mod tests {
     #[test]
     fn a_streamed_file_flushes_the_batch_first_and_keeps_its_place() {
         let (output, writer) = counting(Some(b"--\n"));
-        let mut sink = StdoutSink::new(&output, true);
+        let mut sink = StdoutSink::new(&output, true).with_hold_limit(0);
         finish(&mut sink, b"small1\n").unwrap();
         let mut chunk = b"big1\n".to_vec();
         sink.flush_chunk(&mut chunk).unwrap();
@@ -441,5 +497,110 @@ mod tests {
         finish(&mut sink, b"a\n").unwrap();
         assert_eq!(*lock(&writer.bytes), b"a\n");
         assert_eq!(*lock(&writer.writes), 1);
+    }
+
+    fn chunk(sink: &mut StdoutSink<'_>, text: &[u8]) {
+        let mut out = text.to_vec();
+        sink.flush_chunk(&mut out).unwrap();
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_large_file_waits_for_its_end_without_the_lock_and_is_written_whole() {
+        let (output, writer) = counting(Some(b"--\n"));
+        let mut sink = StdoutSink::new(&output, true).with_hold_limit(64);
+        finish(&mut sink, b"small\n").unwrap();
+        for part in [b"0123456789\n", b"abcdefghij\n", b"ABCDEFGHIJ\n"] {
+            chunk(&mut sink, part);
+            assert!(!sink.holds_lock(), "the search runs without the lock");
+            assert!(output.inner.try_lock().is_ok());
+        }
+        assert_eq!(
+            *lock(&writer.writes),
+            0,
+            "nothing is written while the file is searched"
+        );
+        finish(&mut sink, b"tail\n").unwrap();
+        assert!(!sink.holds_lock());
+        sink.flush_pending().unwrap();
+        let want: &[u8] = b"small\n--\n0123456789\nabcdefghij\nABCDEFGHIJ\ntail\n";
+        assert_eq!(*lock(&writer.bytes), want);
+    }
+
+    #[test]
+    fn a_file_over_the_hold_limit_takes_the_lock_and_streams_from_there() {
+        let (output, writer) = counting(Some(b"--\n"));
+        let mut sink = StdoutSink::new(&output, true).with_hold_limit(24);
+        finish(&mut sink, b"small\n").unwrap();
+        chunk(&mut sink, b"0123456789\n");
+        chunk(&mut sink, b"abcdefghij\n");
+        assert!(!sink.holds_lock());
+        chunk(&mut sink, b"ABCDEFGHIJ\n");
+        assert!(sink.holds_lock(), "the third chunk does not fit");
+        assert_eq!(
+            *lock(&writer.bytes),
+            b"small\n--\n0123456789\nabcdefghij\nABCDEFGHIJ\n",
+            "the held bytes go first, behind the batch and the separator"
+        );
+        assert!(output.inner.try_lock().is_err(), "other workers wait");
+        chunk(&mut sink, b"klmnopqrst\n");
+        finish(&mut sink, b"tail\n").unwrap();
+        assert!(!sink.holds_lock());
+        finish(&mut sink, b"next\n").unwrap();
+        sink.flush_pending().unwrap();
+        let bytes = lock(&writer.bytes).clone();
+        assert!(bytes.ends_with(b"ABCDEFGHIJ\nklmnopqrst\ntail\n--\nnext\n"));
+    }
+
+    #[test]
+    fn two_workers_keep_their_large_files_apart() {
+        let (output, writer) = counting(None);
+        let mut first = StdoutSink::new(&output, true).with_hold_limit(1024);
+        let mut second = StdoutSink::new(&output, true).with_hold_limit(1024);
+        chunk(&mut first, b"a1\n");
+        chunk(&mut second, b"b1\n");
+        chunk(&mut first, b"a2\n");
+        chunk(&mut second, b"b2\n");
+        finish(&mut second, b"b3\n").unwrap();
+        finish(&mut first, b"a3\n").unwrap();
+        assert_eq!(*lock(&writer.bytes), b"b1\nb2\nb3\na1\na2\na3\n");
+    }
+
+    #[test]
+    fn a_held_file_that_fails_to_write_is_dropped_and_reported_once() {
+        let (output, writer) = counting(None);
+        let mut sink = StdoutSink::new(&output, true).with_hold_limit(1024);
+        chunk(&mut sink, b"held\n");
+        *lock(&writer.fail) = true;
+        assert!(finish(&mut sink, b"tail\n").is_err());
+        *lock(&writer.fail) = false;
+        assert!(sink.flush_pending().is_ok());
+        finish(&mut sink, b"next\n").unwrap();
+        sink.flush_pending().unwrap();
+        assert_eq!(
+            *lock(&writer.bytes),
+            b"",
+            "a failed write marks stdout failed for good"
+        );
+    }
+
+    #[test]
+    fn a_large_held_buffer_is_given_back_after_the_file() {
+        let (output, _writer) = counting(None);
+        let mut sink = StdoutSink::new(&output, true).with_hold_limit(4 * SINK_HOLD_RETAIN_BYTES);
+        chunk(&mut sink, &vec![b'x'; 2 * SINK_HOLD_RETAIN_BYTES]);
+        assert!(sink.held.capacity() >= 2 * SINK_HOLD_RETAIN_BYTES);
+        finish(&mut sink, b"tail\n").unwrap();
+        assert!(sink.held.capacity() <= SINK_HOLD_RETAIN_BYTES);
+    }
+
+    #[test]
+    fn a_sink_that_does_not_batch_takes_the_lock_at_the_first_chunk() {
+        let (output, _writer) = counting(None);
+        let mut sink = StdoutSink::new(&output, false);
+        chunk(&mut sink, b"first\n");
+        assert!(sink.holds_lock());
+        finish(&mut sink, b"last\n").unwrap();
+        assert!(!sink.holds_lock());
     }
 }
