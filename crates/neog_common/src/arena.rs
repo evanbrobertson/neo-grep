@@ -186,8 +186,8 @@ impl IoArena {
         shrink_back(&mut self.context_ring, 0, self.initial.context_ring);
         shrink_back(&mut self.output_buffer, 0, self.initial.output_buffer);
         self.capture_slots.clear();
-        assert!(self.output_buffer.is_empty());
-        assert!(self.match_spans.is_empty());
+        assert_eq!(self.output_buffer.len(), 0);
+        assert_eq!(self.match_spans.len(), 0);
     }
 
     /// Bytes currently reserved across every buffer.

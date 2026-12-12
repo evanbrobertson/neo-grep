@@ -57,7 +57,7 @@ impl Diagnostic {
 
     /// The line to print: `program: path: message`, or `program: message` with no path.
     pub fn render(&self, program: &str) -> String {
-        assert!(!program.is_empty());
+        assert_ne!(program, "");
         match &self.path {
             Some(path) => format!("{program}: {}: {}\n", path.display(), self.message),
             None => format!("{program}: {}\n", self.message),
@@ -68,7 +68,7 @@ impl Diagnostic {
 /// The program name that prefixes every diagnostic.
 pub const PROGRAM_NAME: &str = "neog";
 
-const _: () = assert!(!PROGRAM_NAME.is_empty());
+const _: () = assert!(PROGRAM_NAME.len() == 4);
 
 /// A thread-safe place to report diagnostics.
 ///
@@ -114,7 +114,7 @@ impl ErrorSink {
     /// Replaces the program name in rendered lines.
     #[must_use]
     pub fn with_program(mut self, program: &str) -> Self {
-        assert!(!program.is_empty());
+        assert_ne!(program, "");
         program.clone_into(&mut self.program);
         self
     }

@@ -46,7 +46,7 @@ fn is_name_byte(byte: u8) -> bool {
 /// Turns the name bytes after a `$` into a segment. A pure number that fits `u16` is an
 /// index. Anything else, including a number that overflows, is a name.
 fn segment_for_name(name: &[u8]) -> ReplacementSegment {
-    assert!(!name.is_empty());
+    assert_ne!(name, b"");
     assert!(name.iter().copied().all(is_name_byte));
     let text = String::from_utf8_lossy(name).into_owned();
     if name.iter().all(u8::is_ascii_digit) {
@@ -126,7 +126,7 @@ impl ReplacementTemplate {
             }
         }
         flush_literal(&mut segments, &mut literal);
-        assert!(index == raw.len());
+        assert_eq!(index, raw.len());
         Self { segments }
     }
 

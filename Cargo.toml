@@ -73,6 +73,8 @@ missing_errors_doc = "allow"
 missing_panics_doc = "allow"
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
+# Rust 1.100 pedantic lint; conflicts with `len_zero` inside `const assert!` and forces noisy `[] as [T; 0]` casts.
+assert_is_empty = "allow"
 
 [profile.release]
 opt-level = 3
