@@ -37,6 +37,45 @@ pub fn utf8_text() -> Vec<u8> {
     lines.concat().into_bytes()
 }
 
+/// `enc/words.txt`: a word between every kind of neighbour, for `-w` on a literal. ASCII
+/// word and non-word bytes, letters, marks and digits beyond ASCII, symbols, and bytes that
+/// are not UTF-8.
+pub fn words_text() -> Vec<u8> {
+    let lines: [&[u8]; 30] = [
+        b"data\n",
+        b"metadata database data_x _data\n",
+        b"data.data data-data (data)\n",
+        b"data9 9data DATA Data dAtA\n",
+        b"data data data\n",
+        "caf\u{e9}data data\u{e9}\n".as_bytes(),
+        "\u{e9}data data\u{e9} data \u{e9}\n".as_bytes(),
+        "\u{2014}data\u{2014} data\u{2014}\n".as_bytes(),
+        "\u{17f}data data\u{17f}\n".as_bytes(),
+        "\u{212a}data data\u{212a}\n".as_bytes(),
+        "data\u{301} \u{301}data data\u{301}x\n".as_bytes(),
+        "data\u{661} \u{661}data\n".as_bytes(),
+        "\u{65e5}data\u{65e5} \u{3000}data\u{3000}\n".as_bytes(),
+        b"data\xff \xffdata data\xc3\n",
+        b"\xc3data data\x80\n",
+        b"error errors error_code Error ERROR\n",
+        b"an error, the error. error\n",
+        b"terror errorx x_error -error-\n",
+        "\u{e9}rror error\u{e9}\n".as_bytes(),
+        b"kelvin ask task Ask ASK\n",
+        "ask\u{212a} \u{212a}ask a\u{17f}k as\u{212a}\n".as_bytes(),
+        "\u{17f}ome some \u{17f}ome\n".as_bytes(),
+        b"\n",
+        b"data\terror\tdata\n",
+        b"data\r\n",
+        b"  data  \n",
+        b"d\n",
+        b"dat\n",
+        b"datadata\n",
+        b"data",
+    ];
+    lines.concat()
+}
+
 /// `enc/fold.txt`: the two non-ASCII case folds of ASCII letters.
 pub fn wide_text() -> Vec<u8> {
     let lines = [
