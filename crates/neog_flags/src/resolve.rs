@@ -52,21 +52,26 @@ fn env_threads(env: &CliEnv) -> Result<Option<usize>, ParseError> {
     }
 }
 
-/// Sorting and a single file run on one thread. Otherwise `-j`, then `RIPGREP_THREADS`, then
-/// the machine's parallelism up to 12.
-fn pick_threads(low: &LowArgs, from_env: Option<usize>, one_file: bool, env: &CliEnv) -> usize {
+/// The walk's thread count and the count that was asked for. `-j`, then `RIPGREP_THREADS`,
+/// then the machine's parallelism up to 12 give the asked-for count. Sorting and a single file
+/// walk on one thread; `--sort` and a large single file may still use the asked-for count.
+fn pick_threads(
+    low: &LowArgs,
+    from_env: Option<usize>,
+    one_file: bool,
+    env: &CliEnv,
+) -> (usize, usize) {
     assert!(env.available_parallelism >= 1);
     let sorted = low.walk.sort.field != neog_common::SortField::None;
-    let wanted = if sorted || one_file {
-        1
-    } else {
-        low.threads
-            .or(from_env)
-            .unwrap_or_else(|| env.available_parallelism.min(DEFAULT_THREADS_MAX))
-    };
-    let threads = wanted.clamp(1, MAX_WORKERS);
-    assert!((1..=MAX_WORKERS).contains(&threads));
-    threads
+    let requested = low
+        .threads
+        .or(from_env)
+        .unwrap_or_else(|| env.available_parallelism.min(DEFAULT_THREADS_MAX))
+        .clamp(1, MAX_WORKERS);
+    let walking = if sorted || one_file { 1 } else { requested };
+    assert!((1..=MAX_WORKERS).contains(&requested));
+    assert!(walking <= requested);
+    (requested, walking)
 }
 
 /// `-c -o` counts matches, `--count-matches -v` counts lines, and `--null-data` implies `-a`.
@@ -236,12 +241,12 @@ fn resolve_inputs(low: &mut LowArgs, env: &CliEnv) -> Result<Inputs, ParseError>
     Ok(Inputs { patterns, paths })
 }
 
-fn build_walk(low: &mut LowArgs, inputs: &Inputs, threads: usize) -> WalkConfig {
+fn build_walk(low: &mut LowArgs, inputs: &Inputs, threads: (usize, usize)) -> WalkConfig {
     let mut walk = std::mem::take(&mut low.walk);
     walk.paths.clone_from(&inputs.paths.paths);
     walk.search_stdin = inputs.paths.search_stdin;
     walk.strip_cwd_prefix = inputs.paths.implicit_cwd;
-    walk.threads = threads;
+    (walk.requested_threads, walk.threads) = threads;
     walk.files_only = low.mode == Mode::Files;
     walk.preopen_files = low.search.pre_command.is_none() && !walk.files_only;
     walk.globs = build_globs(low);
@@ -295,6 +300,24 @@ fn build_printer(
     printer
 }
 
+/// True when the printer reads match spans, so the worker allocates the span slab.
+fn printer_reads_spans(printer: &PrinterConfig) -> bool {
+    match printer.output_mode {
+        OutputMode::Json | OutputMode::Summary(SummaryKind::CountMatches) => true,
+        OutputMode::Summary(_) => false,
+        OutputMode::Standard => {
+            matches!(
+                printer.color_choice,
+                ColorChoice::Always | ColorChoice::Ansi
+            ) || printer.column
+                || printer.vimgrep
+                || printer.only_matching
+                || printer.stats
+                || printer.replacement.is_some()
+        }
+    }
+}
+
 fn build_search(low: &mut LowArgs, inputs: Inputs, printer: &PrinterConfig) -> SearchConfig {
     let mut search = std::mem::take(&mut low.search);
     search.patterns = inputs.patterns;
@@ -305,6 +328,8 @@ fn build_search(low: &mut LowArgs, inputs: Inputs, printer: &PrinterConfig) -> S
         OutputMode::Json => true,
         OutputMode::Summary(_) => false,
     };
+    search.summary_output = matches!(printer.output_mode, OutputMode::Summary(_));
+    search.need_spans = printer_reads_spans(printer);
     search.need_captures = !matches!(printer.output_mode, OutputMode::Summary(_))
         && printer
             .replacement

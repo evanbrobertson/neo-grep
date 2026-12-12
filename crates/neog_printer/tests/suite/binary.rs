@@ -1,12 +1,13 @@
 //! Binary files that match before their first NUL. The expected text comes from `rg 16.0.0`
 //! run on a file with `foo first`, 80,000 filler bytes, and a NUL at offset 80020.
 
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use neog_common::{
     BinaryMode, CaptureSlots, ColorChoice, ContextConfig, FileOffset, FileStats, LINE_FLAG_FINAL,
-    LineNumber, MatchLineView, MatchSpan, OutputMode, PrinterConfig, PrinterSink, SearchStats,
-    SearchTarget, SummaryKind,
+    MatchLineView, MatchSpan, OutputMode, PrinterConfig, PrinterSink, SearchStats, SearchTarget,
+    SummaryKind,
 };
 use neog_printer::{JsonPrinter, StandardPrinter, SummaryPrinter};
 
@@ -20,7 +21,7 @@ fn first_match(printer: &mut impl PrinterSink, target: &SearchTarget<'_>, out: &
     let span = must(MatchSpan::from_range(0, 3), "span");
     let view = MatchLineView {
         line,
-        line_number: Some(LineNumber(1)),
+        line_number: NonZeroU64::new(1),
         absolute_offset_bytes: FileOffset(0),
         first_span: Some(span),
         extra_spans: &[],
@@ -52,7 +53,7 @@ fn standard(config: &PrinterConfig, walked: bool, detect_late: bool) -> Vec<u8> 
         let span = must(MatchSpan::from_range(0, 3), "span");
         let view = MatchLineView {
             line: more,
-            line_number: Some(LineNumber(2)),
+            line_number: NonZeroU64::new(2),
             absolute_offset_bytes: FileOffset(80_010),
             first_span: Some(span),
             extra_spans: &[],

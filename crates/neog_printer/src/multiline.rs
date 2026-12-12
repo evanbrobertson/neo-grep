@@ -44,7 +44,7 @@ impl StandardPrinter {
     /// Prints a multi-line block in the configured shape.
     pub(crate) fn emit_multi(&mut self, meta: &Meta, view: &LineView<'_>, out: &mut Vec<u8>) {
         assert!(meta.multi, "emit_multi is for blocks");
-        assert!(self.cfg.block_output, "only block output has blocks");
+        assert!(self.block_output, "only block output has blocks");
         if view.spans.is_empty() {
             self.multi_plain(meta, view, out);
         } else if self.cfg.only_matching {

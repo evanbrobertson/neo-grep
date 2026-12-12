@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 use std::io::Cursor;
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use neog_common::{
@@ -78,7 +79,7 @@ impl PrinterSink for Recorder {
         }
         self.shown.push(Shown {
             kind: LineKind::Match,
-            number: view.line_number.map(|n| n.0),
+            number: view.line_number.map(NonZeroU64::get),
             abs: view.absolute_offset_bytes.0,
             text: view.line.to_vec(),
             spans,

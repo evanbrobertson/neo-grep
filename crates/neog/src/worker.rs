@@ -21,6 +21,8 @@ pub struct Shared<'a> {
     pub runner: SearchRunner<'a>,
     pub search: &'a SearchConfig,
     pub printer_config: &'a neog_common::PrinterConfig,
+    /// The printer every worker forks, so that they share one set of resolved settings.
+    pub printer: Printer,
     pub errors: &'a ErrorSink,
     pub external: External,
     pub output: Output,
@@ -157,10 +159,8 @@ pub struct Worker<'a, 'b, O: OutputSink> {
 impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
     pub fn new(shared: &'b Shared<'a>, sink: O) -> Self {
         let context = WorkerContext::new(shared.search, shared.runner.engine());
-        let mut printer = Printer::new(shared.printer_config, shared.search);
+        let mut printer = shared.printer.fork();
         printer.set_block_output(shared.blocks());
-        // The output writes the separator between files, since it sees every worker's files.
-        printer.take_file_separator();
         let printer = Observed::new(printer, shared.printer_config);
         Self {
             shared,

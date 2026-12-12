@@ -42,16 +42,28 @@ fn check_types(types: &TypeConfig) -> Result<(), String> {
 
 /// Runs a search and returns the exit status.
 pub fn run(parsed: ParsedArgs, errors: &ErrorSink, started: Instant) -> u8 {
-    let threads = sorted_par::requested_threads_of_process();
-    run_with(parsed, errors, started, (open_stdout(), threads))
+    run_with(parsed, errors, started, open_stdout())
 }
 
-/// [`run`] with the stdout to write and the thread count the user asked for, if any.
+/// At most this many threads search one file, where the benchmarks stop gaining.
+const FILE_THREADS_MAX: usize = 6;
+
+/// Threads that may search the one file a run names: the count asked for, which `-j 1` or
+/// `RIPGREP_THREADS=1` keeps at one. A walk of several files keeps its threads for the files.
+fn file_threads(walk: &WalkConfig) -> usize {
+    if sorted_par::names_one_file(walk) {
+        walk.requested_threads.clamp(1, FILE_THREADS_MAX)
+    } else {
+        1
+    }
+}
+
+/// [`run`] with the stdout to write.
 pub fn run_with(
     mut parsed: ParsedArgs,
     errors: &ErrorSink,
     started: Instant,
-    (stdout, threads): (StdoutWriter, Option<usize>),
+    stdout: StdoutWriter,
 ) -> u8 {
     if let Err(message) = check_types(&parsed.walk.types) {
         return fatal(errors, message);
@@ -64,20 +76,23 @@ pub fn run_with(
         template.resolve_capture_names(|name| engine.capture_name_index(name));
     }
     let parsed = parsed;
-    let runner = match SearchRunner::new(&parsed.search, &engine) {
+    let mut runner = match SearchRunner::new(&parsed.search, &engine) {
         Ok(runner) => runner,
         Err(error) => return fatal(errors, error.to_string()),
     };
+    runner.set_file_threads(file_threads(&parsed.walk));
     let external = match External::new(&parsed.search) {
         Ok(external) => external,
         Err(error) => return fatal(errors, error.to_string()),
     };
     let mut printer = Printer::new(&parsed.printer, &parsed.search);
+    // The output writes the separator between files, since it sees every worker's files.
     let separator = printer.take_file_separator();
     let shared = Shared {
         runner,
         search: &parsed.search,
         printer_config: &parsed.printer,
+        printer,
         errors,
         external,
         output: Output::new(stdout, separator),
@@ -89,9 +104,7 @@ pub fn run_with(
         files_without_match: parsed.files_without_match,
         parallel: parsed.walk.threads > 1,
     };
-    drive(&shared, &parsed.walk, threads, || {
-        StdoutSink::new(&shared.output)
-    });
+    drive(&shared, &parsed.walk, || StdoutSink::new(&shared.output));
     report_nothing_searched(&shared, &parsed.walk);
     write_footer(&shared, started);
     let outcome = Outcome {
@@ -102,12 +115,7 @@ pub fn run_with(
 }
 
 /// Searches stdin when asked, then walks the paths.
-fn drive<O: OutputSink>(
-    shared: &Shared<'_>,
-    walk: &WalkConfig,
-    threads: Option<usize>,
-    make_sink: impl Fn() -> O + Sync,
-) {
+fn drive<O: OutputSink>(shared: &Shared<'_>, walk: &WalkConfig, make_sink: impl Fn() -> O + Sync) {
     if walk.search_stdin {
         let mut worker = Worker::new(shared, make_sink());
         worker.visit(SearchTarget::stdin());
@@ -116,7 +124,7 @@ fn drive<O: OutputSink>(
     if !walks || shared.is_stopped() {
         return;
     }
-    let workers = sorted_par::workers_for(shared, walk, threads);
+    let workers = sorted_par::workers_for(shared, walk);
     if workers > 1 {
         sorted_par::run(shared, walk, workers);
         return;
@@ -160,5 +168,38 @@ fn write_footer(shared: &Shared<'_>, started: Instant) {
         shared
             .broken_pipe
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn walk(paths: &[&str], requested_threads: usize) -> WalkConfig {
+        WalkConfig {
+            paths: paths.iter().map(PathBuf::from).collect(),
+            requested_threads,
+            ..WalkConfig::default()
+        }
+    }
+
+    #[test]
+    fn one_file_gets_the_threads_that_were_asked_for() {
+        assert_eq!(file_threads(&walk(&["Cargo.toml"], 12)), FILE_THREADS_MAX);
+        assert_eq!(file_threads(&walk(&["Cargo.toml"], 4)), 4);
+        assert_eq!(
+            file_threads(&walk(&["Cargo.toml"], 1)),
+            1,
+            "-j 1 stays single"
+        );
+    }
+
+    #[test]
+    fn a_walk_keeps_its_threads_for_the_files() {
+        assert_eq!(file_threads(&walk(&["src"], 12)), 1);
+        assert_eq!(file_threads(&walk(&["Cargo.toml", "Cargo.toml"], 12)), 1);
+        assert_eq!(file_threads(&walk(&[], 12)), 1);
     }
 }

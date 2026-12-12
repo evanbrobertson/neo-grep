@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Mutex;
 
-use neog_common::limits::{CONTEXT_BUFFER_CAPACITY, OUTPUT_BUFFER_CAPACITY, PATH_SCRATCH_CAPACITY};
+use neog_common::limits::{
+    CONTEXT_BUFFER_CAPACITY, OUTPUT_BUFFER_CAPACITY, PATH_SCRATCH_CAPACITY,
+    SUMMARY_OUTPUT_BUFFER_CAPACITY, flush_bytes,
+};
 use neog_common::{
     ByteOffset, CachePadded, CaptureSlots, ErrorSink, FileStats, InterpolateContext, IoArena,
     IoArenaConfig, MatchSpan, OutputSink, PathScratch, ReplacementTemplate, SearchTarget,
@@ -53,6 +56,8 @@ fn arena_reset() -> usize {
         needs_context: true,
         needs_captures: true,
         needs_multiline: true,
+        is_summary: false,
+        needs_spans: true,
     };
     let mut arena = IoArena::new(config);
     for _ in 0..2 {
@@ -60,6 +65,10 @@ fn arena_reset() -> usize {
         arena.reset_for_next_file();
     }
     assert!(arena.output_buffer.capacity() >= OUTPUT_BUFFER_CAPACITY);
+    assert_eq!(
+        arena.flush_threshold_bytes,
+        flush_bytes(OUTPUT_BUFFER_CAPACITY)
+    );
     assert!(arena.context_ring.capacity() >= CONTEXT_BUFFER_CAPACITY);
     count_allocator_calls(|| {
         for round in 0..ITERATIONS {
@@ -288,6 +297,21 @@ fn search_standard_matches() -> usize {
     run.allocator_calls
 }
 
+/// `-c` sizes the worker for a summary: a 16 KiB output buffer and no span slab.
+fn search_count_matches() -> usize {
+    let haystack = lines_of(MATCH_LINES * 104, 104, true);
+    let parsed = parse(&["-c", "needle", "input.txt"]);
+    let arena = IoArena::new(parsed.search.io_arena_config());
+    assert_eq!(
+        arena.output_buffer.capacity(),
+        SUMMARY_OUTPUT_BUFFER_CAPACITY
+    );
+    assert_eq!(arena.match_spans.capacity(), 0);
+    let run = measure_search(&["-c", "needle", "input.txt"], &haystack, MIB);
+    assert_eq!(run.stats.matched_lines, MATCH_LINES as u64);
+    run.allocator_calls
+}
+
 fn search_json_matches() -> usize {
     let haystack = lines_of(MATCH_LINES * 104, 104, true);
     let run = measure_search(&["--json", "needle", "input.txt"], &haystack, 16 * MIB);
@@ -439,7 +463,7 @@ fn counter_sanity() -> usize {
 }
 
 /// Every budget, in the order they run.
-fn checks() -> [Check; 9] {
+fn checks() -> [Check; 10] {
     [
         Check {
             name: "IoArena::reset_for_next_file",
@@ -465,6 +489,11 @@ fn checks() -> [Check; 9] {
             name: "search 1 MiB, 10,000 matches (standard, -n)",
             max_allocations: 0,
             run: search_standard_matches,
+        },
+        Check {
+            name: "search 1 MiB, 10,000 matches (-c)",
+            max_allocations: 0,
+            run: search_count_matches,
         },
         Check {
             name: "search 1 MiB, 10,000 matches (--json)",

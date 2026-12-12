@@ -154,6 +154,11 @@ pub struct WalkConfig {
     pub search_stdin: bool,
     /// Worker threads (`-j`, `RIPGREP_THREADS`). Use `effective_threads` to read it.
     pub threads: usize,
+    /// The thread count the user, the environment, or the default asked for, before a single
+    /// file or `--sort` lowers `threads` to 1: `-j`, then `RIPGREP_THREADS`, then the machine's
+    /// parallelism up to 12. It sizes the pool of a `--sort` run and the threads that search
+    /// one large file.
+    pub requested_threads: usize,
     /// `--max-depth`.
     pub max_depth: Option<usize>,
     /// `--max-filesize`, in bytes.
@@ -193,6 +198,7 @@ impl Default for WalkConfig {
             in_files: Vec::new(),
             search_stdin: false,
             threads: 1,
+            requested_threads: 1,
             max_depth: None,
             max_filesize: None,
             follow_symlinks: false,
@@ -363,6 +369,12 @@ pub struct SearchConfig {
     pub need_line_numbers: bool,
     /// `-r` references capture groups, so the searcher must fill `CaptureSlots`.
     pub need_captures: bool,
+    /// The printer writes one short line per file: `-l`, `-c`, `--count-matches`, `-q`, or
+    /// `--files-without-match`. It sizes the output buffer.
+    pub summary_output: bool,
+    /// The printer reads match spans (colour, `-o`, `--vimgrep`, `--column`, `-r`, `--stats`,
+    /// `--json`, `--count-matches`). It decides whether the span slab is allocated up front.
+    pub need_spans: bool,
     /// Precomputed fast path.
     pub fast_path: SearchFastPath,
 }
@@ -396,6 +408,8 @@ impl Default for SearchConfig {
             pre_globs: Vec::new(),
             need_line_numbers: false,
             need_captures: false,
+            summary_output: false,
+            need_spans: false,
             fast_path: SearchFastPath::default(),
         }
     }
@@ -413,9 +427,12 @@ impl SearchConfig {
             needs_context: !self.context.is_zero() || self.passthru,
             needs_captures: self.need_captures,
             needs_multiline: self.multiline,
+            is_summary: self.summary_output,
+            needs_spans: self.need_spans || self.need_captures,
         };
         assert!(!self.passthru || config.needs_context);
         assert_eq!(config.needs_multiline, self.multiline);
+        assert!(!config.needs_captures || config.needs_spans);
         config
     }
 }
@@ -825,6 +842,7 @@ mod tests {
             direction: SortDirection::Descending,
         };
         assert_eq!(walk.effective_threads(), 1);
+        assert_eq!(walk.requested_threads, 1);
     }
 
     #[test]
@@ -837,6 +855,7 @@ mod tests {
         search.null_data = true;
         let arena = search.io_arena_config();
         assert!(arena.needs_context && arena.needs_captures && !arena.needs_multiline);
+        assert!(arena.needs_spans && !arena.is_summary);
         assert_eq!(search.line_terminator(), 0);
         search = SearchConfig {
             passthru: true,
@@ -845,6 +864,11 @@ mod tests {
         };
         assert!(search.io_arena_config().needs_context);
         assert!(search.io_arena_config().needs_multiline);
+        search = SearchConfig {
+            summary_output: true,
+            ..SearchConfig::default()
+        };
+        assert!(search.io_arena_config().is_summary);
     }
 
     #[test]

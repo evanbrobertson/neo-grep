@@ -18,6 +18,8 @@ use crate::split::SplitEnv;
 /// `Feed`, so a line slice never aliases the output buffers.
 pub(crate) struct Out<'a> {
     pub output: &'a mut Vec<u8>,
+    /// Bytes of pending output at which `maybe_flush` flushes `output`.
+    pub flush_bytes: usize,
     pub spans: &'a mut Vec<MatchSpan>,
     pub records: &'a mut Vec<LineMatchRecord>,
     pub captures: &'a mut CaptureSlots,
@@ -409,7 +411,7 @@ impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core
         if self.mode == Mode::InvertBulk {
             self.stats.bytes_printed = self.bytes_printed();
         }
-        self.stats.elapsed_nanos = started.elapsed().as_nanos();
+        self.stats.elapsed_nanos = neog_common::nanos_of(started.elapsed());
         let binary = self.st.binary_offset.get().map(FileOffset);
         self.printer
             .end_file(binary, &self.stats, &mut *self.io.output);
@@ -424,10 +426,9 @@ impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core
         self.st.flushed_bytes + self.io.output.len() as u64
     }
 
-    /// Flushes the output buffer to the sink when it is three quarters full.
+    /// Flushes the output buffer to the sink when it is three quarters of its initial capacity.
     pub fn maybe_flush(&mut self) -> Result<(), SearchError> {
-        let threshold = neog_common::limits::OUTPUT_BUFFER_CAPACITY * 3 / 4;
-        if self.io.output.len() < threshold {
+        if self.io.output.len() < self.io.flush_bytes {
             return Ok(());
         }
         self.st.flushed_bytes += self.io.output.len() as u64;

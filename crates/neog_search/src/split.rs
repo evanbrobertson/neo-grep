@@ -15,13 +15,12 @@
 //! bytes searched they report end at a sequential window.
 
 use std::fs::File;
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use memchr::{memchr, memrchr};
-use neog_common::{
-    BinaryMode, FileOffset, FileStats, LineNumber, MatchLineView, OutputSink, PrinterSink,
-};
+use neog_common::{BinaryMode, FileOffset, FileStats, MatchLineView, OutputSink, PrinterSink};
 use neog_regex::{CompiledEngine, EngineOps};
 use std::time::Instant;
 
@@ -420,8 +419,8 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
             }
             let view = MatchLineView {
                 line: &body[start..start + event.len as usize],
-                line_number: (event.number > 0)
-                    .then(|| LineNumber(lines_before + u64::from(event.number))),
+                line_number: NonZeroU64::new(lines_before + u64::from(event.number))
+                    .filter(|_| event.number > 0),
                 absolute_offset_bytes: FileOffset(piece.base + u64::from(event.start)),
                 first_span: event.has_first.then_some(event.first),
                 extra_spans: &rec.spans[spans..spans + event.span_count as usize],

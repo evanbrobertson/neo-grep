@@ -29,7 +29,7 @@ pub use counters::{Counter, TestCounters};
 pub use diagnostic::{Diagnostic, ErrorSink, PROGRAM_NAME, Severity};
 pub use luts::{ASCII_LOWER_LUT, BYTE_FREQ_RANK, JSON_ESCAPE_LUT, WORD_BYTE_LUT};
 pub use replacement::{InterpolateContext, ReplacementSegment, ReplacementTemplate};
-pub use stats::{FileStats, SearchStats};
+pub use stats::{FileStats, SearchStats, nanos_of};
 pub use traits::{OutputSink, PrinterSink};
 pub use types::{
     ByteOffset, CachePadded, FileId, FileOffset, LINE_FLAG_CONTINUATION, LINE_FLAG_FINAL,
