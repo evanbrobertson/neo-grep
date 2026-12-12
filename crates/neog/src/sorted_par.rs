@@ -13,7 +13,6 @@
 //! the oldest unsettled file is always held by a worker that can finish it.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -25,9 +24,6 @@ use neog_walk::Held;
 
 use crate::sink::{StdoutSink, lock};
 use crate::worker::{Searched, Shared, Worker};
-
-/// `rg` runs at most this many threads when `-j` does not say.
-const DEFAULT_THREADS_MAX: usize = 12;
 
 /// A file's output waits in memory until it grows this large.
 const BUFFER_LIMIT_BYTES: usize = 1024 * 1024;
@@ -378,61 +374,20 @@ impl OutputSink for BufferSink<'_, '_, '_> {
     }
 }
 
-/// The thread count from a command line and `RIPGREP_THREADS`, or `None` for the default. The
-/// parsed configuration cannot say: sorting sets it to one thread. A config file's `-j` is not
-/// seen here.
-fn requested_threads(args: impl Iterator<Item = OsString>, env: Option<OsString>) -> Option<usize> {
-    let number = |text: &str| text.trim().parse::<usize>().ok().filter(|&count| count > 0);
-    let mut found = env.and_then(|text| number(&text.to_string_lossy()));
-    let mut args = args.map(|arg| arg.to_string_lossy().into_owned());
-    while let Some(arg) = args.next() {
-        let value = if arg == "--" {
-            break;
-        } else if let Some(rest) = arg.strip_prefix("--threads") {
-            match rest.strip_prefix('=') {
-                Some(value) => Some(value.to_owned()),
-                None if rest.is_empty() => args.next(),
-                None => continue,
-            }
-        } else if arg.starts_with("--") {
-            continue;
-        } else if arg.starts_with('-') && arg.len() > 1 {
-            let Some((_, rest)) = arg.split_once('j') else {
-                continue;
-            };
-            if rest.is_empty() {
-                args.next()
-            } else {
-                Some(rest.to_owned())
-            }
-        } else {
-            continue;
-        };
-        if let Some(count) = value.as_deref().and_then(number) {
-            found = Some(count);
-        }
-    }
-    found
+/// True when the run searches one path that is not a directory.
+pub fn names_one_file(walk: &WalkConfig) -> bool {
+    walk.in_files.is_empty() && walk.paths.len() == 1 && !walk.paths[0].is_dir()
 }
 
-/// The thread count the process was started with, if it said.
-pub fn requested_threads_of_process() -> Option<usize> {
-    let env = std::env::var_os("RIPGREP_THREADS");
-    requested_threads(std::env::args_os().skip(1), env)
-}
-
-/// How many threads search a `--sort` run: 1 means the walk searches the files itself. `asked`
-/// is the thread count the user gave.
-pub fn workers_for(shared: &Shared<'_>, walk: &WalkConfig, asked: Option<usize>) -> usize {
-    let one_file = walk.in_files.is_empty() && walk.paths.len() == 1 && !walk.paths[0].is_dir();
+/// How many threads search a `--sort` run: 1 means the walk searches the files itself. The
+/// count is the one the user asked for, from `-j`, `RIPGREP_THREADS`, or a config file.
+pub fn workers_for(shared: &Shared<'_>, walk: &WalkConfig) -> usize {
     // `-q` stops at the first match, so a single thread is as fast and its errors are exact.
-    if walk.sort.field == SortField::None || shared.quiet || walk.files_only || one_file {
+    if walk.sort.field == SortField::None || shared.quiet || walk.files_only || names_one_file(walk)
+    {
         return 1;
     }
-    let available = std::thread::available_parallelism().map_or(1, usize::from);
-    asked
-        .unwrap_or_else(|| available.min(DEFAULT_THREADS_MAX))
-        .clamp(1, MAX_WORKERS)
+    walk.requested_threads.clamp(1, MAX_WORKERS)
 }
 
 /// Walks in sort order and searches the files on `workers` threads.
@@ -467,6 +422,7 @@ pub fn run(shared: &Shared<'_>, walk: &WalkConfig, workers: usize) {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::fmt::Write as _;
     use std::io::Write;
     use std::path::Path;
@@ -519,9 +475,10 @@ mod tests {
         let mut all = vec!["--sort", "path"];
         all.extend(flags);
         all.extend(["needle", &root_text, &missing]);
-        let parsed = parse_args(&args(&all), &CliEnv::default(), &errors).expect("flags parse");
+        let mut parsed = parse_args(&args(&all), &CliEnv::default(), &errors).expect("flags parse");
+        parsed.walk.requested_threads = threads;
         let stdout: crate::sink::StdoutWriter = Box::new(out.clone());
-        let code = run_with(parsed, &errors, Instant::now(), (stdout, Some(threads)));
+        let code = run_with(parsed, &errors, Instant::now(), stdout);
         (code, out.bytes(), err.bytes())
     }
 
@@ -579,23 +536,5 @@ mod tests {
             assert!(!one.1.is_empty());
         }
         std::fs::remove_dir_all(&root).ok();
-    }
-
-    #[test]
-    fn a_thread_count_comes_from_the_last_flag_or_the_environment() {
-        let asked = |list: &[&str], env: Option<&str>| {
-            requested_threads(args(list).into_iter(), env.map(OsString::from))
-        };
-        assert_eq!(asked(&["x"], None), None);
-        assert_eq!(asked(&["-j3", "x"], None), Some(3));
-        assert_eq!(asked(&["-j", "5", "x"], None), Some(5));
-        assert_eq!(asked(&["-nj2", "x"], None), Some(2));
-        assert_eq!(asked(&["--threads=7", "x"], None), Some(7));
-        assert_eq!(asked(&["--threads", "8", "x"], None), Some(8));
-        assert_eq!(asked(&["-j2", "-j1"], Some("6")), Some(1));
-        assert_eq!(asked(&["x"], Some("6")), Some(6));
-        assert_eq!(asked(&["-j0", "x"], None), None, "0 means the default");
-        assert_eq!(asked(&["--json", "x"], None), None);
-        assert_eq!(asked(&["--", "-j4"], None), None);
     }
 }

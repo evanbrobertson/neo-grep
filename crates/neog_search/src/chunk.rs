@@ -11,7 +11,7 @@
 use std::fs::File;
 
 use memchr::memchr;
-use neog_common::limits::{MAX_LINE_BYTES, READ_CHUNK_BYTES};
+use neog_common::limits::{MAX_LINE_BYTES, OUTPUT_BUFFER_CAPACITY, READ_CHUNK_BYTES, flush_bytes};
 use neog_common::{
     BinaryMode, ByteOffset, CaptureSlots, FileStats, LineMatchRecord, MatchBatchView,
     MatchLineView, MatchSpan, OutputSink, PrinterSink, SearchTarget,
@@ -94,7 +94,7 @@ impl PrinterSink for Recorder {
             start: to_u32(usize::try_from(view.absolute_offset_bytes.0).unwrap_or(usize::MAX)),
             len: to_u32(view.line.len()),
             number: view.line_number.map_or(0, |number| {
-                to_u32(usize::try_from(number.0).unwrap_or(usize::MAX))
+                to_u32(usize::try_from(number.get()).unwrap_or(usize::MAX))
             }),
             spans: to_u32(rec.spans.len()),
             span_count: to_u32(view.extra_spans.len()),
@@ -365,6 +365,7 @@ impl<E: EngineOps + Sync> Job<'_, E> {
         let body = &piece.buf[piece.skip..piece.skip + piece.len];
         let out = Out {
             output,
+            flush_bytes: flush_bytes(OUTPUT_BUFFER_CAPACITY),
             spans,
             records,
             captures,

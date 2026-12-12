@@ -92,6 +92,33 @@ fn line_number_need_follows_the_printer() {
 }
 
 #[test]
+fn the_arena_is_sized_by_the_output_mode() {
+    let arena = |args: &[&str]| {
+        let mut all = args.to_vec();
+        all.push("x");
+        parse(&all).search.io_arena_config()
+    };
+    for flags in [&["-l"][..], &["-c"], &["-q"], &["--files-without-match"]] {
+        let config = arena(flags);
+        assert!(config.is_summary && !config.needs_spans, "{flags:?}");
+    }
+    assert!(arena(&["--count-matches"]).needs_spans);
+    for flags in [
+        &["--json"][..],
+        &["-o"],
+        &["--vimgrep"],
+        &["--column"],
+        &["--color=always"],
+    ] {
+        let config = arena(flags);
+        assert!(!config.is_summary && config.needs_spans, "{flags:?}");
+    }
+    assert!(arena(&["-r", "<$1>"]).needs_spans);
+    let plain = arena(&["-n"]);
+    assert!(!plain.is_summary && !plain.needs_spans);
+}
+
+#[test]
 fn replacement_needs_captures_only_when_it_uses_them() {
     let parsed = parse(&["-r", "$1-$name", "x"]);
     assert!(parsed.search.need_captures && parsed.printer.replacement.is_some());

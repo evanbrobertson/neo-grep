@@ -4,6 +4,8 @@
 //! and formatted on the first line that prints, so a file with no match costs nothing.
 
 use std::io::Write;
+use std::num::NonZeroU64;
+use std::sync::Arc;
 use std::time::Instant;
 
 use neog_common::limits::MATCH_SPAN_SLAB_CAPACITY;
@@ -53,7 +55,13 @@ impl FileState {
 /// The standard printer.
 #[derive(Debug)]
 pub struct StandardPrinter {
-    pub(crate) cfg: Settings,
+    /// Shared by every worker's printer; nothing here changes after construction.
+    pub(crate) cfg: Arc<Settings>,
+    /// Every matching block prints line by line, as `rg` does under `-U` for a pattern that
+    /// can span lines or holds an anchor. Set by `set_block_output`.
+    pub(crate) block_output: bool,
+    /// This printer writes the separator between files, until `take_file_separator`.
+    writes_separator: bool,
     pub(crate) path: PathState,
     pub(crate) lineno: LineNumberFormatter,
     pub(crate) repl: ReplScratch,
@@ -79,7 +87,22 @@ impl StandardPrinter {
     /// Builds a printer. `context` says whether `-A`, `-B`, or `-C` is active, which adds the
     /// separator between files.
     pub fn new(config: &PrinterConfig, context: &ContextConfig) -> Self {
-        let cfg = Settings::new(config, context);
+        Self::with_settings(Arc::new(Settings::new(config, context)))
+    }
+
+    /// A printer for another worker. It shares the settings of this one and starts with no
+    /// file state, so it prints what a printer from `new` prints, but for a separator already
+    /// taken and a block output already set.
+    #[must_use]
+    pub fn fork(&self) -> Self {
+        let mut forked = Self::with_settings(Arc::clone(&self.cfg));
+        forked.block_output = self.block_output;
+        forked.writes_separator = self.writes_separator;
+        forked.started = self.started;
+        forked
+    }
+
+    fn with_settings(cfg: Arc<Settings>) -> Self {
         assert!(!cfg.term.bytes.is_empty(), "a line has a terminator");
         assert!(cfg.link.is_none() || cfg.color, "hyperlinks need colour");
         assert!(cfg.field_match.len() < 1 << 16 && cfg.field_context.len() < 1 << 16);
@@ -95,7 +118,9 @@ impl StandardPrinter {
             repl,
             path: PathState::new(),
             lineno: LineNumberFormatter::new(),
-            file: FileState::new(config.binary_mode),
+            file: FileState::new(cfg.binary_mode),
+            writes_separator: cfg.file_separator.is_some(),
+            block_output: false,
             cfg,
             path_free: false,
             ever_written: false,
@@ -108,8 +133,7 @@ impl StandardPrinter {
     /// when the pattern can match a line terminator or holds an anchor, even a block of one line:
     /// a replacement is split into lines, and `-o` skips empty matches.
     pub fn set_block_output(&mut self, on: bool) {
-        self.cfg.block_output = on;
-        assert_eq!(self.cfg.block_output, on);
+        self.block_output = on;
     }
 
     /// Sets the instant that `--stats` measures "seconds total" from.
@@ -121,10 +145,13 @@ impl StandardPrinter {
     /// with its line terminator. A caller that merges the output of several printers writes it
     /// once, between the outputs of two files, in the order the files reach the output.
     pub fn take_file_separator(&mut self) -> Option<Vec<u8>> {
-        let mut separator = self.cfg.file_separator.take()?;
+        if !self.writes_separator {
+            return None;
+        }
+        self.writes_separator = false;
+        let mut separator = self.cfg.file_separator.clone()?;
         separator.extend_from_slice(self.cfg.term.bytes);
         assert!(!separator.is_empty(), "a separator ends with a terminator");
-        assert!(self.cfg.file_separator.is_none());
         Some(separator)
     }
 
@@ -176,7 +203,12 @@ impl StandardPrinter {
         }
         self.file.written = true;
         self.ensure_path_ready();
-        if let Some(separator) = &self.cfg.file_separator {
+        if let Some(separator) = self
+            .cfg
+            .file_separator
+            .as_ref()
+            .filter(|_| self.writes_separator)
+        {
             if self.ever_written {
                 out.extend_from_slice(separator);
                 out.extend_from_slice(self.cfg.term.bytes);
@@ -321,7 +353,7 @@ impl StandardPrinter {
     fn write_plain(&mut self, view: &MatchLineView<'_>, out: &mut Vec<u8>) -> bool {
         let number = match (self.cfg.line_number, view.line_number) {
             (false, _) => None,
-            (true, Some(number)) => Some(number.0),
+            (true, Some(number)) => Some(number.get()),
             (true, None) => return false,
         };
         let ready = self.cfg.plain_body
@@ -356,14 +388,10 @@ impl StandardPrinter {
             view.span_count() <= view.line.len() + 1,
             "at most one match per position"
         );
-        assert!(
-            view.line_number.is_none_or(|number| number.0 >= 1),
-            "line numbers are one-based"
-        );
         let item = Item {
             context: false,
             line: view.line,
-            number: self.line_number_of(view.line_number.map(|number| number.0)),
+            number: self.line_number_of(view.line_number.map(NonZeroU64::get)),
             offset: view.absolute_offset_bytes.0,
             spans: SpanList::new(view.first_span, view.extra_spans),
             caps_base: 0,
@@ -412,7 +440,7 @@ impl StandardPrinter {
                 offset: record.absolute_offset_bytes.0,
                 spans: SpanList::from_slice(spans),
                 caps_base: usize::try_from(record.submatch_start_index).unwrap_or(0),
-                multi: !context && self.cfg.block_output,
+                multi: !context && self.block_output,
             };
             self.emit(&item, batch.captures, out);
         }
@@ -563,7 +591,7 @@ impl PrinterSink for StandardPrinter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use neog_common::{ByteOffset, ColorChoice, LineNumber, MatchSpan, ReplacementTemplate};
+    use neog_common::{ByteOffset, ColorChoice, MatchSpan, ReplacementTemplate};
     use std::path::Path;
 
     /// The addresses and capacities of every buffer a printer owns.
@@ -611,7 +639,7 @@ mod tests {
             for number in 1..=500_u64 {
                 let view = MatchLineView {
                     line: b"baz foo foo\n",
-                    line_number: Some(LineNumber(number)),
+                    line_number: NonZeroU64::new(number),
                     absolute_offset_bytes: FileOffset(number * 12),
                     first_span: Some(spans[0]),
                     extra_spans: &spans[1..],

@@ -5,6 +5,7 @@
 //! `/usr/bin/rg` in `tests/fixtures`. A normal run only reads them.
 
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -397,7 +398,7 @@ fn emit_matches<P: PrinterSink>(
         let spans = must(record.spans_of(&planned.spans), "spans in slab");
         let view = MatchLineView {
             line,
-            line_number: (record.line_number.0 != 0).then_some(record.line_number),
+            line_number: NonZeroU64::new(record.line_number.0),
             absolute_offset_bytes: record.absolute_offset_bytes,
             first_span: spans.first().copied(),
             extra_spans: spans.get(1..).unwrap_or(&[]),

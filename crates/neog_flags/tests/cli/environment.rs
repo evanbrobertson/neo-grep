@@ -129,6 +129,33 @@ fn thread_count_comes_from_the_flag_then_the_variable_then_the_machine() {
 }
 
 #[test]
+fn the_requested_count_survives_sorting_and_a_single_file() {
+    let requested = |env: &CliEnv, args: &[&str]| {
+        let parsed = parse_in(args, env);
+        (parsed.walk.requested_threads, parsed.walk.threads)
+    };
+    let env = |value: Option<&str>, cores: usize| CliEnv {
+        ripgrep_threads: value.map(str::to_owned),
+        available_parallelism: cores,
+        ..piped()
+    };
+    assert_eq!(requested(&env(None, 64), &["x", "src"]), (12, 12));
+    assert_eq!(requested(&env(None, 4), &["x", "Cargo.toml"]), (4, 1));
+    assert_eq!(
+        requested(&env(Some("3"), 8), &["--sort", "path", "x"]),
+        (3, 1)
+    );
+    assert_eq!(
+        requested(&env(Some("3"), 8), &["-j1", "x", "Cargo.toml"]),
+        (1, 1)
+    );
+    assert_eq!(
+        requested(&env(None, 8), &["-j", "1000", "x", "Cargo.toml"]),
+        (256, 1)
+    );
+}
+
+#[test]
 fn a_bad_thread_variable_is_an_error() {
     for bad in ["abc", "-1", "", " 3", "3x"] {
         let env = CliEnv {

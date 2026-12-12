@@ -180,7 +180,7 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
     ) -> Result<(), SearchError> {
         let view = MatchLineView {
             line: haystack,
-            line_number: line.number.map(LineNumber),
+            line_number: line.number.and_then(NonZeroU64::new),
             absolute_offset_bytes: FileOffset(line.abs),
             first_span: first,
             extra_spans: self.io.spans.as_slice(),

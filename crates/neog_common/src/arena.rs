@@ -9,6 +9,7 @@ use std::path::Path;
 use crate::limits::{
     CONTEXT_BUFFER_CAPACITY, LINE_RECORD_SLAB_CAPACITY, MATCH_SPAN_SLAB_CAPACITY,
     OUTPUT_BUFFER_CAPACITY, PATH_SCRATCH_CAPACITY, READ_CHUNK_BYTES, RETAIN_BUFFER_CAP_BYTES,
+    SUMMARY_OUTPUT_BUFFER_CAPACITY, flush_bytes,
 };
 use crate::types::{LineMatchRecord, MatchSpan};
 
@@ -87,6 +88,12 @@ pub struct IoArenaConfig {
     pub needs_captures: bool,
     /// `-U` is active.
     pub needs_multiline: bool,
+    /// `-l`, `-c`, `--count-matches`, `-q`, or `--files-without-match`: a file writes a line
+    /// or two, so the output buffer is small.
+    pub is_summary: bool,
+    /// The printer reads match spans: colour, `-o`, `--vimgrep`, `--column`, `-r`, `--stats`,
+    /// `--json`, or `--count-matches`. Without it the span slab is not allocated up front.
+    pub needs_spans: bool,
 }
 
 /// Capacities an arena returns to between files.
@@ -107,7 +114,11 @@ impl InitialCapacities {
         Self {
             read_buffer: READ_CHUNK_BYTES,
             transcode_buffer: 0,
-            match_spans: MATCH_SPAN_SLAB_CAPACITY,
+            match_spans: if config.needs_spans || config.needs_captures {
+                MATCH_SPAN_SLAB_CAPACITY
+            } else {
+                0
+            },
             line_records: if needs_records {
                 LINE_RECORD_SLAB_CAPACITY
             } else {
@@ -123,7 +134,11 @@ impl InitialCapacities {
             } else {
                 0
             },
-            output_buffer: OUTPUT_BUFFER_CAPACITY,
+            output_buffer: if config.is_summary {
+                SUMMARY_OUTPUT_BUFFER_CAPACITY
+            } else {
+                OUTPUT_BUFFER_CAPACITY
+            },
         }
     }
 }
@@ -146,6 +161,10 @@ pub struct IoArena {
     pub context_ring: Vec<u8>,
     /// Formatted output waiting to be flushed.
     pub output_buffer: Vec<u8>,
+    /// Bytes of pending output at which the search flushes `output_buffer`. Fixed at
+    /// three quarters of its initial capacity, so a search that writes less than a quarter
+    /// of that between flush checks never grows the buffer.
+    pub flush_threshold_bytes: usize,
     initial: InitialCapacities,
 }
 
@@ -154,7 +173,8 @@ impl IoArena {
     pub fn new(config: IoArenaConfig) -> Self {
         let initial = InitialCapacities::for_config(config);
         assert!(initial.read_buffer >= READ_CHUNK_BYTES);
-        assert!(initial.output_buffer >= OUTPUT_BUFFER_CAPACITY);
+        assert!(initial.output_buffer >= SUMMARY_OUTPUT_BUFFER_CAPACITY);
+        assert!(initial.output_buffer <= OUTPUT_BUFFER_CAPACITY);
         Self {
             read_buffer: vec![0; initial.read_buffer],
             transcode_buffer: Vec::with_capacity(initial.transcode_buffer),
@@ -166,6 +186,7 @@ impl IoArena {
             },
             context_ring: Vec::with_capacity(initial.context_ring),
             output_buffer: Vec::with_capacity(initial.output_buffer),
+            flush_threshold_bytes: flush_bytes(initial.output_buffer),
             initial,
         }
     }
@@ -376,14 +397,36 @@ mod tests {
     fn arena_preallocates_what_the_config_asks_for() {
         let plain = IoArena::new(IoArenaConfig::default());
         assert_eq!(plain.read_buffer.len(), READ_CHUNK_BYTES);
-        assert!(plain.match_spans.capacity() >= MATCH_SPAN_SLAB_CAPACITY);
+        assert_eq!(plain.match_spans.capacity(), 0);
         assert!(plain.output_buffer.capacity() >= OUTPUT_BUFFER_CAPACITY);
+        assert_eq!(
+            plain.flush_threshold_bytes,
+            flush_bytes(OUTPUT_BUFFER_CAPACITY)
+        );
+        let spans = IoArena::new(IoArenaConfig {
+            needs_spans: true,
+            ..IoArenaConfig::default()
+        });
+        assert!(spans.match_spans.capacity() >= MATCH_SPAN_SLAB_CAPACITY);
+        let summary = IoArena::new(IoArenaConfig {
+            is_summary: true,
+            ..IoArenaConfig::default()
+        });
+        assert_eq!(
+            summary.output_buffer.capacity(),
+            SUMMARY_OUTPUT_BUFFER_CAPACITY
+        );
+        assert_eq!(
+            summary.flush_threshold_bytes,
+            flush_bytes(SUMMARY_OUTPUT_BUFFER_CAPACITY)
+        );
         assert_eq!(plain.context_ring.capacity(), 0);
         assert_eq!(plain.line_records.capacity(), 0);
         let full = IoArena::new(IoArenaConfig {
             needs_context: true,
             needs_captures: true,
             needs_multiline: true,
+            ..IoArenaConfig::default()
         });
         assert!(full.context_ring.capacity() >= CONTEXT_BUFFER_CAPACITY);
         assert!(full.line_records.capacity() >= LINE_RECORD_SLAB_CAPACITY);

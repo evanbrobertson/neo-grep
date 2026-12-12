@@ -4,6 +4,7 @@
 //! `context` messages, then an `end` message. The run ends with a `summary` message. The keys
 //! come in the order `rg` writes them.
 
+use std::num::NonZeroU64;
 use std::time::Instant;
 
 use neog_common::{
@@ -63,7 +64,12 @@ impl JsonPrinter {
     /// A printer for `config`. Only the replacement template matters; JSON ignores colour,
     /// headings, and every other presentation flag.
     pub fn new(config: &PrinterConfig) -> Self {
-        let replacing = config.replacement.is_some();
+        let template = config.replacement.clone().map(std::sync::Arc::new);
+        Self::with_template(template, if config.null_data { 0 } else { b'\n' })
+    }
+
+    fn with_template(template: Option<std::sync::Arc<ReplacementTemplate>>, term: u8) -> Self {
+        let replacing = template.is_some();
         let scratch = Vec::with_capacity(if replacing { 4096 } else { 0 });
         assert!(
             !replacing || scratch.capacity() >= 4096,
@@ -74,16 +80,24 @@ impl JsonPrinter {
             "no scratch without -r"
         );
         Self {
-            template: config.replacement.clone().map(std::sync::Arc::new),
+            template,
             escaper: JsonEscaper::new(),
             path: PathState::new(),
             lineno: LineNumberFormatter::new(),
             replacement: scratch,
-            term: if config.null_data { 0 } else { b'\n' },
+            term,
             file: JsonFile::default(),
             bytes_printed: 0,
             started: Instant::now(),
         }
+    }
+
+    /// A printer for another worker, with the replacement template of this one.
+    #[must_use]
+    pub fn fork(&self) -> Self {
+        let mut forked = Self::with_template(self.template.clone(), self.term);
+        forked.started = self.started;
+        forked
     }
 
     /// Sets the instant that the `summary` message measures `elapsed_total` from.
@@ -198,10 +212,6 @@ impl JsonPrinter {
 
     fn match_line(&mut self, view: &MatchLineView<'_>, caps: &CaptureSlots, out: &mut Vec<u8>) {
         assert!(
-            view.line_number.is_none_or(|number| number.0 >= 1),
-            "line numbers are one-based"
-        );
-        assert!(
             view.span_count() <= view.line.len() + 1,
             "at most one match per position"
         );
@@ -209,7 +219,7 @@ impl JsonPrinter {
         let item = Item {
             context: false,
             line: view.line,
-            number: view.line_number.map(|number| number.0),
+            number: view.line_number.map(NonZeroU64::get),
             offset: view.absolute_offset_bytes.0,
             spans: SpanList::new(view.first_span, view.extra_spans),
             caps_base: 0,

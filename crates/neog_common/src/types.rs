@@ -3,6 +3,7 @@
 //! Every type here has a compile-time `size_of`, `align_of`, and `Copy` lock. A layout change
 //! is a contract change and must fail the build before it fails a benchmark.
 
+use std::num::NonZeroU64;
 use std::ops::{Deref, DerefMut};
 
 use crate::arena::CaptureSlots;
@@ -186,8 +187,8 @@ impl MatchSpan {
 pub struct MatchLineView<'a> {
     /// The line including its terminator, if it has one.
     pub line: &'a [u8],
-    /// Line number, or `None` when line numbers are not needed.
-    pub line_number: Option<LineNumber>,
+    /// One-based line number, or `None` when line numbers are not needed.
+    pub line_number: Option<NonZeroU64>,
     /// Offset of `line[0]` from the start of the file.
     pub absolute_offset_bytes: FileOffset,
     /// `None` for lines with no span (`-v`). `Some` avoids any slab write for 1-match lines,
@@ -283,6 +284,8 @@ const _: () = assert!(std::mem::align_of::<FileId>() == 4);
 const _: () = assert!(std::mem::size_of::<PatternId>() == 2);
 const _: () = assert!(std::mem::align_of::<PatternId>() == 2);
 const _: () = assert!(std::mem::size_of::<LineKind>() == 1);
+const _: () = assert!(std::mem::size_of::<Option<NonZeroU64>>() == 8);
+const _: () = assert!(std::mem::size_of::<MatchLineView<'_>>() <= 64);
 const _: () = assert!(std::mem::size_of::<CachePadded<u8>>() == 128);
 const _: () = assert!(std::mem::align_of::<CachePadded<u8>>() == 128);
 const _: () = assert!(std::mem::size_of::<CachePadded<[u8; 129]>>() == 256);
@@ -353,7 +356,7 @@ mod tests {
         let extra = [span(4, 6), span(8, 9)];
         let view = MatchLineView {
             line: b"abc def ghi\n",
-            line_number: Some(LineNumber(3)),
+            line_number: NonZeroU64::new(3),
             absolute_offset_bytes: FileOffset(0),
             first_span: Some(span(0, 3)),
             extra_spans: &extra,

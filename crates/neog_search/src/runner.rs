@@ -278,10 +278,12 @@ where
         capture_slots,
         context_ring,
         output_buffer,
+        flush_threshold_bytes,
         ..
     } = io;
     let out = Out {
         output: output_buffer,
+        flush_bytes: *flush_threshold_bytes,
         spans: match_spans,
         records: line_records,
         captures: capture_slots,

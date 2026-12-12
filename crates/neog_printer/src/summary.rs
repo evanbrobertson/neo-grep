@@ -3,6 +3,7 @@
 //! It never sees a line. It reads the counters the searcher keeps and writes one entry per
 //! file in `end_file`.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use neog_common::{
@@ -17,7 +18,7 @@ use crate::settings::Settings;
 /// The summary printer.
 #[derive(Debug)]
 pub struct SummaryPrinter {
-    cfg: Settings,
+    cfg: Arc<Settings>,
     kind: SummaryKind,
     path: PathState,
     mode: BinaryMode,
@@ -33,11 +34,26 @@ impl SummaryPrinter {
             "JSON output is not a summary"
         );
         assert!(!matches!(kind, SummaryKind::Quiet) || config.output_mode != OutputMode::Json);
+        Self::with_settings(
+            Arc::new(Settings::new(config, &ContextConfig::default())),
+            kind,
+        )
+    }
+
+    /// A printer for another worker. It shares the settings of this one.
+    #[must_use]
+    pub fn fork(&self) -> Self {
+        let mut forked = Self::with_settings(Arc::clone(&self.cfg), self.kind);
+        forked.started = self.started;
+        forked
+    }
+
+    fn with_settings(cfg: Arc<Settings>, kind: SummaryKind) -> Self {
         Self {
-            cfg: Settings::new(config, &ContextConfig::default()),
+            mode: cfg.binary_mode,
+            cfg,
             kind,
             path: PathState::new(),
-            mode: config.binary_mode,
             link_ok: None,
             started: Instant::now(),
         }

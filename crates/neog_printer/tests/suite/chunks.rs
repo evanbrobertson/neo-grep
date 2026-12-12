@@ -1,12 +1,13 @@
 //! A line with more matches than one call carries arrives in chunks. Printing it in chunks
 //! must give the same bytes as printing it in one call.
 
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use neog_common::limits::MATCH_SPAN_SLAB_CAPACITY;
 use neog_common::{
     CaptureSlots, ColorChoice, ContextConfig, FileOffset, FileStats, LINE_FLAG_CONTINUATION,
-    LINE_FLAG_FINAL, LineNumber, MatchLineView, MatchSpan, OutputMode, PrinterConfig, PrinterSink,
+    LINE_FLAG_FINAL, MatchLineView, MatchSpan, OutputMode, PrinterConfig, PrinterSink,
     ReplacementTemplate, SearchTarget,
 };
 use neog_printer::{JsonPrinter, StandardPrinter};
@@ -45,7 +46,7 @@ fn drive<P: PrinterSink>(printer: &mut P, sizes: &[usize]) -> Vec<u8> {
             | if index > 0 { LINE_FLAG_CONTINUATION } else { 0 };
         let view = MatchLineView {
             line: &line,
-            line_number: Some(LineNumber(7)),
+            line_number: NonZeroU64::new(7),
             absolute_offset_bytes: FileOffset(100),
             first_span: chunk.first().copied(),
             extra_spans: chunk.get(1..).unwrap_or(&[]),
@@ -177,7 +178,7 @@ fn a_line_without_flags_is_a_whole_line() {
     printer.begin_file(&SearchTarget::explicit(Path::new("a")), &mut out);
     let view = MatchLineView {
         line: b"foo\n",
-        line_number: Some(LineNumber(1)),
+        line_number: NonZeroU64::new(1),
         absolute_offset_bytes: FileOffset(0),
         first_span: None,
         extra_spans: &[],

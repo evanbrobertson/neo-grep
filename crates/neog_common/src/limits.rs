@@ -36,8 +36,21 @@ pub const LINE_RECORD_SLAB_CAPACITY: usize = 2_048;
 /// Bytes in the contiguous before-context buffer (64 KiB).
 pub const CONTEXT_BUFFER_CAPACITY: usize = 64 * 1024;
 
-/// Bytes in the per-worker output buffer (1 MiB).
+/// Bytes in a worker's output buffer for line output (1 MiB). The search flushes it at three
+/// quarters (`flush_bytes`), so it never grows. Smaller buffers cost one `write` per 48 KiB (64
+/// KiB buffer) or 192 KiB (256 KiB buffer) on a walk with tens of megabytes of output, and a
+/// 125 MB walk ran 6% to 25% slower; the pages of an unused buffer are never touched.
 pub const OUTPUT_BUFFER_CAPACITY: usize = 1024 * 1024;
+
+/// Bytes in a worker's output buffer for `-l`, `-c`, `--count-matches`, `-q`, and
+/// `--files-without-match`, which write about one short line per file (16 KiB).
+pub const SUMMARY_OUTPUT_BUFFER_CAPACITY: usize = 16 * 1024;
+
+/// Bytes of pending output at which a worker flushes a buffer of `capacity_bytes`: three
+/// quarters, so one more line or batch fits without growing the buffer.
+pub const fn flush_bytes(capacity_bytes: usize) -> usize {
+    capacity_bytes / 4 * 3
+}
 
 /// Bytes pre-allocated for the walker's path scratch (4 KiB).
 pub const PATH_SCRATCH_CAPACITY: usize = 4 * 1024;
@@ -72,7 +85,9 @@ const _: () = assert!(MATCH_SPAN_SLAB_CAPACITY * 8 == 64 * 1024);
 const _: () = assert!(LINE_RECORD_SLAB_CAPACITY * 32 == 64 * 1024);
 const _: () = assert!(CONTEXT_BUFFER_CAPACITY <= RETAIN_BUFFER_CAP_BYTES);
 const _: () = assert!(OUTPUT_BUFFER_CAPACITY >= 2 * READ_CHUNK_BYTES);
+const _: () = assert!(SUMMARY_OUTPUT_BUFFER_CAPACITY < OUTPUT_BUFFER_CAPACITY);
 const _: () = assert!(OUTPUT_BUFFER_CAPACITY.is_multiple_of(4));
+const _: () = assert!(SUMMARY_OUTPUT_BUFFER_CAPACITY.is_multiple_of(4));
 const _: () = assert!(PATH_SCRATCH_CAPACITY >= 256);
 const _: () = assert!(MAX_DFA_CACHE_BYTES >= 1024 * 1024);
 const _: () = assert!(MAX_WALK_DEPTH > 0);
@@ -90,6 +105,7 @@ mod tests {
         assert_eq!(SCAN_SUBWINDOW_BYTES, 32_768);
         assert_eq!(BINARY_SNIFF_WINDOW_BYTES, 65_536);
         assert_eq!(OUTPUT_BUFFER_CAPACITY, 1_048_576);
+        assert_eq!(SUMMARY_OUTPUT_BUFFER_CAPACITY, 16_384);
         assert_eq!(MAX_LINE_BYTES, 268_435_456);
         assert_eq!(MAX_MULTILINE_FILE_BYTES, 1_073_741_824);
         assert_eq!(MAX_WORKERS, 256);
@@ -98,8 +114,9 @@ mod tests {
 
     #[test]
     fn flush_threshold_is_three_quarters() {
-        let threshold_bytes = OUTPUT_BUFFER_CAPACITY * 3 / 4;
+        let threshold_bytes = flush_bytes(OUTPUT_BUFFER_CAPACITY);
         assert_eq!(threshold_bytes, 786_432);
+        assert_eq!(flush_bytes(SUMMARY_OUTPUT_BUFFER_CAPACITY), 12_288);
         assert!(threshold_bytes < OUTPUT_BUFFER_CAPACITY);
     }
 }

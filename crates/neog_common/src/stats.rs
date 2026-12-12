@@ -2,20 +2,30 @@
 
 use std::time::Duration;
 
-const NANOS_PER_SECOND: u128 = 1_000_000_000;
+const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
-/// Converts nanoseconds to a `Duration`, saturating at the largest representable value.
-fn duration_from_nanos(elapsed_nanos: u128) -> Duration {
-    let seconds = u64::try_from(elapsed_nanos / NANOS_PER_SECOND).unwrap_or(u64::MAX);
-    let sub_nanos = u32::try_from(elapsed_nanos % NANOS_PER_SECOND).unwrap_or(0);
-    Duration::new(seconds, sub_nanos)
+/// Converts nanoseconds to a `Duration`.
+fn duration_from_nanos(elapsed_nanos: u64) -> Duration {
+    Duration::new(
+        elapsed_nanos / NANOS_PER_SECOND,
+        u32::try_from(elapsed_nanos % NANOS_PER_SECOND).unwrap_or(0),
+    )
 }
+
+/// `elapsed` in nanoseconds, saturating at `u64::MAX` (about 584 years).
+pub fn nanos_of(elapsed: Duration) -> u64 {
+    u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX)
+}
+
+const _: () = assert!(std::mem::align_of::<FileStats>() <= 8);
+const _: () = assert!(std::mem::size_of::<FileStats>() <= 72);
+const _: () = assert!(std::mem::size_of::<SearchStats>() <= 56);
 
 /// Counters for one file. A worker fills one and hands it to `PrinterSink::end_file`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FileStats {
     /// Time spent searching this file.
-    pub elapsed_nanos: u128,
+    pub elapsed_nanos: u64,
     /// 1 once the file was searched, else 0.
     pub searches: u64,
     /// 1 when the file had a match, else 0.
@@ -84,7 +94,7 @@ impl FileStats {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SearchStats {
     /// Time spent searching, summed over files.
-    pub elapsed_nanos: u128,
+    pub elapsed_nanos: u64,
     /// Files searched.
     pub searches: u64,
     /// Files with at least one match.
@@ -210,7 +220,8 @@ mod tests {
             ..SearchStats::default()
         });
         assert_eq!(total.matches, u64::MAX);
-        assert_eq!(duration_from_nanos(u128::MAX).as_secs(), u64::MAX);
+        assert_eq!(nanos_of(Duration::MAX), u64::MAX);
+        assert_eq!(duration_from_nanos(u64::MAX).as_secs(), 18_446_744_073);
     }
 
     #[test]

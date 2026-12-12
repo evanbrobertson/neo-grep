@@ -35,6 +35,14 @@ fn config_arguments_go_before_the_command_line() {
 }
 
 #[test]
+fn a_thread_count_in_the_file_is_the_requested_count_even_when_sorting() {
+    let parsed = parse_with_config(b"-j1\n", &["--sort", "path", "x", "src"]);
+    assert_eq!((parsed.walk.requested_threads, parsed.walk.threads), (1, 1));
+    let parsed = parse_with_config(b"-j3\n", &["--sort", "path", "x", "src"]);
+    assert_eq!((parsed.walk.requested_threads, parsed.walk.threads), (3, 1));
+}
+
+#[test]
 fn comments_blanks_and_padding_are_ignored() {
     let contents = b"# a comment\n\n   \n  --hidden  \r\n\t# indented\n-g\n*.rs\n";
     let parsed = parse_with_config(contents, &["x", "src"]);

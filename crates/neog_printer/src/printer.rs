@@ -5,6 +5,7 @@
 //! sit on a hot path and only needs "the printer this configuration asks for".
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Instant;
 
 use neog_common::{
@@ -51,6 +52,17 @@ impl Printer {
             "the variant follows the output mode"
         );
         built
+    }
+
+    /// A printer for another worker. It shares the settings of this one and starts with no
+    /// file state, and it inherits a separator taken and a block output set.
+    #[must_use]
+    pub fn fork(&self) -> Self {
+        match self {
+            Self::Standard(printer) => Self::Standard(Box::new(printer.fork())),
+            Self::Summary(printer) => Self::Summary(Box::new(printer.fork())),
+            Self::Json(printer) => Self::Json(Box::new(printer.fork())),
+        }
     }
 
     /// Hands the separator between files to the caller, so that several printers can share one
@@ -186,7 +198,7 @@ impl PrinterSink for Printer {
 /// Prints one path per line for `--files`, with the path colour and hyperlink.
 #[derive(Debug)]
 pub struct FilesPrinter {
-    cfg: Settings,
+    cfg: Arc<Settings>,
     path: PathState,
 }
 
@@ -194,7 +206,10 @@ impl FilesPrinter {
     /// A printer for `config`. Only colour, hyperlinks, `--path-separator`, and `-0` matter.
     pub fn new(config: &PrinterConfig) -> Self {
         Self {
-            cfg: Settings::new(config, &neog_common::ContextConfig::default()),
+            cfg: Arc::new(Settings::new(
+                config,
+                &neog_common::ContextConfig::default(),
+            )),
             path: PathState::new(),
         }
     }
@@ -243,6 +258,24 @@ mod tests {
         let printer = Printer::new(&config, &search);
         assert!(matches!(printer, Printer::Summary(_)));
         assert!(!printer.stop_after_binary_match());
+    }
+
+    #[test]
+    fn a_fork_inherits_the_taken_separator_and_prints_like_its_source() {
+        let search = SearchConfig {
+            context: neog_common::ContextConfig {
+                before: 0,
+                after: 1,
+            },
+            ..SearchConfig::default()
+        };
+        let source = Printer::new(&PrinterConfig::default(), &search);
+        let mut before = source.fork();
+        assert_eq!(before.take_file_separator(), Some(b"--\n".to_vec()));
+        let mut taken = Printer::new(&PrinterConfig::default(), &search);
+        taken.take_file_separator();
+        assert_eq!(taken.fork().take_file_separator(), None);
+        assert_eq!(source.fork().take_file_separator(), Some(b"--\n".to_vec()));
     }
 
     #[test]
