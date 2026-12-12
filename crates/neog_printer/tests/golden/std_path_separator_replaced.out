@@ -1,0 +1,4 @@
+dir#a.txt:1:foo bar
+dir#a.txt:2:baz foo foo
+dir#a.txt:4:foo end
+b.txt:2:foo two

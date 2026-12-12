@@ -23,6 +23,8 @@ enum HyperState {
 pub struct PathState {
     raw: Vec<u8>,
     prefix: Vec<u8>,
+    /// The formatted path followed by a field separator, for lines that print both together.
+    joined: Vec<u8>,
     hyper: Vec<u8>,
     present: bool,
     prefix_ready: bool,
@@ -36,11 +38,12 @@ impl Default for PathState {
 }
 
 impl PathState {
-    /// Allocates the two 4 KiB buffers.
+    /// Allocates the three 4 KiB buffers.
     pub fn new() -> Self {
         let state = Self {
             raw: Vec::with_capacity(PATH_SCRATCH_CAPACITY),
             prefix: Vec::with_capacity(PATH_SCRATCH_CAPACITY),
+            joined: Vec::with_capacity(PATH_SCRATCH_CAPACITY),
             hyper: Vec::new(),
             present: false,
             prefix_ready: false,
@@ -54,6 +57,10 @@ impl PathState {
             state.prefix.capacity() >= PATH_SCRATCH_CAPACITY,
             "the prefix is preallocated"
         );
+        assert!(
+            state.joined.capacity() >= PATH_SCRATCH_CAPACITY,
+            "the joined prefix is preallocated"
+        );
         state
     }
 
@@ -65,6 +72,7 @@ impl PathState {
             "a NUL cannot replace the path separator"
         );
         self.raw.clear();
+        self.joined.clear();
         self.prefix_ready = false;
         self.hyper_state = HyperState::Unknown;
         self.present = wanted;
@@ -126,6 +134,21 @@ impl PathState {
             self.prefix.len() >= self.raw.len(),
             "formatting never drops bytes"
         );
+    }
+
+    /// Fills the buffer `joined` returns with the formatted path and `field`. Call
+    /// `format_display` first.
+    pub fn join_field(&mut self, field: &[u8]) {
+        assert!(self.present && self.prefix_ready, "format the path first");
+        self.joined.clear();
+        self.joined.extend_from_slice(&self.prefix);
+        self.joined.extend_from_slice(field);
+        assert!(self.joined.len() == self.prefix.len() + field.len());
+    }
+
+    /// The formatted path and the field separator from `join_field`.
+    pub fn joined(&self) -> &[u8] {
+        &self.joined
     }
 
     /// Formats the path as `"path":{"text":"..."}` for a JSON message.
@@ -221,6 +244,24 @@ mod tests {
         state.begin(&SearchTarget::explicit(Path::new("a")), None, true);
         state.format_display(None);
         assert_eq!(state.formatted(), b"a");
+    }
+
+    #[test]
+    fn the_joined_prefix_leaves_the_formatted_path_alone() {
+        let mut state = PathState::new();
+        state.begin(&SearchTarget::explicit(Path::new("a/b.txt")), None, true);
+        state.format_display(None);
+        state.join_field(b":");
+        assert_eq!(state.joined(), b"a/b.txt:");
+        assert_eq!(state.formatted(), b"a/b.txt");
+        state.begin(&SearchTarget::explicit(Path::new("c")), None, true);
+        assert_eq!(
+            state.joined(),
+            b"",
+            "a new file starts with no joined prefix"
+        );
+        state.format_json(JsonEscaper::new());
+        assert_eq!(state.formatted(), br#""path":{"text":"c"}"#);
     }
 
     #[test]

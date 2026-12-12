@@ -8,6 +8,7 @@ pub const CTX: &[u8] = include_bytes!("../fixtures/ctx.txt");
 pub const LONG: &[u8] = include_bytes!("../fixtures/long.txt");
 pub const BIN: &[u8] = include_bytes!("../fixtures/bin.dat");
 pub const CRLF: &[u8] = include_bytes!("../fixtures/crlf.txt");
+pub const MIXED: &[u8] = include_bytes!("../fixtures/mixed.txt");
 pub const NUL: &[u8] = include_bytes!("../fixtures/nul.txt");
 pub const NOEOL: &[u8] = include_bytes!("../fixtures/noeol.txt");
 pub const INVALID: &[u8] = include_bytes!("../fixtures/inv.txt");
@@ -36,6 +37,10 @@ pub const fn bin() -> Input {
 
 pub const fn crlf() -> Input {
     Input::file("crlf.txt", CRLF)
+}
+
+pub const fn mixed() -> Input {
+    Input::file("mixed.txt", MIXED)
 }
 
 pub const fn nul() -> Input {

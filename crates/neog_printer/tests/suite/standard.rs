@@ -4,7 +4,7 @@ use neog_common::{BinaryMode, ColorChoice, ColorScope, ColorSpec, ColorValue, Co
 use neog_common::{PrinterConfig, ReplacementTemplate};
 use neog_printer::StandardPrinter;
 
-use crate::fixtures::{a, b, bin, crlf, ctx, dir_a, long, noeol, nul, walked_a, walked_bin};
+use crate::fixtures::{a, b, bin, crlf, ctx, dir_a, long, mixed, noeol, nul, walked_a, walked_bin};
 use crate::harness::{Input, Search, assert_bytes_eq, golden, normalize_times, run, to_u64};
 
 /// Runs the case and compares with the golden output of `rg <args>`.
@@ -66,6 +66,146 @@ parity!(
     find(|_| {}),
     cfg(|c| c.with_filename = true)
 );
+/// The configuration of a search that names its files: `path:text`, or `path:number:text`.
+fn path_cfg(numbers: bool, edit: impl FnOnce(&mut PrinterConfig)) -> PrinterConfig {
+    cfg(|c| {
+        c.with_filename = true;
+        c.line_number = numbers;
+        edit(c);
+    })
+}
+
+parity!(
+    std_path_numbers,
+    ["-n", "-H", "foo", "a.txt", "b.txt"],
+    [a(), b()],
+    find(|_| {}),
+    path_cfg(true, |_| {})
+);
+parity!(
+    std_path_mixed_line_ends,
+    ["--crlf", "-H", "foo", "mixed.txt", "a.txt"],
+    [mixed(), a()],
+    find(|_| {}),
+    path_cfg(false, |c| c.crlf = true)
+);
+parity!(
+    std_path_mixed_line_ends_numbers,
+    ["--crlf", "-n", "-H", "foo", "mixed.txt", "a.txt"],
+    [mixed(), a()],
+    find(|_| {}),
+    path_cfg(true, |c| c.crlf = true)
+);
+parity!(
+    std_path_mixed_line_ends_without_crlf_flag,
+    ["-H", "foo", "mixed.txt", "crlf.txt"],
+    [mixed(), crlf()],
+    find(|_| {}),
+    path_cfg(false, |_| {})
+);
+parity!(
+    std_path_null_data,
+    ["--null-data", "-H", "foo", "nul.txt", "a.txt"],
+    [nul(), a()],
+    find(|s| s.null_data = true),
+    path_cfg(false, |c| c.null_data = true)
+);
+parity!(
+    std_path_null_data_numbers,
+    ["--null-data", "-n", "-H", "foo", "nul.txt", "a.txt"],
+    [nul(), a()],
+    find(|s| s.null_data = true),
+    path_cfg(true, |c| c.null_data = true)
+);
+parity!(
+    std_path_no_final_newline,
+    ["-H", "foo", "noeol.txt", "a.txt"],
+    [noeol(), a()],
+    find(|_| {}),
+    path_cfg(false, |_| {})
+);
+parity!(
+    std_path_no_final_newline_numbers,
+    ["-n", "-H", "foo", "noeol.txt", "a.txt"],
+    [noeol(), a()],
+    find(|_| {}),
+    path_cfg(true, |_| {})
+);
+parity!(
+    std_path_one_file_with_and_without_numbers,
+    ["-H", "foo", "a.txt"],
+    [a()],
+    find(|_| {}),
+    path_cfg(false, |_| {})
+);
+parity!(
+    std_path_field_separator,
+    [
+        "--field-match-separator",
+        "=",
+        "-n",
+        "foo",
+        "a.txt",
+        "b.txt"
+    ],
+    [a(), b()],
+    find(|_| {}),
+    path_cfg(true, |c| c.field_match_separator = b"=".to_vec())
+);
+parity!(
+    std_path_field_separator_without_numbers,
+    ["--field-match-separator", "=>", "foo", "a.txt", "b.txt"],
+    [a(), b()],
+    find(|_| {}),
+    path_cfg(false, |c| c.field_match_separator = b"=>".to_vec())
+);
+parity!(
+    std_path_separator_replaced,
+    ["--path-separator", "#", "-n", "foo", "dir/a.txt", "b.txt"],
+    [dir_a(), b()],
+    find(|_| {}),
+    path_cfg(true, |c| c.path_separator = Some(b'#'))
+);
+parity!(
+    std_heading_lines_after_the_first,
+    ["--heading", "-H", "foo", "a.txt", "mixed.txt"],
+    [a(), mixed()],
+    find(|_| {}),
+    path_cfg(false, |c| c.heading = true)
+);
+parity!(
+    std_heading_mixed_line_ends_numbers,
+    [
+        "--crlf",
+        "--heading",
+        "-n",
+        "-H",
+        "foo",
+        "mixed.txt",
+        "noeol.txt"
+    ],
+    [mixed(), noeol()],
+    find(|_| {}),
+    path_cfg(true, |c| {
+        c.heading = true;
+        c.crlf = true;
+    })
+);
+parity!(
+    std_binary_flag_with_path,
+    ["--binary", "-H", "foo", "bin.dat"],
+    [bin()],
+    find(|s| s.binary = BinaryMode::Convert),
+    path_cfg(false, |c| c.binary_mode = BinaryMode::Convert)
+);
+parity!(
+    std_binary_flag_with_path_after_text_file,
+    ["--binary", "-n", "-H", "foo", "a.txt", "bin.dat"],
+    [a(), bin()],
+    find(|s| s.binary = BinaryMode::Convert),
+    path_cfg(true, |c| c.binary_mode = BinaryMode::Convert)
+);
+
 parity!(
     std_heading_numbers,
     ["-n", "--heading", "-H", "foo", "a.txt", "b.txt"],

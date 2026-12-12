@@ -1,0 +1,9 @@
+mixed.txt
+1:foo
+2:bar foo
+3:baz foo
+4:last foo
+
+noeol.txt
+1:foo bar
+3:last foo

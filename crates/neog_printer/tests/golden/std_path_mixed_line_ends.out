@@ -1,0 +1,7 @@
+mixed.txt:foo
+mixed.txt:bar foo
+mixed.txt:baz foo
+mixed.txt:last foo
+a.txt:foo bar
+a.txt:baz foo foo
+a.txt:foo end

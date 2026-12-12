@@ -34,6 +34,34 @@ fn line_formats() -> Vec<Case> {
     )
 }
 
+/// Lines that print `path:text` and `path:number:text`, the shapes a recursive search uses.
+fn path_prefixed() -> Vec<Case> {
+    let (nonl, sep, crlf) = ("enc/nonl.txt", "enc/nulsep.txt", "enc/crlf.txt");
+    batch(
+        "path-prefix",
+        &[
+            &["foo", U, nonl],
+            &["-n", "foo", U, nonl],
+            &["--crlf", "foo", U, crlf],
+            &["--crlf", "-n", "foo", crlf, nonl],
+            &["--crlf", "-H", "one$", crlf],
+            &["--null-data", "foo", sep, nonl],
+            &["--null-data", "-n", "foo", sep, nonl],
+            &["--heading", "foo", crlf, nonl],
+            &["--heading", "-n", "foo", nonl, crlf],
+            &["--field-match-separator", "=", "foo", U, nonl],
+            &["--field-match-separator", "=", "-n", "foo", U, nonl],
+            &["--field-match-separator", "", "-n", "foo", U, nonl],
+            &["--binary", "-H", "foo", "nul/nul100.dat"],
+            &["--binary", "-n", "foo", "nul/nul40k.dat", U],
+            &["-n", "foo", "nul/nul40k.dat", nonl],
+            &["foo", "nul/nul40k.dat", nonl],
+            &["--sort", "path", "-n", "foo", "enc", "nul"],
+            &["--sort", "path", "foo", "enc", "nul"],
+        ],
+    )
+}
+
 fn only_matching() -> Vec<Case> {
     batch(
         "only-matching",
@@ -339,6 +367,7 @@ fn stats_and_links() -> Vec<Case> {
 
 pub fn cases() -> Vec<Case> {
     let mut cases = line_formats();
+    cases.extend(path_prefixed());
     cases.extend(only_matching());
     cases.extend(colors());
     cases.extend(color_styles());
