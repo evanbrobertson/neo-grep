@@ -1,10 +1,10 @@
 Engineering Specification: rgx — A 1:1 Byte-Identical, TigerStyle Ripgrep Rebuild in Safe Rust
-Status: Final 1.0 (Converged — 0 P0 / 0 P1 Across 8 Independent Convergence Gate Audits) Language: Rust (Edition 2024, #![deny(unsafe_code)] across all workspace crates) Methodology: TigerStyle (TigerBeetle) + oxabl CPU-Bound Data-Oriented Design + Modern Mechanical Sympathy Reference Oracle: BurntSushi/ripgrep 16.0.0 (tag 16.0.0, commit 669cb4c755db20b26c3af3d923c042ae224c7496, released 2026-11-22)
+Status: Final 1.0 (Converged — 0 P0 / 0 P1 Across 8 Independent Convergence Gate Audits) Language: Rust (Edition 2024, #![deny(unsafe_code)] on every crate of the default build; the opt-in `io-uring` feature adds crates/neog_uring, the one crate that allows `unsafe`) Methodology: TigerStyle (TigerBeetle) + oxabl CPU-Bound Data-Oriented Design + Modern Mechanical Sympathy Reference Oracle: BurntSushi/ripgrep 16.0.0 (tag 16.0.0, commit 669cb4c755db20b26c3af3d923c042ae224c7496, released 2026-11-22)
 1. Mission, Invariants, and Reference Oracle Contract
 rgx is a clean-room Rust reimplementation of ripgrep (rg) engineered to be 1:1 behaviorally identical, byte-for-byte with upstream rg 16.0.0 while pushing throughput and latency to hardware limits through Data-Oriented Design (DoD), pipeline fusion, L1-cache-resident sub-windowing, upfront memory allocation, zero-allocation hot paths, safe runtime SIMD multiversioning, Fat LTO, PGO, and BOLT.
 1.1 Priority Order (Non-Negotiable)
 Following TigerStyle and oxabl/docs/TIGER_STYLE.md, every design trade-off is resolved in strict priority order:
-Safety & Correctness: Byte-identical output and exit codes against upstream rg 16.0.0, zero unsafe code in workspace crates, zero panics on valid or adversarial inputs, explicit bounds on every loop/queue/buffer, and high assertion density.
+Safety & Correctness: Byte-identical output and exit codes against upstream rg 16.0.0, zero unsafe code in the default build, zero panics on valid or adversarial inputs, explicit bounds on every loop/queue/buffer, and high assertion density.
 Performance: Mechanical sympathy for the OS, cache hierarchy (L1i/L1d/L2/L3), branch predictor, SIMD units (AVX-512/AVX2/NEON), and LLVM optimizer.
 Developer Experience: Clean 70-line functions, explicit naming with units last, zero technical debt, and self-contained cargo xtask verification.
 1.2 The Byte-Identical Oracle Contract
@@ -13,7 +13,7 @@ Deterministic modes (single file, stdin, --sort, --sortr, -j 1, --files sorted):
 Parallel unsorted mode (-j N with N > 1): The set of per-file output blocks MUST be byte-identical to upstream rg 16.0.0, and lines from two different files MUST NEVER interleave within a file's output block.
 Any divergence from upstream rg 16.0.0 is a P0 correctness bug, not an acceptable optimization trade-off.
 1.3 Explicit Scope, unsafe Policy, and Vetted Safe-API Dependencies
-Workspace unsafe Policy: #![deny(unsafe_code)] is enforced strictly across every workspace crate (including rgx_bench and xtask).
+Workspace unsafe Policy: #![deny(unsafe_code)] is enforced strictly across every crate of the default build (including rgx_bench and xtask). The one exception is the opt-in `io-uring` feature: crates/neog_uring allows unsafe in src/ring.rs only (5 blocks), and `cargo xtask tigerstyle` rejects it anywhere else.
 Vetted External Safe-API Crates: memchr, regex-automata, regex-syntax, aho-corasick, encoding_rs, pulp (safe runtime AVX-512/AVX2/NEON dispatch), bytecount (safe SIMD popcount), itoa, crossbeam-deque (lock-free Chase-Lev work-stealing), rustix (safe Linux getdents64/openat/fadvise wrappers), mimalloc (rgx binary only), and stats_alloc (rgx_bench/tests/alloc_budget.rs only).
 --mmap / --no-mmap: Accepted as valid CLI flags for 1:1 CLI compatibility, but --mmap operates as a safe no-op using the buffered IoArena reader (because mmap over mutable files is inherently unsafe due to concurrent truncation SIGBUS UB). The oracle runs rg --no-mmap when testing mid-file NUL-byte boundaries past 64 KiB where upstream --mmap intentionally skips binary checks.
 Area

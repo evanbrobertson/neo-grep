@@ -1,3 +1,7 @@
+![NEON SYSTEMS // NEO-GREP: the future is neon, drop 01](docs/assets/readme-hero.jpg)
+
+![Badges: powered by safe Rust, safe Rust by default, 1108/1108 oracle OK, best viewed at 12 cores](docs/assets/readme-badges.jpg)
+
 # neo-grep (`neog`)
 
 A TigerStyle reimplementation of `ripgrep 16.0.0` written in safe Rust by default (`#![deny(unsafe_code)]`; one opt-in feature adds audited `unsafe`) and engineered for **byte-identical output**, **zero hot-path allocations**, and **lower wall time**.
@@ -11,6 +15,8 @@ First drop from **Neon Systems** — *The future is Neon*.
 - **3.18× faster than `rg 16.0.0` on the 41-case suite** (`neog-pgo`, piped stdout): wins **41 / 41** cases, up to **10.16×** on dense `--json`, **7.33×** on `--count-matches`, **3.38×** on `--files` over 50k files, **2.85×** on 500 MiB case-insensitive scans. The smallest win is 1.16× (`regex-stress alt-levels`). `bgrep 0.1.7` is faster than `neog-pgo` on 28 of the 41 cases (22 of 25 regex-stress cases) and on most `fn` searches over real Rust trees; the table keeps those rows.
 - **Bounded single-file RSS:** **6.8 MiB** on a 500 MiB file (`rg`: 506 MiB). The 50 MiB dense log is searched in chunks on several threads, so it peaks at **11.7–15.5 MiB** (`rg`: 56 MiB).
 - **Compact binary:** **3.75 MiB** stripped Linux x86_64 (`neog-pgo`; **4.05 MiB** without PGO, with full WHATWG/CJK encoding tables and runtime SIMD dispatch) vs `rg 16.0.0`'s **4.07 MiB** and `bgrep 0.1.7`'s **2.97 MiB**.
+
+![Speed benchmarks: neog vs bgrep vs rg](docs/assets/readme-benchmarks.jpg)
 
 ## Benchmarks (`omarchy-desktop`, i5-10400F 6C/12T, Linux x86_64, piped stdout)
 
