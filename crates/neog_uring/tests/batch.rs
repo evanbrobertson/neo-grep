@@ -5,6 +5,7 @@
 
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
+use std::io::{Read, Seek};
 use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -64,9 +65,14 @@ fn read(batcher: &mut UringBatcher, dir: &TempDir, names: &[&str]) -> Vec<Result
     };
     batcher.read_batch(handle.as_fd(), &refs, false);
     (0..names.len())
-        .map(|slot| match batcher.outcome(slot) {
-            Outcome::Data(bytes) => Ok(bytes.to_vec()),
-            Outcome::TooLarge => Err("too large".to_owned()),
+        .map(|slot| match batcher.take(slot) {
+            Outcome::Whole(bytes) => Ok(bytes.to_vec()),
+            Outcome::Head(head, fd) => {
+                let mut all = head.to_vec();
+                let mut file = File::from(fd);
+                assert!(file.read_to_end(&mut all).is_ok(), "the rest reads");
+                Ok(all)
+            }
             Outcome::Failed(errno) => Err(format!("errno {errno}")),
         })
         .collect()
@@ -126,16 +132,41 @@ fn an_unreadable_file_fails_with_eacces() {
 }
 
 #[test]
-fn a_file_that_fills_the_buffer_is_too_large() {
+fn a_file_that_fills_the_buffer_comes_back_whole_through_its_open_file() {
     let Some(mut batcher) = batcher() else { return };
     let dir = TempDir::new("large");
-    dir.write("below", &vec![b'a'; BUF - 1]);
-    dir.write("exact", &vec![b'b'; BUF]);
-    dir.write("above", &vec![b'c'; BUF * 3]);
+    let patterned = |len: usize| {
+        (0..len)
+            .map(|i| u8::try_from(i % 251).unwrap_or(0))
+            .collect::<Vec<u8>>()
+    };
+    dir.write("below", &patterned(BUF - 1));
+    dir.write("exact", &patterned(BUF));
+    dir.write("above", &patterned(BUF * 3 + 17));
     let found = read(&mut batcher, &dir, &["below", "exact", "above"]);
-    assert_eq!(found[0].as_ref().map(Vec::len), Ok(BUF - 1));
-    assert_eq!(found[1], Err("too large".to_owned()));
-    assert_eq!(found[2], Err("too large".to_owned()));
+    assert_eq!(found[0], Ok(patterned(BUF - 1)));
+    assert_eq!(found[1], Ok(patterned(BUF)));
+    assert_eq!(found[2], Ok(patterned(BUF * 3 + 17)));
+}
+
+#[test]
+fn the_open_file_continues_right_after_the_head() {
+    let Some(mut batcher) = batcher() else { return };
+    let dir = TempDir::new("position");
+    dir.write("big", &vec![b'q'; BUF * 2]);
+    let Ok(handle) = File::open(&dir.0) else {
+        panic!("the temporary directory opens");
+    };
+    batcher.read_batch(handle.as_fd(), &[c"big"], false);
+    let Outcome::Head(head, fd) = batcher.take(0) else {
+        panic!("a file over the buffer hands out its open file");
+    };
+    let mut file = File::from(fd);
+    assert_eq!(head.len(), BUF);
+    assert_eq!(file.stream_position().unwrap(), BUF as u64);
+    let mut rest = Vec::new();
+    file.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest.len(), BUF);
 }
 
 #[test]

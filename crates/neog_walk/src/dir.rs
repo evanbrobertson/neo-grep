@@ -11,6 +11,8 @@ use neog_common::limits::{LOCAL_DEQUE_MAX_ITEMS, MAX_WALK_DEPTH};
 use neog_common::{PathScratch, SearchTarget, WalkControl};
 use neog_ignore::{EntryRef, IgnoreNode};
 
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+use crate::Prefetched;
 use crate::backend::{Backend, EntryStat};
 use crate::entries::{DirEntries, FileKind};
 #[cfg(all(target_os = "linux", feature = "io-uring"))]
@@ -25,11 +27,11 @@ pub(crate) trait Emit {
     /// A file or explicit path to hand to the searcher.
     fn visit(&mut self, target: SearchTarget<'_>) -> WalkControl;
 
-    /// A file whose whole content the walk already read. A walk that does not read ahead never
+    /// A file the walk already read, whole or in part. A walk that does not read ahead never
     /// calls this.
     #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    fn visit_bytes(&mut self, target: SearchTarget<'_>, bytes: &[u8]) -> WalkControl {
-        let _ = bytes;
+    fn visit_prefetched(&mut self, target: SearchTarget<'_>, read: Prefetched<'_>) -> WalkControl {
+        let _ = read;
         self.visit(target)
     }
 
@@ -501,14 +503,14 @@ impl<B: Backend, E: Emit> DirCx<'_, B, E> {
                 WalkControl::Continue
             };
         }
-        self.emit_file(index, None)
+        self.emit_file(index)
     }
 
-    /// Hands file `index` to the visitor, with its bytes when a batch read them. Otherwise the
-    /// walk opens the file here, when the visitor wants it open.
-    fn emit_file(&mut self, index: usize, bytes: Option<&[u8]>) -> WalkControl {
+    /// Hands file `index` to the visitor, which opens it. The walk opens it here when the
+    /// visitor wants it open.
+    fn emit_file(&mut self, index: usize) -> WalkControl {
         let mut file = None;
-        if bytes.is_none() && self.shared.preopen {
+        if self.shared.preopen {
             let name = self.entries.name_cstr(index);
             let opened = B::open_file(
                 self.dir,
@@ -524,18 +526,25 @@ impl<B: Backend, E: Emit> DirCx<'_, B, E> {
                 }
             }
         }
+        self.push_visited_name(index);
+        let target = SearchTarget::walked(self.scratch.as_path(), file);
+        self.emit.visit(target)
+    }
+
+    /// Hands file `index` to the visitor with the bytes a batch read of it.
+    #[cfg(all(target_os = "linux", feature = "io-uring"))]
+    fn emit_prefetched(&mut self, index: usize, read: Prefetched<'_>) -> WalkControl {
+        self.push_visited_name(index);
+        let target = SearchTarget::walked(self.scratch.as_path(), None);
+        self.emit.visit_prefetched(target, read)
+    }
+
+    fn push_visited_name(&mut self, index: usize) {
         self.push_name(index);
         assert!(
             !self.scratch.as_bytes().is_empty(),
             "a visited path is never empty"
         );
-        let target = SearchTarget::walked(self.scratch.as_path(), file);
-        #[cfg(all(target_os = "linux", feature = "io-uring"))]
-        if let Some(bytes) = bytes {
-            return self.emit.visit_bytes(target, bytes);
-        }
-        assert!(bytes.is_none(), "only a prefetching walk has bytes");
-        self.emit.visit(target)
     }
 
     /// Reads the waiting files in one batch and visits them in order.
@@ -564,8 +573,9 @@ impl<B: Backend, E: Emit> DirCx<'_, B, E> {
         prefetch.read(dir, self.entries, self.use_noatime);
         for slot in 0..prefetch.len() {
             let index = prefetch.index(slot);
-            let bytes = match prefetch.found(slot) {
-                Found::Bytes(bytes) => Some(bytes),
+            let read = match prefetch.found(slot) {
+                Found::Whole(bytes) => Some(Prefetched::Whole(bytes)),
+                Found::Head(bytes, file) => Some(Prefetched::Head(bytes, file)),
                 Found::Fallback => None,
                 Found::NoAtime => {
                     self.use_noatime = false;
@@ -573,7 +583,10 @@ impl<B: Backend, E: Emit> DirCx<'_, B, E> {
                 }
             };
             self.pushed = false;
-            let control = self.emit_file(index, bytes);
+            let control = match read {
+                Some(read) => self.emit_prefetched(index, read),
+                None => self.emit_file(index),
+            };
             self.scratch.pop_to(self.base_len);
             if control == WalkControl::Quit {
                 return WalkControl::Quit;

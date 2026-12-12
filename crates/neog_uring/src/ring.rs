@@ -7,26 +7,29 @@
 //! 1. **The buffers outlive the ring's use of them.** `buffers` is a boxed slice that never
 //!    moves or grows, it is registered once with the kernel, and `ring` is declared before it,
 //!    so the ring (and its registration) drops first.
-//! 2. **No request outlives `read_batch`.** `read_batch` queues `3 * n` requests and returns
-//!    only after it has reaped exactly `3 * n` completions, so the names it was given are valid
-//!    while the kernel reads them. A ring error it cannot recover from panics. The release
-//!    profile aborts on a panic, and `InFlightGuard` aborts on an unwind (tests and debug
-//!    builds), so neither returns with requests in flight.
-//! 3. **No slice of a buffer exists while the kernel can write it.** [`UringBatcher::outcome`]
-//!    borrows the batcher, so a slice ends before the next `read_batch` (which needs `&mut`)
-//!    can start.
+//! 2. **No request outlives `read_batch`.** `read_batch` queues `2 * n` requests, reaps exactly
+//!    `2 * n` completions, then queues one install request per file that filled its buffer and
+//!    reaps those, so the names it was given are valid while the kernel reads them. A ring
+//!    error it cannot recover from panics. The release profile aborts on a panic, and
+//!    `InFlightGuard` aborts on an unwind (tests and debug builds), so neither returns with
+//!    requests in flight.
+//! 3. **No slice of a buffer exists while the kernel can write it.** [`UringBatcher::take`]
+//!    borrows the batcher mutably, so a slice ends before the next `read_batch` (which needs
+//!    `&mut`) can start.
 //!
-//! Per file `i` the chain is `OpenAt` into fixed file slot `i` (`IO_LINK`), `ReadFixed` from
-//! slot `i` into buffer `i` (`IO_HARDLINK`, so a short read does not cancel the close), then
-//! `Close` of slot `i`. When the open fails, the kernel cancels the read and the close, and no
-//! descriptor exists to leak.
+//! Per file `i` the chain is `OpenAt` into fixed file slot `i` (`IO_LINK`), then `ReadFixed`
+//! from slot `i` into buffer `i`. Nothing closes the slot: the next batch's `OpenAt` into it
+//! replaces the file, and the ring's drop closes the rest. When the open fails, the kernel
+//! cancels the read. A file that fills its buffer may hold more, so `FixedFdInstall` turns its
+//! slot into an ordinary descriptor, positioned after the bytes already read, and the caller
+//! reads the rest from it: each file is opened once and each byte read once.
 
 #![allow(unsafe_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use std::ffi::CStr;
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
 use io_uring::squeue::{Entry, Flags};
 use io_uring::types::{DestinationSlot, Fd, Fixed};
@@ -41,7 +44,7 @@ pub const BUF_BYTES: usize = 64 * 1024;
 /// The most slots a batcher accepts.
 pub const MAX_SLOTS: usize = 64;
 
-const OPS_PER_FILE: usize = 3;
+const OPS_PER_FILE: usize = 2;
 const MAX_BUF_BYTES: usize = 1 << 30;
 const PAGE_BYTES: usize = 4096;
 /// The smallest buffer worth registering: below it, too many files take the slow path.
@@ -53,7 +56,7 @@ const MAX_ENTER_ATTEMPTS: u32 = 1024;
 enum Op {
     Open = 0,
     Read = 1,
-    Close = 2,
+    Install = 2,
 }
 
 fn encode(slot: usize, op: Op) -> u64 {
@@ -67,7 +70,7 @@ fn decode(user_data: u64, count: usize) -> (usize, Op) {
     let op = match user_data & 3 {
         0 => Op::Open,
         1 => Op::Read,
-        2 => Op::Close,
+        2 => Op::Install,
         _ => panic!("a completion names a known request"),
     };
     (slot, op)
@@ -85,24 +88,26 @@ impl Drop for InFlightGuard {
     }
 }
 
-/// What one file's chain produced.
+/// What one file's requests produced, indexed by [`Op`].
 #[derive(Debug, Clone, Copy, Default)]
 struct SlotResult {
-    results: [Option<i32>; OPS_PER_FILE],
+    results: [Option<i32>; 3],
 }
 
 /// What a batch found in one slot.
 #[derive(Debug)]
 pub enum Outcome<'a> {
     /// The whole file, which is shorter than the buffer.
-    Data(&'a [u8]),
-    /// The file fills the buffer and may hold more. Read it another way.
-    TooLarge,
-    /// The open or the read failed with this positive `errno`.
+    Whole(&'a [u8]),
+    /// The file fills the buffer and may hold more: its first bytes, and the open file, whose
+    /// position is right after them. Read the rest from it.
+    Head(&'a [u8], OwnedFd),
+    /// The open, the read, or the install failed with this positive `errno`.
     Failed(i32),
 }
 
-/// Reads batches of small files with one `io_uring_enter` call per batch.
+/// Reads batches of small files with one `io_uring_enter` call per batch, and one more when a
+/// file in it fills its buffer.
 pub struct UringBatcher {
     // Declared first so that it drops first: see invariant 1.
     ring: IoUring,
@@ -110,6 +115,8 @@ pub struct UringBatcher {
     slots: usize,
     buf_bytes: usize,
     results: Vec<SlotResult>,
+    /// The descriptor of each slot whose file filled its buffer, until `take` hands it out.
+    installed: Vec<Option<OwnedFd>>,
     /// Files in the last batch, or 0 before the first one.
     count: usize,
 }
@@ -141,7 +148,7 @@ impl UringBatcher {
         let supported = [
             opcode::OpenAt::CODE,
             opcode::ReadFixed::CODE,
-            opcode::Close::CODE,
+            opcode::FixedFdInstall::CODE,
         ];
         if !supported.iter().all(|code| probe.is_supported(*code)) {
             return None;
@@ -158,13 +165,15 @@ impl UringBatcher {
             slots,
             buf_bytes,
             results: vec![SlotResult::default(); slots],
+            installed: (0..slots).map(|_| None).collect(),
             count: 0,
         })
     }
 
-    /// Opens, reads, and closes `names` in the directory `dir`, all in one kernel call. Look
-    /// at each file with [`outcome`](Self::outcome). `noatime` asks for `O_NOATIME`, which the
-    /// kernel refuses with `EPERM` for a file the caller does not own.
+    /// Opens and reads `names` in the directory `dir`, all in one kernel call, plus one more
+    /// when a file fills its buffer. Look at each file with [`take`](Self::take). `noatime`
+    /// asks for `O_NOATIME`, which the kernel refuses with `EPERM` for a file the caller does
+    /// not own.
     pub fn read_batch(&mut self, dir: BorrowedFd<'_>, names: &[&CStr], noatime: bool) {
         assert!(!names.is_empty(), "a batch holds a file");
         assert!(names.len() <= self.slots, "a batch fits the slots");
@@ -174,19 +183,26 @@ impl UringBatcher {
         }
         self.count = 0;
         self.results.fill(SlotResult::default());
+        // A descriptor nobody took belongs to the last batch: close it.
+        self.installed.fill_with(|| None);
         let mut guard = InFlightGuard(true);
         self.queue(dir, names, noatime);
-        self.complete(names.len());
-        // Every one of the `3 * n` completions was reaped: nothing is in flight.
+        self.complete(names.len() * OPS_PER_FILE, names.len());
+        let full = self.queue_installs(names.len());
+        if full > 0 {
+            self.complete(full, names.len());
+        }
+        // Every request of the batch was reaped: nothing is in flight.
         guard.0 = false;
         self.count = names.len();
     }
 
-    /// What the last batch found in slot `slot`, the position of the file in `names`.
-    pub fn outcome(&self, slot: usize) -> Outcome<'_> {
+    /// What the last batch found in slot `slot`, the position of the file in `names`. A
+    /// [`Outcome::Head`] hands out the open file once: ask for that slot again and it panics.
+    pub fn take(&mut self, slot: usize) -> Outcome<'_> {
         assert!(slot < self.count, "the slot is in the last batch");
-        let [open, read, close] = self.results[slot].results;
-        let (Some(open), Some(read), Some(_close)) = (open, read, close) else {
+        let [open, read, install] = self.results[slot].results;
+        let (Some(open), Some(read)) = (open, read) else {
             panic!("every request of a finished batch completed");
         };
         if open < 0 {
@@ -198,11 +214,25 @@ impl UringBatcher {
         }
         let length = usize::try_from(read).unwrap_or(usize::MAX);
         assert!(length <= self.buf_bytes, "a read never exceeds its buffer");
-        if length == self.buf_bytes {
-            return Outcome::TooLarge;
-        }
         let start = slot * self.buf_bytes;
-        Outcome::Data(&self.buffers[start..start + length])
+        let head = &self.buffers[start..start + length];
+        if length < self.buf_bytes {
+            assert!(
+                install.is_none(),
+                "only a full buffer asks for a descriptor"
+            );
+            return Outcome::Whole(head);
+        }
+        match install {
+            Some(error) if error < 0 => Outcome::Failed(-error),
+            Some(_) => {
+                let Some(file) = self.installed[slot].take() else {
+                    panic!("a descriptor is handed out once");
+                };
+                Outcome::Head(head, file)
+            }
+            None => panic!("a full buffer asked for a descriptor"),
+        }
     }
 
     /// Files per batch.
@@ -230,29 +260,53 @@ impl UringBatcher {
             };
             // SAFETY: the offset stays inside `buffers`, which holds `slots * buf_bytes` bytes.
             let buffer = unsafe { base.add(slot * self.buf_bytes) };
+            // Opening into an occupied slot replaces its file, which closes the last batch's.
             let open = opcode::OpenAt::new(Fd(dir.as_raw_fd()), name.as_ptr())
                 .flags(flags)
                 .file_index(Some(dest))
                 .build()
                 .flags(Flags::IO_LINK)
                 .user_data(encode(slot, Op::Open));
+            // An offset of -1 reads at the file position and moves it, so a descriptor
+            // installed afterwards continues where this read stopped.
             let read = opcode::ReadFixed::new(Fixed(target), buffer, length, index)
+                .offset(u64::MAX)
                 .build()
-                .flags(Flags::IO_HARDLINK)
                 .user_data(encode(slot, Op::Read));
-            let close = opcode::Close::new(Fixed(target))
-                .build()
-                .user_data(encode(slot, Op::Close));
-            for entry in [&open, &read, &close] {
+            for entry in [&open, &read] {
                 push(&mut queue, entry);
             }
         }
         assert_eq!(queue.len(), names.len() * OPS_PER_FILE);
     }
 
-    /// Submits the queue and waits for all `3 * count` completions.
-    fn complete(&mut self, count: usize) {
-        let total = count * OPS_PER_FILE;
+    /// Queues an install request for each slot whose read filled its buffer, and returns how
+    /// many. Their results are final, so this runs after `complete` reaped the batch.
+    fn queue_installs(&mut self, count: usize) -> usize {
+        let mut queue = self.ring.submission();
+        assert!(queue.is_empty(), "the batch's requests were all reaped");
+        let mut queued = 0;
+        for slot in 0..count {
+            let [Some(0), Some(read), None] = self.results[slot].results else {
+                continue;
+            };
+            if usize::try_from(read).ok() != Some(self.buf_bytes) {
+                continue;
+            }
+            let target = u32::try_from(slot).unwrap_or(u32::MAX);
+            let install = opcode::FixedFdInstall::new(Fixed(target), 0)
+                .build()
+                .user_data(encode(slot, Op::Install));
+            push(&mut queue, &install);
+            queued += 1;
+        }
+        assert_eq!(queue.len(), queued);
+        queued
+    }
+
+    /// Submits the queue and waits for `total` completions of a batch of `count` files.
+    fn complete(&mut self, total: usize, count: usize) {
+        assert!(total > 0, "a wait has something to wait for");
         let mut reaped = 0;
         for _ in 0..MAX_ENTER_ATTEMPTS {
             match self.ring.submit_and_wait(total - reaped) {
@@ -273,7 +327,12 @@ impl UringBatcher {
 
     /// Takes every completion that is ready and returns how many.
     fn reap(&mut self, count: usize) -> usize {
-        let Self { ring, results, .. } = self;
+        let Self {
+            ring,
+            results,
+            installed,
+            ..
+        } = self;
         let mut taken = 0;
         let mut queue = ring.completion();
         queue.sync();
@@ -282,6 +341,12 @@ impl UringBatcher {
             let cell = &mut results[slot].results[op as usize];
             assert!(cell.is_none(), "a request completes once");
             *cell = Some(entry.result());
+            if op == Op::Install && entry.result() >= 0 {
+                assert!(installed[slot].is_none(), "a slot installs once per batch");
+                // SAFETY: a successful install returns a descriptor the kernel just made, which
+                // nothing else owns or has closed.
+                installed[slot] = Some(unsafe { OwnedFd::from_raw_fd(entry.result()) });
+            }
             taken += 1;
         }
         taken

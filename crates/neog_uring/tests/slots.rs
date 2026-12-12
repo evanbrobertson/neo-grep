@@ -1,5 +1,6 @@
-//! Every file a batch opens is closed again, even when the read fails or the file is too large.
-//! This test runs alone in its process so that no other ring shows up in `/proc/self/fdinfo`.
+//! No batch leaks a file: a slot holds at most the file of the last batch that used it, a
+//! descriptor handed out is the caller's alone, and a dropped ring leaves nothing open. This
+//! test runs alone in its process so that no other ring shows up in `/proc/self`.
 
 #![cfg(target_os = "linux")]
 
@@ -7,7 +8,7 @@ use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::os::fd::AsFd;
 
-use neog_uring::{SLOTS, UringBatcher};
+use neog_uring::{Outcome, SLOTS, UringBatcher};
 
 /// Small so that many rings in parallel stay below the locked-memory limit.
 const BUF: usize = 16 * 1024;
@@ -43,8 +44,17 @@ fn occupied_slots() -> Vec<String> {
     found
 }
 
+/// Descriptors this process has open, by number.
+fn open_descriptors() -> usize {
+    let Ok(descriptors) = fs::read_dir("/proc/self/fd") else {
+        panic!("/proc/self/fd lists");
+    };
+    descriptors.count()
+}
+
 #[test]
-fn no_file_slot_stays_occupied_after_any_outcome() {
+fn no_slot_or_descriptor_outlives_its_use() {
+    let before = open_descriptors();
     let Some(mut batcher) = UringBatcher::try_new(SLOTS, BUF) else {
         eprintln!("io_uring is unavailable here; skipping");
         return;
@@ -58,9 +68,28 @@ fn no_file_slot_stays_occupied_after_any_outcome() {
     let cstrings: Vec<CString> = names.iter().map(|n| CString::new(*n).unwrap()).collect();
     let refs: Vec<&CStr> = cstrings.iter().map(CString::as_c_str).collect();
     let handle = File::open(&dir).unwrap();
-    for _ in 0..50 {
+    let ring_fd = open_descriptors();
+    assert_eq!(ring_fd, before + 2, "the ring and the directory");
+    for round in 0..50 {
         batcher.read_batch(handle.as_fd(), &refs, false);
-        assert_eq!(occupied_slots(), Vec::<String>::new());
+        // Four of the five opens succeed, and each slot holds one file.
+        assert_eq!(occupied_slots().len(), 4, "round {round}");
+        // The large file's descriptor exists until it is taken or the next batch starts.
+        assert_eq!(open_descriptors(), ring_fd + 1, "round {round}");
+        if round % 2 == 0 {
+            let Outcome::Head(_, file) = batcher.take(1) else {
+                panic!("the large file hands out its open file");
+            };
+            assert_eq!(open_descriptors(), ring_fd + 1);
+            drop(file);
+            assert_eq!(
+                open_descriptors(),
+                ring_fd,
+                "a taken file closes when dropped"
+            );
+        }
     }
+    drop(batcher);
+    assert_eq!(open_descriptors(), ring_fd - 1, "the ring closed its files");
     fs::remove_dir_all(&dir).ok();
 }

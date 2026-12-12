@@ -11,6 +11,8 @@ use neog_common::{
 };
 use neog_printer::Printer;
 use neog_search::{ReaderInput, SearchError, SearchRunner, WorkerContext};
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+use neog_walk::Prefetched;
 
 use crate::external::{ChildReader, External, Route, Unpacked};
 use crate::observed::Observed;
@@ -184,15 +186,16 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
         control
     }
 
-    /// Searches one target whose bytes the walk may already have read. The walk reads ahead
-    /// only when no `--pre` or `-z` route applies, so the bytes are the file as it is on disk.
+    /// Searches one target that the walk may already have read, whole or in part. The walk reads
+    /// ahead only when no `--pre` or `-z` route applies, so the bytes are the file as it is on
+    /// disk.
     #[cfg(all(target_os = "linux", feature = "io-uring"))]
     pub fn visit_prefetched(
         &mut self,
         target: SearchTarget<'_>,
-        bytes: Option<&[u8]>,
+        read: Option<Prefetched<'_>>,
     ) -> WalkControl {
-        let Some(mut bytes) = bytes else {
+        let Some(read) = read else {
             return self.visit(target);
         };
         if self.shared.is_stopped() {
@@ -201,16 +204,21 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
         assert!(!self.shared.external.is_active() && !target.is_stdin);
         let path = target.path;
         let shared = self.shared;
-        let mut input = ReaderInput {
-            target: &target,
-            reader: &mut bytes,
+        let outputs = (&mut self.printer, &mut self.sink);
+        let result = match read {
+            Prefetched::Whole(mut bytes) => {
+                let mut input = ReaderInput {
+                    target: &target,
+                    reader: &mut bytes,
+                };
+                self.context
+                    .search_reader(&shared.runner, &mut input, outputs.0, outputs.1)
+            }
+            Prefetched::Head(head, file) => {
+                self.context
+                    .search_headed(&shared.runner, &target, (head, file), outputs)
+            }
         };
-        let result = self.context.search_reader(
-            &shared.runner,
-            &mut input,
-            &mut self.printer,
-            &mut self.sink,
-        );
         let control = self.settle(result, path);
         assert!(control == WalkControl::Continue || self.shared.is_stopped());
         control

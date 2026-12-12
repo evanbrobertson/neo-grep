@@ -2,11 +2,13 @@
 //!
 //! The walk collects the regular files it is about to visit, up to [`BATCH_FILES`] at a time,
 //! and has the ring open, read, and close them in one system call (when at least
-//! [`MIN_BATCH_FILES`] wait). A file that fits the buffer
-//! reaches the visitor with its bytes. Any other outcome (too large, unreadable, vanished) goes
-//! through the ordinary open path, which also words the error exactly as before.
+//! [`MIN_BATCH_FILES`] wait). A file that fits the buffer reaches the visitor with its bytes. A
+//! larger one reaches it with its first bytes and the open file, which continues after them, so
+//! no file is opened twice and no byte read twice. Any other outcome (unreadable, vanished)
+//! goes through the ordinary open path, which also words the error exactly as before.
 
 use std::ffi::CStr;
+use std::fs::File;
 use std::os::fd::BorrowedFd;
 
 use neog_uring::{BUF_BYTES, Outcome, SLOTS, UringBatcher, buf_bytes_for};
@@ -46,7 +48,9 @@ fn reads_whole_files(f_type: i128) -> bool {
 /// What the ring made of one waiting file.
 pub(crate) enum Found<'a> {
     /// The whole file.
-    Bytes(&'a [u8]),
+    Whole(&'a [u8]),
+    /// The first bytes of a larger file, and the file, positioned after them.
+    Head(&'a [u8], File),
     /// Open it the ordinary way.
     Fallback,
     /// The kernel refused `O_NOATIME`: open it the ordinary way, and ask for no `O_NOATIME`
@@ -160,21 +164,23 @@ impl Prefetcher {
         })
     }
 
-    /// What the last [`read`](Self::read) found for waiting file `slot`.
-    pub(crate) fn found(&self, slot: usize) -> Found<'_> {
+    /// What the last [`read`](Self::read) found for waiting file `slot`. Ask for each slot
+    /// once: a file that is handed out is not handed out again.
+    pub(crate) fn found(&mut self, slot: usize) -> Found<'_> {
         assert!(slot < self.pending.len());
-        let Ring::Ready(batcher) = &self.ring else {
+        let Ring::Ready(batcher) = &mut self.ring else {
             return Found::Fallback;
         };
         if !self.read_ring {
             return Found::Fallback;
         }
-        match batcher.outcome(slot) {
-            Outcome::Data(bytes) => Found::Bytes(bytes),
+        match batcher.take(slot) {
+            Outcome::Whole(bytes) => Found::Whole(bytes),
+            Outcome::Head(bytes, fd) => Found::Head(bytes, File::from(fd)),
             Outcome::Failed(errno) if self.noatime && errno == Errno::PERM.raw_os_error() => {
                 Found::NoAtime
             }
-            Outcome::Failed(_) | Outcome::TooLarge => Found::Fallback,
+            Outcome::Failed(_) => Found::Fallback,
         }
     }
 }
