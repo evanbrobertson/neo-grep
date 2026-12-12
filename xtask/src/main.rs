@@ -4,9 +4,16 @@
 
 #![deny(unsafe_code)]
 
+mod bench;
+mod bolt;
+mod cases;
 mod ci;
+mod corpus;
+mod corpus_text;
 mod manifest_scan;
 mod oracle;
+mod pgo;
+mod report;
 mod runner;
 mod source_scan;
 mod tasks;
@@ -23,8 +30,11 @@ commands:
   tigerstyle  clippy -D warnings plus the unsafe, allow, line-length, and lint-inheritance rules
   oracle      differential suite: neog vs pinned rg (--release, --filter S, --list, -v)
               NEOG_ORACLE_BIN=/path replaces the binary under test
-  bench       run the Criterion benches (extra arguments pass through)
-  build-pgo   PGO and BOLT release build (Milestone 3)
+  bench       wall-time neog vs rg on the 4 corpus presets, parity-checked
+              --bin P (repeatable)  --preset NAME  --runs N  --scale N  --rg P  --filter S
+              --criterion runs the Criterion benches instead; arguments after -- pass to cargo
+  build-pgo   PGO release build to target/release/neog-pgo, then BOLT when installed
+              --scale N trains on smaller corpora  --no-bolt skips the BOLT stage
   mutants     run cargo-mutants (extra arguments pass through)
 ";
 
@@ -46,8 +56,8 @@ fn dispatch(command: &str, extra: &[String]) -> Option<Result<(), String>> {
         "ci" => ci::run(&root),
         "tigerstyle" => tigerstyle::run(&root),
         "oracle" => oracle::run_with(&root, extra),
-        "bench" => tasks::bench(&root, extra),
-        "build-pgo" => tasks::build_pgo(&root),
+        "bench" => bench::run(&root, extra),
+        "build-pgo" => pgo::run(&root, extra),
         "mutants" => tasks::mutants(&root, extra),
         _ => return None,
     };
