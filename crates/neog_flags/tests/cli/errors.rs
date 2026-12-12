@@ -74,7 +74,10 @@ fn encodings_are_checked_against_the_label_table() {
         "gbk",
         "windows-1252",
     ] {
-        assert!(parse(&["-E", label, "x"]).search.encoding != neog_common::EncodingMode::Auto);
+        assert_ne!(
+            parse(&["-E", label, "x"]).search.encoding,
+            neog_common::EncodingMode::Auto,
+        );
     }
     assert_eq!(
         parse(&["-E", "none", "x"]).search.encoding,

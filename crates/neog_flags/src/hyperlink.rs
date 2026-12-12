@@ -100,7 +100,7 @@ fn parse_segments(format: &str) -> Result<Vec<HyperlinkSegment>, String> {
     if !literal.is_empty() {
         segments.push(HyperlinkSegment::Literal(literal));
     }
-    assert!(format.is_empty() == segments.is_empty());
+    assert_eq!(format.is_empty(), segments.is_empty());
     assert!(segments.windows(2).all(|pair| {
         !matches!(
             pair,

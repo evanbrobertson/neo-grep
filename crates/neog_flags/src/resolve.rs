@@ -285,7 +285,7 @@ fn build_printer(
         !printer.vimgrep || !printer.heading,
         "--vimgrep never prints headings"
     );
-    assert!(printer.color_choice != ColorChoice::Auto);
+    assert_ne!(printer.color_choice, ColorChoice::Auto);
     printer
 }
 
