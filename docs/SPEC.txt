@@ -1,0 +1,418 @@
+Engineering Specification: rgx — A 1:1 Byte-Identical, TigerStyle Ripgrep Rebuild in Safe Rust
+Status: Final 1.0 (Converged — 0 P0 / 0 P1 Across 8 Independent Convergence Gate Audits) Language: Rust (Edition 2024, #![deny(unsafe_code)] across all workspace crates) Methodology: TigerStyle (TigerBeetle) + oxabl CPU-Bound Data-Oriented Design + Modern Mechanical Sympathy Reference Oracle: BurntSushi/ripgrep 16.0.0 (tag 16.0.0, commit 669cb4c755db20b26c3af3d923c042ae224c7496, released 2026-11-22)
+1. Mission, Invariants, and Reference Oracle Contract
+rgx is a clean-room Rust reimplementation of ripgrep (rg) engineered to be 1:1 behaviorally identical, byte-for-byte with upstream rg 16.0.0 while pushing throughput and latency to hardware limits through Data-Oriented Design (DoD), pipeline fusion, L1-cache-resident sub-windowing, upfront memory allocation, zero-allocation hot paths, safe runtime SIMD multiversioning, Fat LTO, PGO, and BOLT.
+1.1 Priority Order (Non-Negotiable)
+Following TigerStyle and oxabl/docs/TIGER_STYLE.md, every design trade-off is resolved in strict priority order:
+Safety & Correctness: Byte-identical output and exit codes against upstream rg 16.0.0, zero unsafe code in workspace crates, zero panics on valid or adversarial inputs, explicit bounds on every loop/queue/buffer, and high assertion density.
+Performance: Mechanical sympathy for the OS, cache hierarchy (L1i/L1d/L2/L3), branch predictor, SIMD units (AVX-512/AVX2/NEON), and LLVM optimizer.
+Developer Experience: Clean 70-line functions, explicit naming with units last, zero technical debt, and self-contained cargo xtask verification.
+1.2 The Byte-Identical Oracle Contract
+Upstream rg 16.0.0 (commit 669cb4c755db20b26c3af3d923c042ae224c7496, pinned in xtask/src/oracle.rs and CI) is the sole behavioral specification wherever ambiguity exists:
+Deterministic modes (single file, stdin, --sort, --sortr, -j 1, --files sorted): stdout, stderr (normalized only for binary name rgx vs rg when comparing error prefixes, or matching rg verbatim when invoked as rg), and exit status MUST be byte-for-byte identical.
+Parallel unsorted mode (-j N with N > 1): The set of per-file output blocks MUST be byte-identical to upstream rg 16.0.0, and lines from two different files MUST NEVER interleave within a file's output block.
+Any divergence from upstream rg 16.0.0 is a P0 correctness bug, not an acceptable optimization trade-off.
+1.3 Explicit Scope, unsafe Policy, and Vetted Safe-API Dependencies
+Workspace unsafe Policy: #![deny(unsafe_code)] is enforced strictly across every workspace crate (including rgx_bench and xtask).
+Vetted External Safe-API Crates: memchr, regex-automata, regex-syntax, aho-corasick, encoding_rs, pulp (safe runtime AVX-512/AVX2/NEON dispatch), bytecount (safe SIMD popcount), itoa, crossbeam-deque (lock-free Chase-Lev work-stealing), rustix (safe Linux getdents64/openat/fadvise wrappers), mimalloc (rgx binary only), and stats_alloc (rgx_bench/tests/alloc_budget.rs only).
+--mmap / --no-mmap: Accepted as valid CLI flags for 1:1 CLI compatibility, but --mmap operates as a safe no-op using the buffered IoArena reader (because mmap over mutable files is inherently unsafe due to concurrent truncation SIGBUS UB). The oracle runs rg --no-mmap when testing mid-file NUL-byte boundaries past 64 KiB where upstream --mmap intentionally skips binary checks.
+Area
+In Scope (v1.0 Parity with rg 16.0.0)
+Deferred / Feature-Gated
+Search & Patterns
+Rust regex semantics, -F, -i/-S/-s, -w, -x, -v, -e, -f, -U, --multiline-dotall
+-P/--pcre2 (gated behind --features pcre2 in Phase 1; pure-Rust PCRE2 subset optional later)
+Traversal & Ignore
+.rgignore, .ignore, .gitignore, .git/info/exclude, global gitignore, hidden files, -g/-G/--glob-not/--iglob, -t/-T, -u/-uu/-uuu, -L, --max-depth, --max-filesize, --max-bytes, --one-file-system, --files, --in/--in0, RIPGREP_THREADS
+None (full parity required)
+Input & Encoding
+Raw UTF-8/arbitrary bytes, UTF-16LE/BE BOM auto-detect, UTF-8 BOM stripping, -E/--encoding, --crlf, --null-data, binary NUL detection (implicit/explicit/--binary/-a), stdin auto-detect, -z external decompression, --pre
+None (full parity required)
+Output Printers
+Standard (TTY/pipe, NO_COLOR/TERM=dumb, --heading, -n, --column, -b, -o, -A/-B/-C, --passthru, -r, --color, --colors, --vimgrep, --max-columns, --max-columns-preview, --hyperlink-format incl. zed), Summary (-c, --count-matches, --include-zero, -l, --files-without-match, -q, --stats), JSON Lines (--json)
+Shell completions (--generate, incl. complete-nushell) in final polish milestone
+Platforms
+Linux x86_64 / aarch64, macOS aarch64, Windows x86_64
+Linux io_uring batched read ring optional post-v1.0 behind audited safe wrapper
+2. Back-of-the-Envelope Performance Sketch (Hardware Reality)
+"The lack of back-of-the-envelope performance sketches is the root of all evil." — TigerStyle
+2.1 Where Upstream rg Hits Hardware Limits vs. Real Multi-Fold Win Zones
+Upstream ripgrep already runs near L3/DRAM bandwidth (~20–50 GB/s) on a single 1 GB file with a rare literal (rg needle huge.txt). Physics prevents a 100x speedup on bandwidth-bound single-file literal scans. Instead, rgx guarantees 1.0x–1.25x parity-or-better on bandwidth-bound scans and targets 2x–30x+ (up to 50x–100x in pathological/micro-scenarios) on CPU-bound, L1/L2-cache-bound, formatting-bound, and syscall-bound workloads:
+Workload Class
+Bottleneck in Upstream rg
+rgx Mechanical-Sympathy Redesign
+Realistic Target vs. rg 16.0.0
+Single large file, rare literal match
+DRAM / page-cache bandwidth
+256 KiB reads processed in 32 KiB L1d sub-windows, Linux fadvise(Sequential), zero-alloc scan
+1.0x–1.25x (hard floor: never regress)
+High-match-density (dense-match, -n, -o, --count-matches, --json)
+Intermediate framing, per-match fmt, byte-by-byte JSON escaping + separate UTF-8 pass, path re-escaping
+Fused L1-hot write_match_line (0 slabs), pulp 32B SIMD JSON+UTF-8 scan (on body with \n stripped, ~0.15 cyc/B), incremental ASCII LineNumberFormatter (~2–3 cyc), lazy pre-formatted file prefixes, adjacent-line memrchr skip
+4x–20x (up to 30x–50x+ on --json / --count-matches / -c)
+Summary & inverted modes (-l, -q, -c, --count-matches, -v)
+Generic searcher overhead / line splitting
+Eligibility-gated monomorphized fast loops (search_exists, search_count_matches, search_count_lines, -v gap-bulk-emit) with zero dead \n/memrchr work
+3x–30x
+Massive tiny-file trees (tiny-tree, 50k+ files, deep .gitignore)
+std::fs::read_dir + DirEntry allocs, full-path open(), negative .gitignore probes, mutex contention
+Linux rustix getdents64 (walker-owned 32 KiB buffer, 0 allocs) + d_type + openat/O_NOATIME + zero negative ignore probes, Chase-Lev crossbeam-deque, lock-free Arc<IgnoreNode> basename fast path, mimalloc
+2x–6x (up to 10x+ on deep .gitignore stacks)
+Complex / ASCII / case-insensitive regexes (regex-stress)
+Serial DFA latency (~4.5 cyc/B), common-first-byte -i storms, Unicode dispatch on ASCII, PikeVM fallbacks
+DFA ACCEL states jumping to memchr1/2/3 (~0.1 cyc/B), rare-byte + 2-byte -i prefilter, L1-resident ShortBitapEngine ([u64; 256], fixed-length ASCII classes, ~1.5 cyc/B), pulp SIMD pure-ASCII fast path
+2x–15x+ (up to 50x–100x when bypassing PikeVM or serial DFA loops)
+2.2 Per-Operation Cost Budgets (Control Plane vs. Data Plane)
+Startup / Control Plane: ≤ 150 heap allocations total (CLI parse, config load, regex compile, worker thread + arena initialization).
+Per-File Hot Path (rgx_search, rgx_printer, rgx_ignore, Linux rgx_walk): 0 heap allocations on Linux (getdents64 into walker-owned buffer + raw Vec<u8> PathScratch) and 0 heap allocations across rgx_ignore/rgx_search/rgx_printer on macOS/Windows.
+Per-Line / Per-Match Hot Path: 0 heap allocations, strictly prohibited.
+Syscalls per Small File (≤ 64 KiB): Minimum POSIX floor: 4 syscalls (openat + read(N) + read(0) EOF + close; never skip EOF read(0) based on st_size so /proc, /sys, and growing files are never truncated); 0 stat syscalls when d_type == DT_REG and --max-filesize/--sort mtime are unset; 0 negative .gitignore/.ignore/.rgignore openat probes on downward child traversal when absent from getdents64.
+Steady-State Memory Footprint per Worker Thread: Fixed upfront budget of ~1.6 MiB per worker (IoArena + SearchScratch + walker getdents_buffer), 128-byte aligned to prevent false sharing.
+3. TigerStyle + oxabl Engineering Discipline
+3.1 Workspace Lints & Clippy Configuration (Active From Day 1)
+Every crate MUST inherit [lints] workspace = true and maintain zero warnings and zero ad-hoc #[allow] attributes from commit 1:
+[workspace.lints.rust]unsafe_code = "deny"unused_must_use = "deny"[workspace.lints.clippy]all = { level = "deny", priority = -1 }pedantic = { level = "warn", priority = -1 }too_many_lines = "deny"too_many_arguments = "deny"unwrap_used = "deny"expect_used = "warn"let_underscore_must_use = "deny"cast_possible_truncation = "deny"cast_sign_loss = "deny"cast_possible_wrap = "deny"disallowed_methods = "deny"todo = "deny"unimplemented = "deny"dbg_macro = "deny"large_types_passed_by_value = "warn"large_enum_variant = "warn"fn_params_excessive_bools = "warn"collapsible_if = "allow"collapsible_else_if = "allow"struct_excessive_bools = "allow"missing_errors_doc = "allow"missing_panics_doc = "allow"module_name_repetitions = "allow"must_use_candidate = "allow"
+Root clippy.toml:
+too-many-lines-threshold = 70too-many-arguments-threshold = 5allow-unwrap-in-tests = trueallow-expect-in-tests = truedisallowed-methods = [    { path = "std::sync::mpsc::channel", reason = "Unbounded channel prohibited; use bounded channel or bounded deque with explicit capacity." },]
+rgx_flags uses a static flag-descriptor table (const FLAGS: &[FlagSpec]) to stay cleanly under 70 lines per function.
+xtask and rgx_bench propagate Result cleanly instead of .expect() outside #[cfg(test)].
+3.2 Release Profile, Allocator Isolation, PGO + BOLT, and Codegen Discipline
+[profile.release]opt-level = 3lto = "fat"codegen-units = 1panic = "abort"strip = "symbols"[profile.bench]inherits = "release"debug = "line-tables-only"strip = "none"[profile.dev]debug = "line-tables-only"[profile.dev.package."*"]debug = false
+Global Allocator Isolation (Zero Feature-Unification Conflicts):
+rgx/src/main.rs (binary-only crate, never depended on by rgx_bench) unconditionally installs #[global_allocator] static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc; (100% safe, eliminates glibc malloc contention on macOS/Windows walks and control-plane allocations).
+rgx_bench/tests/alloc_budget.rs (standalone harness = false integration test binary) installs stats_alloc::StatsAlloc::system() exclusively in that test binary. No library crate installs a #[global_allocator], so Criterion benches and cargo test --workspace never collide.
+Full Monomorphization (Zero dyn Trait, Zero Hot Enum Branches): Dispatch match engine once per file into search_file_inner<E: EngineOps, P: PrinterSink, const COUNT_LINES: bool>(...). Zero enum branches, zero Box pointer chasing, and zero line-counting instructions when !need_line_numbers.
+L1i / Uop-Cache Hygiene (#[cold] #[inline(never)]): Annotate every slow path (binary NUL bailout, UTF-16 transcoding, slab/stdout flush, --max-columns, base64 invalid-UTF-8 JSON fallback, DFA state-miss compilation, O_NOATIME EPERM retry) with #[cold] #[inline(never)] so LLVM outlines them to .text.unlikely. Use output_buffer.reserve(line.len().saturating_mul(2).saturating_add(128)) as an upfront per-line hint (and flush mid-line on continuation boundaries so pathological 6× JSON control-byte expansion never forces unbounded growth).
+PGO + llvm-bolt: cargo xtask build-pgo runs a two-stage pipeline: (1) PGO instrumentation + training on the 4 corpus presets + -Cprofile-use, followed by (2) optional llvm-bolt post-link basic-block reordering.
+#[should_panic] tests: Run under [profile.test] (panic = "unwind"); gate with #[cfg(not(panic = "abort"))].
+3.3 Memory Discipline, L1 Sub-Windowing & Explicit Upper-Bound Constants
+Every limit is a named pub const in rgx_common::limits (with const _: () = assert!(...); cross-checks):
+Constant (rgx_common::limits)
+Value
+Rationale
+READ_CHUNK_BYTES
+256 * 1024 (256 KiB)
+Amortizes read() syscalls; triggers Linux fadvise(Sequential) when filled on chunk 0
+SCAN_SUBWINDOW_BYTES
+32 * 1024 (32 KiB)
+L1d-resident processing sub-window (snapped to line terminator; never splits a single line > 32 KiB)
+BINARY_SNIFF_WINDOW_BYTES
+64 * 1024 (64 KiB)
+Exact upstream rg binary-detection boundary; NUL-sniffed before running the two 32 KiB sub-windows inside it
+COMPACT_THRESHOLD_BYTES
+64 * 1024 (64 KiB)
+Defer copy_within tail compaction until < 64 KiB free space remains; if unconsumed_start == 0 (single line > 256 KiB), grow read_buffer up to MAX_LINE_BYTES
+GETDENTS_BUFFER_BYTES
+32 * 1024 (32 KiB)
+Pre-allocated walker-owned Linux rustix::fs::RawDir buffer (0 allocs per dir/entry)
+MAX_LINE_BYTES
+256 * 1024 * 1024 (256 MiB)
+Hard upper bound on a single non-\n line (strictly < u32::MAX)
+MAX_MULTILINE_FILE_BYTES
+1024 * 1024 * 1024 (1 GiB)
+Hard upper bound for -U full-file buffer (strictly < u32::MAX)
+RETAIN_BUFFER_CAP_BYTES
+4 * 1024 * 1024 (4 MiB)
+Between files (never in hot loop), shrink oversized read_buffer, transcode_buffer, context_ring, and output_buffer back to initial capacity if capacity exceeded 4 MiB
+MATCH_SPAN_SLAB_CAPACITY
+8_192 entries (64 KiB)
+Secondary/context slab; flush & clear() on saturation
+LINE_RECORD_SLAB_CAPACITY
+2_048 entries (64 KiB)
+Context/-U slab only (bypassed on fused hot path)
+CONTEXT_BUFFER_CAPACITY
+64 * 1024 (64 KiB)
+Contiguous sliding/compacting before-context buffer (grows up to MAX_LINE_BYTES, shrunk between files)
+OUTPUT_BUFFER_CAPACITY
+1024 * 1024 (1 MiB)
+Stream-flush at ≥ 75% full (including between LINE_FLAG_CONTINUATION chunks); when threads > 1, acquire and hold the stdout MutexGuard through end_file so multi-chunk files never interleave
+PATH_SCRATCH_CAPACITY
+4 * 1024 (4 KiB)
+Pre-allocated Vec<u8> (Unix) / PathBuf (Windows)
+MAX_DFA_CACHE_BYTES
+2 * 1024 * 1024 (2 MiB)
+Fixed Phase 2 DFA state slab per worker; flush cleanly on saturation
+MAX_WALK_DEPTH
+4_096
+Prevents path/stack exhaustion on adversarial directory trees
+MAX_WORKERS
+256
+Hard cap on -j / RIPGREP_THREADS worker threads
+LOCAL_DEQUE_MAX_ITEMS
+1_024
+Per-worker Chase-Lev deque cap (falls back to in-thread DFS when full—deadlock-free & bounded)
+3.4 Safe Rust Compiler-Optimization & SIMD Playbook (Zero unsafe)
+Runtime CPU Feature Multiversioning (pulp): Dispatch pure-ASCII detection, 32-byte SIMD JSON escape+UTF-8 validation, and SIMD newline counting once per chunk via pulp::Arch::new().dispatch(...), unlocking AVX-512 / AVX2 / SSE4.2 / NEON at runtime instead of stalling at SSE2.
+256-Entry Lookup Tables ([T; 256]) for Zero-Cost Bounds-Check Elimination: ASCII_LOWER_LUT, WORD_BYTE_LUT, JSON_ESCAPE_LUT, BYTE_FREQ_RANK, and BYTE_CLASS_LUT indexed by byte as usize compile to single indexed loads with zero bounds checks.
+3-Partition Power-of-2 Table Masking for Dynamic DFA Bounds-Check Elimination: Allocate FlatTableDfaEngine's transition Vec<u32> with a power-of-2 length table_len (table_mask = table_len - 1). Partition state offsets into three contiguous ranges:
+[0 .. special_min): Normal states (valid transition rows inside table).
+[special_min .. table_len): In-table special states (MATCH, ACCEL, each with valid transition rows inside table; MATCH and ACCEL are disjoint unless greedy match-end update + EOI transition are explicitly handled).
+[table_len ..): Non-table sentinels (DEAD, QUIT, UNKNOWN, never indexed into table). Check if state_offset >= special_min { ... } before indexing table[(state_offset + class_id) & table_mask], assert table.len() == table_mask + 1 once before the loop, and assert state_offset + class_count <= table_len at state allocation.
+False-Sharing Elimination (CachePadded<T>): Wrap all cross-thread atomics and per-worker state (STOP_SEARCH, ErrorSink::has_nonfatal_error, stdout Mutex, WorkerContext, per-worker SearchStats) in #[repr(align(128))] pub struct CachePadded<T>(pub T);.
+Compile-Time Size, Alignment, and Copy Locks + Free Functions with Primitive / Small Copy Arguments + Tight Direct Loops over Iterator Adaptors.
+3.5 Control Flow, Assertions, Limits, and Naming
+Function length: Hard limit of 70 lines (clippy::too_many_lines = "deny"). Push if/match up; push straight-line for loops and pure helpers down.
+Line length: Hard limit of 100 columns (rustfmt.toml: max_width = 100).
+Assertion density: Crate-level average ≥ 2 assertions per non-trivial function. Use assert! by default; debug_assert! only when benchmark-proven hot. Split compound assertions (assert!(a); assert!(b);); pair producer/consumer assertions; state invariants positively (if index < count).
+Naming & Comments: snake_case, zero abbreviations (source/target), units last (offset_bytes, chunk_bytes_max, match_count), explicit library options (no ..Default::default()), full-sentence why comments, all automation in xtask/.
+4. Workspace Architecture & Frozen Swarm Contracts
+Milestone 0 freezes every shared type, field list, and trait signature in rgx_common so Milestone 1's four parallel agents (rgx_flags, rgx_ignore+rgx_walk, rgx_regex+rgx_search, rgx_printer) compile and test independently with zero cross-agent blockers.
+4.1 Crate Dependency Graph (100% Acyclic)
+Crate
+Responsibility
+Allowed Workspace Dependencies
+rgx_common
+Bounded newtypes (ByteOffset, FileOffset, LineNumber, FileId, PatternId), CachePadded<T>, limits constants, LUTs (ASCII_LOWER_LUT, WORD_BYTE_LUT, JSON_ESCAPE_LUT, BYTE_FREQ_RANK), IoArena, PathScratch, frozen shared configs (WalkConfig, SearchConfig, PrinterConfig, CaseMode, BinaryMode, EncodingMode, SortConfig, ColorSpec, ContextConfig, OutputMode), SearchTarget, WalkVisitor/WalkControl, SearchFastPath, effective_binary_mode, MatchSpan, MatchLineView, MatchBatchView, LineMatchRecord, CaptureSlots, ReplacementTemplate, PrinterSink trait, OutputSink trait, FileStats, SearchStats, Diagnostic, Severity, ErrorSink, test-counters.
+None (std only)
+rgx_flags
+Table-driven zero-alloc CLI parser (const FLAGS: &[FlagSpec]), RIPGREP_CONFIG_PATH & RIPGREP_THREADS loader, LowArgs → rgx_common config structs, help/version text.
+rgx_common
+rgx_ignore
+.gitignore / .ignore / .rgignore / .git/info/exclude / global ignore / -g/-G/--iglob / --type parser, lock-free Arc<IgnoreNode> hierarchy, order-preserving tiered matcher with (entry_name, is_dir) basename-only fast path and transitive has_path_rules.
+rgx_common
+rgx_walk
+Lock-free Chase-Lev (crossbeam-deque) parallel directory work-stealing walker driving WalkVisitor, walker-owned Linux rustix getdents64 + d_type + openat/O_NOATIME (with immediate same-file EPERM retry) + zero negative ignore probes on downward child traversal (with full startup upward ancestor walk; safe std::fs fallback on macOS/Windows), symlink loop tracker, --in/--in0 reader, --sort/--sortr, --files.
+rgx_common, rgx_ignore
+rgx_regex
+Pattern compiler, HIR analyzer, private EngineOps trait + static-dispatch SearchEngine enum, SearchScratch (Phase 1: memchr, rare-byte AsciiCaseInsensitiveEngine, aho-corasick, regex-automata; Phase 2: pulp ASCII detector, fixed-length ShortBitapEngine, 3-partition FlatTableDfaEngine with ACCEL states, BoundedThompsonNfaEngine).
+rgx_common
+rgx_search
+CachePadded<WorkerContext>, monomorphized search_file_inner<E: EngineOps, P: PrinterSink, const COUNT_LINES: bool>, fused direct-to-printer hot path, eligibility-gated summary/inverted fast paths (search_exists, search_count_matches, search_count_lines, search_invert_bulk), 64 KiB binary-sniff window containing 32 KiB L1 sub-windows, Linux fadvise(Sequential), bytecount newline counting, adjacent-line memrchr skip, --max-bytes, UTF-8/UTF-16 BOM & -E, -U multiline, contiguous before-context buffer, -z & --pre.
+rgx_common, rgx_regex
+rgx_printer
+Monomorphized PrinterSink implementations (StandardPrinter, SummaryPrinter, JsonPrinter), fused write_match_line(&mut self, view: &MatchLineView<'_>, ...), pulp 32B SIMD JSON escape+UTF-8 fast-scan (body with \n stripped), incremental ASCII LineNumberFormatter + itoa, lazy per-file pre-formatted path prefixes, ANSI colors, ReplacementTemplate + CaptureSlots, hyperlinks. No dependency on rgx_regex!
+rgx_common
+rgx (bin)
+Thin binary-only entrypoint: MiMalloc global allocator, rgx_flags::parse, thread pool + WorkerContext creation, dispatch to rgx_walk → rgx_search → rgx_printer, BrokenPipe handling, exact exit-code resolution.
+All rgx_* crates
+rgx_bench
+Criterion + CodSpeed + standalone harness = false stats_alloc allocation-budget test binary (zero unsafe in workspace!) and in-memory FS fixtures (not published).
+All rgx_* crates (except rgx bin)
+xtask
+cargo xtask ci, tigerstyle, oracle, bench, mutants, build-pgo (PGO + BOLT).
+Standard tooling only
+fuzz
+cargo-fuzz targets: CLI parser, ignore matcher, regex differential, binary/encoding searcher, JSON printer.
+Core crates
+4.2 Core Data-Oriented Layouts (rgx_common, Compile-Time Locked)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]#[repr(transparent)]pub struct ByteOffset(pub u32);#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]#[repr(transparent)]pub struct FileOffset(pub u64);#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]#[repr(transparent)]pub struct LineNumber(pub u64);#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]#[repr(transparent)]pub struct FileId(pub u32);#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]#[repr(transparent)]pub struct PatternId(pub u16);/// 128-byte cache-line padding to eliminate false sharing and L2 spatial prefetcher stalls.#[derive(Debug)]#[repr(align(128))]pub struct CachePadded<T>(pub T);#[derive(Debug, Clone, Copy, PartialEq, Eq)]#[repr(u8)]pub enum LineKind {    Match = 0,    Context = 1,    Separator = 2,}/// Bitflags for `LineMatchRecord::flags` and `MatchLineView::flags`.pub const LINE_FLAG_CONTINUATION: u8 = 0b0000_0001; // Submatch chunk continues previous chunk for same line.pub const LINE_FLAG_FINAL: u8        = 0b0000_0010; // Final submatch chunk for this line.pub const LINE_FLAG_HAS_CRLF: u8     = 0b0000_0100; // Line terminated by `\r\n` under `--crlf`./// Half-open byte span `[start_bytes, end_bytes)` strictly **line-relative** (`0..=line.len()`, i.e., relative to `view.line` in `write_match_line` and relative to `record.line_start_bytes` in `write_batch`; `CaptureSlots` uses the same line-relative base).#[derive(Debug, Clone, Copy, PartialEq, Eq)]#[repr(C)]pub struct MatchSpan {    pub start_bytes: ByteOffset,    pub end_bytes: ByteOffset,}const _: () = assert!(std::mem::size_of::<MatchSpan>() == 8);const _: () = assert!(std::mem::align_of::<MatchSpan>() == 4);/// Zero-copy view passed to `PrinterSink::write_match_line` (4 args including `&mut self` <= 5 limit).#[derive(Debug, Clone, Copy)]pub struct MatchLineView<'a> {    pub line: &'a [u8],    pub line_number: Option<LineNumber>,    pub absolute_offset_bytes: FileOffset,    pub first_span: Option<MatchSpan>, // None for 0-span lines (`-v`); Some(span) = 0 slab writes for 1-match lines (~95% of lines), incl. valid zero-width `[0, 0)`.    pub extra_spans: &'a [MatchSpan],    pub flags: u8,}/// Zero-copy batch view passed to `PrinterSink::write_batch` (3 args including `&mut self` <= 5 limit).#[derive(Debug, Clone, Copy)]pub struct MatchBatchView<'a> {    pub chunk: &'a [u8],    pub records: &'a [LineMatchRecord],    pub spans: &'a [MatchSpan],    pub captures: &'a CaptureSlots,}/// Batch record used for context (`-B`/`-C`) and `-U` multiline paths.#[derive(Debug, Clone, Copy, PartialEq, Eq)]#[repr(C)]pub struct LineMatchRecord {    pub line_start_bytes: ByteOffset,    pub line_end_bytes: ByteOffset,    pub submatch_start_index: u32,    pub submatch_count: u16,    pub kind: LineKind,    pub flags: u8,    pub line_number: LineNumber,    pub absolute_offset_bytes: FileOffset,}const _: () = assert!(std::mem::size_of::<LineMatchRecord>() == 32);const _: () = assert!(std::mem::align_of::<LineMatchRecord>() == 8);const _: () = {    const fn assert_copy<T: Copy>() {}    assert_copy::<ByteOffset>();    assert_copy::<FileOffset>();    assert_copy::<LineNumber>();    assert_copy::<FileId>();    assert_copy::<PatternId>();    assert_copy::<LineKind>();    assert_copy::<MatchSpan>();    assert_copy::<LineMatchRecord>();};
+4.3 Frozen Cross-Crate Contracts (Committed in Milestone 0)
+Frozen Config & Stats Structs (rgx_common::config, rgx_common::stats):
+WalkConfig: paths, in_files (--in/--in0), threads, max_depth, max_filesize, follow_symlinks, one_file_system, hidden, ignore_flags (vcs/parent/global/dot/rgignore), globs (-g/-G/--iglob), types (-t/-T/--type-add/--type-clear), sort: SortConfig, files_only, preopen_files: bool (false when --pre or --files is active!).
+SearchConfig: patterns, fixed_strings, case_mode: CaseMode, word_regexp, line_regexp, invert_match, multiline, multiline_dotall, crlf, null_data, binary_mode: BinaryMode, encoding: EncodingMode, max_count: Option<u64>, max_bytes: Option<u64>, context: ContextConfig, passthru, search_zip, pre_command, pre_globs, need_line_numbers, need_captures, fast_path: SearchFastPath (General | Exists | CountMatches | CountLines | InvertBulk, precomputed from CLI + PrinterConfig + HIR flags so rgx_search never reads PrinterConfig directly).
+PrinterConfig: output_mode: OutputMode (Standard | Summary(SummaryKind) | Json), binary_mode: BinaryMode, crlf: bool, null_data: bool, heading, line_number, column, byte_offset, only_matching, with_filename, null_path_separator, color_choice, color_specs, hyperlink_format, context_separator, max_columns, max_columns_preview, include_zero, stats, replacement: Option<ReplacementTemplate>. Both rgx_search and rgx_printer compute each file's active binary mode via one shared helper rgx_common::effective_binary_mode(cfg_mode, target.is_explicit, target.is_stdin) -> BinaryMode.
+FileStats & SearchStats: elapsed_nanos: u128, searches: u64, searches_with_match: u64, bytes_searched: u64, bytes_printed: u64, matched_lines: u64, matches: u64.
+PathScratch, SearchTarget, and WalkVisitor (rgx_walk → rgx_search):
+PathScratch: On #[cfg(unix)], backed by Vec<u8> + safe OsStrExt::from_bytes (push = push(b'/') + extend_from_slice; pop = truncate(saved_len)). On #[cfg(windows)], backed by PathBuf::with_capacity(PATH_SCRATCH_CAPACITY) using push/pop.
+SearchTarget<'a>: { path: Option<&'a Path>, preopened_file: Option<std::fs::File>, is_explicit: bool, is_stdin: bool }. On Linux (#[cfg(target_os = "linux")]), when WalkConfig::preopen_files is true, rgx_walk opens the regular file via rustix::fs::openat(&dir_fd, entry_name, ...) and converts OwnedFd via #[cfg(unix)] std::fs::File::from(fd). When --pre or --files is active, preopen_files is false (no wasted openat or spurious EACCES).
+WalkVisitor: rgx_walk::walk_parallel(cfg: &WalkConfig, error_sink: &ErrorSink, make_worker: impl Fn(usize) -> W + Sync, visit: impl Fn(&mut W, SearchTarget<'_>) -> WalkControl + Sync) (4 args ≤ 5) where WalkControl is Continue | Quit. rgx_walk reports directory/file openat EACCES, explicit ENOENT, symlink loops under -L, and unreadable --in/--in0 files to error_sink as Severity::NonFatal. Each walker thread owns its own PathScratch (4 KiB) and getdents_buffer: Vec<u8> (32 KiB) inside rgx_walk, completely separate from W, so RawDir never aliases visit(&mut worker, target).
+Fused PrinterSink Static-Dispatch Trait (rgx_search → rgx_printer, All Methods ≤ 5 Args): Monomorphized generically in search_file_inner<E: EngineOps, P: PrinterSink, const COUNT_LINES: bool>(...):
+fn begin_file(&mut self, target: &SearchTarget<'_>, out: &mut Vec<u8>); — copies raw path bytes (0 allocs) into printer-owned raw_path_buf: Vec<u8> and sets prefix_ready = false; on the first emitted event in write_match_line / write_batch / end_file, lazily formats raw_path_buf into printer-owned formatted_prefix_buf: Vec<u8> (<color><path><reset> without <sep> for Standard; "path":<Data> for JSON) so 99%+ non-matching files in tiny-tree pay zero formatting cost.
+fn write_match_line(&mut self, view: &MatchLineView<'_>, captures: &CaptureSlots, out: &mut Vec<u8>); (4 args including &mut self—cleanly satisfies too_many_arguments = 5!). Streams continuation chunks via LINE_FLAG_CONTINUATION / LINE_FLAG_FINAL for single lines with > 8,192 matches.
+fn write_batch(&mut self, batch: &MatchBatchView<'_>, out: &mut Vec<u8>); (3 args including &mut self—cleanly satisfies too_many_arguments = 5!; used for -B/-C context and -U multiline, with io.context_ring flushed in a separate call before current-chunk records).
+fn on_binary_detected(&mut self, offset: FileOffset); and fn stop_after_binary_match(&self) -> bool (default false; true in StandardPrinter). Called by rgx_search as soon as the 64 KiB sniff finds the first NUL under BinaryMode::Convert, before emitting matches from that window: StandardPrinter suppresses raw binary match-line writes (signaling rgx_search to stop after recording the first post-NUL match) and writes either binary file matches (found "\0" byte around offset N) or WARNING: stopped searching binary file after match (found "\0" byte around offset N) to stdout in end_file, while JsonPrinter and SummaryPrinter keep emitting/counting.
+fn end_file(&mut self, binary_offset: Option<FileOffset>, stats: &FileStats, out: &mut Vec<u8>);
+fn finish(&mut self, total: &SearchStats, out: &mut Vec<u8>);
+Frozen OutputSink Streaming & BrokenPipe Contract (rgx_common → rgx_search / rgx): pub trait OutputSink { fn flush_chunk(&mut self, out: &mut Vec<u8>) -> std::io::Result<()>; fn finish_file(&mut self, out: &mut Vec<u8>) -> std::io::Result<()>; }. Passed into rgx_search (within <= 5 args); rgx_search calls sink.flush_chunk(&mut io.output_buffer)? whenever io.output_buffer.len() >= OUTPUT_BUFFER_CAPACITY * 3 / 4 (including between LINE_FLAG_CONTINUATION chunks) and sink.finish_file(&mut io.output_buffer)? after printer.end_file(...), aborting cleanly on io::ErrorKind::BrokenPipe. In rgx (threads > 1), OutputSink lazily acquires Option<MutexGuard<'_, ...>> on the first flush_chunk and drops it in finish_file.
+CaptureSlots & ReplacementTemplate Contract: CaptureSlots { slots: Vec<Option<MatchSpan>>, group_count: u16 } stores capture group g of match m at slots[m * group_count as usize + g as usize]. ReplacementTemplate in rgx_common exposes resolve_capture_names(&mut self, lookup: impl Fn(&str) -> Option<u16>) so rgx (Milestone 2) resolves -r '${name}' references against rgx_regex capture names into u16 indices without coupling rgx_flags or rgx_printer to rgx_regex.
+Shared Diagnostics (Diagnostic, Severity, & ErrorSink in rgx_common):
+pub enum Severity { Fatal, NonFatal, Warning }.
+Severity::NonFatal (e.g., unreadable file) always sets CachePadded<AtomicBool> (has_nonfatal_error) regardless of --no-messages (triggering exit 2 unless -q matched) and prints to stderr unless --no-messages.
+Severity::Warning (e.g., unreadable RIPGREP_CONFIG_PATH) prints to stderr unless --no-messages and does NOT set has_nonfatal_error. (Note: implicit binary warnings are not routed to ErrorSink; StandardPrinter::end_file writes them directly to stdout matching rg 16.0.0.)
+4.4 Upfront Worker Memory & Lock-Free Parallel Directory Work-Stealing
+Each search worker owns a CachePadded<WorkerContext> allocated once at startup:
+io: IoArena: read_buffer (256 KiB), transcode_buffer (lazy 256 KiB), match_spans (8,192 entries), line_records (2,048 entries, lazy for -B/-C/-U), capture_slots (lazy if -r uses groups), context_ring (64 KiB if -B/-C > 0), output_buffer (1 MiB). (Each worker-owned PrinterSink separately pre-allocates raw_path_buf (4 KiB) and formatted_prefix_buf (4 KiB).)
+scratch: SearchScratch: pre-allocated regex_automata::meta::Cache / Phase 2 DFA slab (≤ 2 MiB) / Bitap & PikeVM sparse-set.
+Each rgx_walk thread separately owns its PathScratch (4 KiB) and its 32 KiB getdents_buffer (#[cfg(target_os = "linux")]), avoiding any duplicate path buffer inside IoArena.
+Lock-Free Chase-Lev Directory Work-Stealing (crossbeam-deque):
+Each worker owns a local LIFO Worker<DirTask> capped at LOCAL_DEQUE_MAX_ITEMS = 1_024 (falling back to in-thread DFS if full—deadlock-free and bounded) and steals from peer Stealer<DirTask>s or the global Injector<DirTask>.
+On Linux (#[cfg(target_os = "linux")] with rustix), downward child traversal reads directories via RawDir::new(&dir_fd, &mut walk_state.getdents_buffer), skips .rgignore/.ignore/.gitignore openat calls unless those names appeared in getdents64 (while still performing the full upward ancestor walk at startup from each root path!), checks d_type (0 stat calls for DT_REG/DT_DIR, falling back to stat/fstatat when d_type == DT_UNKNOWN—e.g., XFS without ftype, NFS, FUSE—or DT_LNK under -L), opens regular files via openat(&dir_fd, name, RDONLY | CLOEXEC | NOATIME) (if EPERM occurs, immediately retry that same file without O_NOATIME and clear a per-directory use_noatime flag), and invokes visit(&mut worker, target) in-thread.
+5. 1:1 Behavioral Compatibility Specification (rg 16.0.0)
+Agents MUST verify every rule below against pinned upstream rg 16.0.0 (669cb4c755db20b26c3af3d923c042ae224c7496) using cargo xtask oracle.
+5.1 CLI Arguments, Config File, Env Vars, and Precedence
+Config File (RIPGREP_CONFIG_PATH): Pre-scan raw argv up to -- for --no-config. Read RIPGREP_CONFIG_PATH only when set, non-empty, and --no-config was not seen before --. If unreadable, emit Severity::Warning to stderr via ErrorSink and continue executing (does not cause exit 2). Handle leading UTF-8 BOM on line 1; trim ASCII whitespace; ignore empty and # lines; each remaining line is one literal arg (relative paths resolve against CWD). Prepend config args before CLI args.
+Environment Variables (RIPGREP_THREADS, NO_COLOR, TERM): RIPGREP_THREADS sets default thread count (capped at MAX_WORKERS); overridden by -j/--threads in config or CLI.
+Path-List Inputs (--in / --in0, rg 16.0.0): --in <FILE> reads newline-delimited paths (--in0 <FILE> NUL-delimited). --in -/--in0 - reads paths from stdin (suppressing content search of stdin). All paths are is_explicit = true and combine in order with positional paths.
+Flag Precedence & Negation: Last flag wins (-i -s, -w -x, --color=..., --heading/--no-heading). Support all short flags, clusters (-inw, -A5, -uuu), --flag=value, --flag value, --, and all --no-* negations in rg 16.0.0.
+Pattern & Path Resolution: If -e or -f is given, all positionals are paths; else first positional is pattern. If no paths/no --in, search stdin if non-TTY (matching rg /dev/null/pipe heuristics), else .. Explicit - always means stdin.
+Case Sensitivity (-s, -i, -S): -S inspects parsed HIR literal nodes (or raw chars under -F) and enables case-insensitivity only if has_any_literal && !has_uppercase_literal (\p{Lower} and \w remain case-sensitive).
+Word (-w) & Whole-Line (-x) Lowering: -x wraps as ^(?:<pattern>)$; -w wraps using regex-automata's exact (?:\b{start-half})(?:<pattern>)(?:\b{end-half}). -w and -x override each other by last-flag-wins.
+5.2 Exit Codes & Broken Pipe Handling (Exact rg 16.0.0 Matrix)
+Condition
+Exit Code
+Notes
+≥ 1 match found AND 0 NonFatal/Fatal errors
+0
+Warnings (Severity::Warning) do not trigger exit 2
+≥ 1 match found AND -q/--quiet is active
+0
+Exits immediately on first match
+0 matches found AND 0 NonFatal/Fatal errors
+1
+Includes --files when 0 files found
+Any CLI parse error, invalid regex, OR ≥ 1 NonFatal I/O error (even if matches were found OR --no-messages suppressed stderr!)
+2
+Matches rg 16.0.0: --no-messages suppresses only stderr printing; errored && !quiet exits 2
+io::ErrorKind::BrokenPipe on stdout write
+0
+Catch BrokenPipe cleanly in stdout flush path and exit 0 (100% safe Rust, exact rg 16.0.0 behavior)
+5.3 Directory Traversal & Lock-Free Arc<IgnoreNode> Tiered Ignore Engine
+Precedence (highest to lowest): (1) CLI -g/-G/--glob-not/--iglob/-t/-T/--type-add/--type-clear (positive -g globs apply to files only; POSIX bracket classes; invalid-UTF-8 ignore line resilience; no error on ignored broken symlinks under -L); (2) .rgignore; (3) .ignore; (4) .gitignore (startup upward walk to Git root; .git may be a regular file gitdir: ... in worktrees/submodules); (5) .git/info/exclude; (6) global gitignore; (7) hidden files unless -./--hidden; (8) explicit CLI/--in paths bypass automatic filtering; (9) negation !foo/bar cannot re-include inside an already-ignored parent dir foo/. Unrestricted: -u, -uu, -uuu.
+Lock-Free Arc<IgnoreNode> + Basename-Only Fast Path (rgx_ignore):
+Each DirTask carries an immutable Arc<IgnoreNode> (zero arena locking across parallel workers; 1 atomic refcount increment per subdirectory).
+Split Tiers 0–3 (exact basename, extension, anchored prefix, compiled glob) into basename-only vs path-anchored rules. Propagate has_path_rules transitively: node.has_path_rules = local_has_path_rules || parent.has_path_rules || cli_has_path_globs.
+When node.has_path_rules == false, evaluate directly against (entry_name: &[u8], is_dir: bool) from getdents64 without touching PathScratch (is_dir ensures directory-only rules like foo/ match only directories and symlinks-to-dirs under -L).
+Every rule carries (precedence_level: u8, rule_index: u32, is_negated: bool); short-circuit remaining tiers only when winning_rule_index > max_rule_index of all remaining tiers at the same or higher precedence level.
+5.4 File Reading, 64 KiB Binary Windows, L1 Sub-Windows, Encodings, --max-bytes, and Multiline
+Buffered Reading, fadvise, and 64 KiB / 32 KiB Windowing:
+Read into IoArena.read_buffer (256 KiB). Always read until read() == 0 EOF (never shortcut on st_size so /proc, /sys, and growing files match rg 16.0.0). On #[cfg(target_os = "linux")], if chunk 0 fills all 256 KiB, issue rustix::fs::fadvise(fd, 0, 0, Advice::Sequential) once.
+Defer copy_within tail compaction until free space < COMPACT_THRESHOLD_BYTES (64 KiB); if unconsumed_start == 0 (single line > 256 KiB), grow read_buffer up to MAX_LINE_BYTES and never split a single line across 32 KiB sub-windows.
+Binary Detection (Exact 64 KiB Parity Window + stdout Parity):
+Disabled when -a/--text OR --null-data is active.
+Partition read_buffer into BINARY_SNIFF_WINDOW_BYTES (64 KiB, line-terminator-snapped) windows. Sniff NULs across the full 64 KiB window first before running the two 32 KiB L1d sub-windows inside it—this guarantees byte-for-byte parity with rg 16.0.0 --no-mmap on every silent-skip vs. partial-match-then-warn boundary.
+Implicit file (BinaryMode::Quit / quit(0)): Quits on the first NUL byte in the 64 KiB window; if ≥ 1 match was already printed in an earlier 64 KiB window, StandardPrinter::end_file writes <prefix>WARNING: stopped searching binary file after match (found "\0" byte around offset N) directly to stdout (unaffected by --no-messages and does not set exit 2, matching rg 16.0.0; SummaryPrinter follows rg 16.0.0's exact -c/--include-zero behavior on Quit binary files using binary_offset + stats).
+Explicit file / stdin / --binary (BinaryMode::Convert / convert(0)): Follows rg 16.0.0's NUL-to-line-terminator conversion rather than quitting on the first NUL, so matches after a NUL byte are still found and emit binary file matches (found "\0" byte around offset N) to stdout.
+Encodings & BOM: Default raw UTF-8 (invalid UTF-8 preserved). Strip UTF-8 BOM (EF BB BF) at byte 0 (^foo matches at offset 0, not 3) unless -E none/--no-encoding. Auto-detect UTF-16LE/BE BOM and explicit -E <label> via encoding_rs into IoArena.transcode_buffer.
+--max-bytes <NUM> (rg 16.0.0): Cap bytes read/searched per file (honored by chunked reads, -U, and bytes_searched stats).
+Line Terminators & -U Multiline: \n default; --crlf; --null-data (disables NUL binary detection). -U reads full file into IoArena.read_buffer up to min(MAX_MULTILINE_FILE_BYTES, max_bytes).
+Compressed Files (-z) & Preprocessors (--pre):
+-z: Detect magic bytes and spawn rg 16.0.0's exact external decompressors (gzip -d -c, bzip2 -d -c, xz -d -c, lz4 -d -c, zstd -q -d -c, brotli -d -c, uncompress -c).
+--pre <cmd> (filtered by --pre-glob): Spawn Command::new(pre).arg(filepath) (passing path as argv[1], NOT piping file to stdin!) and search its stdout, matching rg 16.0.0.
+5.5 Output Printers (Byte-Identical + High-Throughput Formatting)
+High-Throughput Formatting Primitives (rgx_printer)
+Lazy Pre-Formatted Per-File Prefixes: Each worker-owned PrinterSink pre-allocates raw_path_buf (4 KiB) and formatted_prefix_buf (4 KiB). begin_file copies raw path bytes (0 allocs) and resets prefix_ready = false; the first emitted event lazily formats <color><path><reset> (without <sep>, so both : match and - context lines reuse it, and --heading prints it once) for Standard mode or "path":<Data> for JSON mode. Non-matching files pay zero path formatting cost.
+Incremental ASCII LineNumberFormatter: Maintain LineNumberFormatter { buf: [u8; 24], start: u8, current: u64 }. When target == current + 1, increment ASCII digits in place (~2–3 cycles); on jumps and for -b byte offsets, use itoa::Buffer (~8–10 cycles).
+pulp 32-Byte SIMD JSON Escape + UTF-8 Fast-Scan (Body-Only): Strip the trailing \n (or \r\n) before the SIMD scan so 0x0A never trips the fallback! Scan the body 32 bytes at a time checking (b < 0x20) | (b == b'"') | (b == b'\\') | (b >= 0x80) reduced with OR. When false (99%+ of lines), single vector extend_from_slice(body) proves zero escapes AND valid UTF-8 in one pass, then append the literal escape only for the terminator actually stripped (\\n, \\r\\n, or \\u0000 under --null-data, and nothing on EOF lines without a terminator). Only enter #[cold] scalar JSON_ESCAPE_LUT / UTF-8 / base64 fallback when non-zero.
+Standard, Summary, and JSON Parity Rules (rg 16.0.0)
+Standard: TTY auto-defaults (--heading, -n, --color=auto, suppressed by NO_COLOR/TERM=dumb/unset TERM on Unix); pipe defaults (--no-heading, --no-line-number, --color=never); -A/-B/-C (- sep, -- group sep); -m N (line count, trailing -A K incl. -v -m N -A K); --passthru; -o (zero-width match advancement by 1 UTF-8 codepoint respecting --crlf, -b -o per-match offset, -c -o = --count-matches); --column (1-based byte offset); --max-columns / --max-columns-preview; -r ({name}/$$); exact rg 16.0.0 ANSI colors (incl. #3630 trailing background reset) and --hyperlink-format (incl. zed).
+Summary: -c, --count-matches (-v counts 1/non-matching line, --include-zero), -l, --files-without-match, -q, --stats.
+JSON Lines (--json): Exact serde_json escaping, <Data> ({"text":"..."} vs {"bytes":"<base64>"}), stdin omits "path", exact <Elapsed> & <Stats> keys, begin/match (with "replacement" only when -r set)/context (submatches populated for -v --passthru)/end/summary in exact key order.
+6. Phased Regex & High-Throughput Search Engine Strategy
+6.1 Once-Per-File Monomorphized EngineOps Architecture (rgx_regex)
+pub enum SearchEngine {    // Phase 1 fast paths:    SingleLiteral(SingleLiteralEngine),    AsciiCaseInsensitiveLiteral(AsciiCaseInsensitiveEngine), // Rare-byte + 2-byte SIMD prefilter    MultiLiteral(Box<MultiLiteralEngine>),                   // aho-corasick Teddy SIMD    RegexAutomata(Box<RegexAutomataEngine>),    // Phase 2 custom safe-Rust specialized engines (graduated after 10M+ differential fuzzing):    ShortBitap(Box<ShortBitapEngine>),                       // Fixed-length ASCII class concat (<=64B)    CustomFlatDfa(Box<FlatTableDfaEngine>),                  // 3-partition + masked + ACCEL memchr1/2/3    CustomBoundedNfa(Box<BoundedThompsonNfaEngine>),}
+A private EngineOps trait implemented by every concrete engine is dispatched once per file via match engine into monomorphized search_file_inner<E: EngineOps, P: PrinterSink, const COUNT_LINES: bool>(...), eliminating all per-match enum branching and Box dereferencing.
+6.2 Eligibility-Gated Dedicated Search Fast Paths (rgx_search)
+Before entering any file search loop, short-circuit max_count == Some(0) immediately (emitting 0 matches for every file, matching rg -m 0 / rg -l -m 0). At compile time, HIR analysis in rgx_regex computes can_match_line_term (against b'\0' when null_data is true, b'\n' otherwise), can_match_cr, can_match_empty, has_line_anchors, and has_text_anchors; in non-multiline mode, \A/\z text anchors are lowered to line-terminator-aware (?m:^)/(?m:$) (honoring \n, --crlf, and --null-data)—or set has_text_anchors = true to force line-by-line scanning—so 32 KiB multi-line sub-window searches never mis-anchor \A/\z to sub-window boundaries. Trailing-Terminator Stripping (Upstream grep-searcher Rule): In all multi-line 32 KiB sub-window searches (search_file_inner and all four fast paths), skip 0-byte empty files (subwindow.is_empty()), then strip the single trailing line terminator (\n, \r\n under --crlf, or \0 under --null-data) from the haystack slice passed to engine.find_next_match while retaining the full slice for output emission—preventing phantom (?m:^$) matches at [subwindow.len(), subwindow.len()) after a trailing terminator (e.g., "foo\n" -> 0 matches, while "\n" -> "" -> 1 match).
+Each fast path is entered only when its strict eligibility predicate holds (otherwise falling back cleanly to the general monomorphized search_file_inner). Furthermore, in all four fast paths, if the 64 KiB binary sniff detects a NUL byte under BinaryMode::Convert (explicit file, stdin, or --binary), the fast path immediately bails out to search_file_inner / StandardPrinter before emitting that 64 KiB window so rg 16.0.0's NUL-to-terminator conversion and binary file matches (found "\0" byte around offset N) suppression remain 100% byte-identical:
+search_exists (-l, -q, --files-without-match): Eligible when max_count != Some(0) && !invert_match && !stats && !multiline && !can_match_line_term && !(crlf && can_match_cr) && !has_line_anchors && !has_text_anchors. Runs engine.find_next_match(subwindow, 0, scratch).is_some() after the 64 KiB NUL sniff. Zero \n scans, zero memrchr.
+search_count_matches (--count-matches / -c -o): Eligible when !invert_match && max_count.is_none() && !stats && !multiline && !can_match_line_term && !(crlf && can_match_cr) && !can_match_empty && !has_text_anchors. Tight find_next_match loop incrementing a u64 register. Zero \n scans.
+search_count_lines (-c): Eligible when !invert_match && !stats && !multiline && !can_match_line_term && !(crlf && can_match_cr) && !has_text_anchors. On match at end, count += 1 (respecting max_count), then jump forward with memchr(line_term, &subwindow[end..]) (b'\n' or b'\0' under --null-data). Zero memrchr, zero line-number counting.
+search_invert_bulk (-v): Eligible when output_mode == Standard && !with_filename && !heading && !line_number && !column && !byte_offset && !only_matching && !max_columns && !passthru && !stats && !multiline && max_count.is_none() && context.is_zero() && !can_match_line_term && !(crlf && can_match_cr) && !has_text_anchors. Bulk-copies non-matching gaps via out.extend_from_slice(&subwindow[gap_start..match_line_start]) after the 64 KiB NUL sniff (bailing out on NUL under BinaryMode::Convert, or quitting on NUL under BinaryMode::Quit) tracks file_stats.matched_lines (non-matching lines emitted), synthesizes a trailing terminator (\n, \r\n under --crlf, or \0 under --null-data) at EOF if the final non-matching line lacked one, and still calls printer.end_file(binary_offset, &file_stats, out) (StandardPrinter::end_file checks stats.matched_lines > 0 rather than only an internal flag set in write_match_line) so mid-file BinaryMode::Quit warnings on -v are emitted to stdout.
+Safe Adjacent-Line memrchr Skip + bytecount: Track prev_line_end_inclusive: Option<usize> (index immediately after the line terminator, or subwindow.len() on a final line without terminator; None before the first match in the sub-window) and prev_line_has_term: bool.
+Same line: matches!(prev, Some(prev_end) if (m.start < prev_end && m.end <= prev_end) || (!prev_line_has_term && m.start == prev_end && m.end == prev_end)) (handles zero-width EOF matches like c|$ on "abc" without emitting a phantom line!) → skip memrchr, memchr, and bytecount.
+Next line: matches!(prev, Some(prev_end) if prev_line_has_term && memchr(line_term, &subwindow[prev_end..m.start]).is_none()) → line_start = prev_end, line_number += 1, skip memrchr and bytecount.
+Otherwise: count gap terminators lazily with bytecount::count(gap, line_term) (compiled out when COUNT_LINES == false).
+6.3 Phase 1 & Phase 2 Engine Implementations
+Phase 1:
+SingleLiteralEngine: memchr::memmem::Finder (eligible only when no -w/anchors/captures).
+AsciiCaseInsensitiveEngine: Eligible only when !needle.is_empty() && needle.is_ascii() and no -w/anchors/captures, AND either (a) needle contains neither k/K (K) nor s/S (ſ) or (b) gated per 32 KiB sub-window on pulp pure-ASCII check (acc & 0x80) == 0. For needle.len() == 1, scan directly with memchr2(b_lo, b_hi). For needle.len() >= 2, pick rarest byte r1 (offset d1) and 2nd-rarest byte r2 (offset d2) via BYTE_FREQ_RANK: [u8; 256], scan with memchr2(r1_lo, r1_hi), verify r2, then verify full needle.
+MultiLiteralEngine (aho-corasick Teddy SIMD) and RegexAutomataEngine (regex-automata::meta::Regex, explicit config, Cache in SearchScratch).
+Phase 2 Custom Safe-Rust Engines (Graduated after 10M+ differential fuzz iterations + Callgrind win):
+pulp Pure-ASCII Sub-Window Detector: Enables ASCII-only WORD_BYTE_LUT and full ASCII case-folding safely on pure-ASCII sub-windows.
+ShortBitapEngine: Strictly restricted to fixed-byte-length ASCII character-class concatenations of length 1..=64 (e.g., ERR[0-9]{3}—no +/*/?, no variable {m,n}, no anchors/word boundaries). Uses L1d-resident [u64; 256] (2 KiB) Shift-Or (state = (state << 1) | masks[b as usize]) and resets state = !0 immediately after every match to preserve non-overlapping -o/--count-matches semantics (~1.5 cycles/byte).
+3-Partition FlatTableDfaEngine with ACCEL States:
+Premultiplied next_state_offset = state_id * class_count, power-of-2 table_len, 3-way partition ([0..special_min) normal, [special_min..table_len) in-table MATCH/ACCEL states, [table_len..) non-table DEAD/QUIT/UNKNOWN sentinels), and 1-byte delayed-match protocol.
+Acceleration States (ACCEL): Any non-MATCH state self-looping on ≥ 253 of 256 bytes (1–3 escape bytes) is tagged in ACCEL with escape bytes in accel_bytes: Vec<[u8; 4]>. On hitting ACCEL, jump out to memchr/memchr2/memchr3 at ~30 GB/s (~0.1 cycles/byte); if memchr returns None, still run the EOI / end-of-subwindow transition so 1-byte delayed matches at the final byte are never missed.
+BoundedThompsonNfaEngine: Linear O(m \cdot n) sparse-set PikeVM in SearchScratch (0 heap allocations).
+7. Verification, Benchmarks, and Quality Gates
+7.1 cargo xtask Command Surface
+Command
+Purpose
+Blocking Gate?
+cargo xtask ci
+Runs fmt --check, tigerstyle, test --workspace ([profile.test] unwind), alloc-budget (sequential), and oracle.
+Yes (PR Gate)
+cargo xtask tigerstyle
+Runs cargo clippy with strict TigerStyle lints, verifies 0 warnings, 0 unsafe blocks, 0 ad-hoc #[allow] attributes, 100-col line lengths, and const size assertions.
+Yes (PR Gate)
+cargo xtask oracle
+Runs the full differential test suite comparing rgx vs pinned rg 16.0.0 byte-for-byte.
+Yes (PR Gate)
+cargo xtask bench
+Runs Criterion/Callgrind instruction-count benches (in-memory FS) and wall-time CLI comparison vs rg 16.0.0 across the 4 corpus presets.
+Yes (Perf PRs)
+cargo xtask build-pgo
+Builds release binary with Fat LTO + PGO training on the 4 corpus presets + optional llvm-bolt post-link optimization.
+Release / Perf
+cargo xtask mutants
+Runs cargo-mutants on changed crates to verify test & assertion strength.
+Nightly / Milestone
+7.2 Differential Oracle Matrix (xtask oracle, Pinned to rg 16.0.0)
+Deterministic fixtures (valid UTF-8, invalid UTF-8, UTF-8 BOM, UTF-16LE/BE BOM, Unicode K/ſ case-folding, CRLF/LF mixed, missing trailing newline, NUL bytes at offset 0 / 100 / 40 KiB / 70 KiB / 150 KiB, nested .gitignore/.ignore/.rgignore with directory-only foo/ and order-dependent ! negations and invalid UTF-8 ignore lines, .git file worktrees, ignored broken symlinks under -L, symlink loops, /proc/version pseudo-file on Linux, empty files, 10 MiB single-line file with >100k matches, zero-match files) tested across:
+Output modes: standard (pipe + PTY-simulated TTY + NO_COLOR=1 + TERM=dumb + trailing background-color reset #3630), --vimgrep, -o (incl. zero-width '', 'a*', '^', -b -o, -c -o), --column, --max-columns / --max-columns-preview, -c (incl. -c -U, -c --null-data), --count-matches (incl. -m), --include-zero, -l (incl. -vl), --files-without-match, -q, --json (with & without -r, -v --passthru, files & stdin), --stats, --hyperlink-format zed.
+Context & limits: -A, -B (incl. >64 KiB before-context line), -C, -m with -A and -v -m N -A K, --max-bytes, --passthru, --context-separator.
+Patterns: -F, -i (incl. 1-byte 'a', non-ASCII 'café', 'kelvin', 'test'), -S (incl. \p{Lower}, \w, \Sfoo), -s, -w (incl. non-word '+'), -x, -w -x precedence, -v, -U, --multiline-dotall, multiple -e, -f, -r, --pre.
+Filtering & inputs: default, -u, -uu, -uuu, --hidden, -g, -G/--glob-not, --iglob (incl. POSIX bracket classes), -t, -T, --max-depth, --max-filesize, --files, --sort path, --in/--in0 (incl. -), RIPGREP_THREADS, partial Unix prefix stripping (#3609).
+Errors & warnings: unreadable file with & without matches and with & without --no-messages (verifying exit 2 vs -q exit 0), nonexistent path, missing RIPGREP_CONFIG_PATH (verifying warning + exit 0/1, NOT 2), implicit binary mid-file warning (exit 0, NOT 2), invalid regex, BrokenPipe (rgx ... | head -n 1).
+7.3 Allocation Budget Gate (rgx_bench, Zero unsafe, Sequential Runner)
+rgx_bench/tests/alloc_budget.rs is a standalone harness = false integration test binary using stats_alloc (completely isolated from rgx's MiMalloc and Criterion benches) enforcing a ±0.5% ratchet:
+Benchmark Fixture (Pre-Warmed In-Memory Tree / Worker)
+Max Allocations (Target)
+Tolerance Ratchet
+Search 1 MiB file, 0 matches
+0
+Exact (0 allowed)
+Search 1 MiB file, 10,000 matches (Standard + -n, fused)
+0
+Exact (0 allowed)
+Search 1 MiB file, 10,000 matches (--json, fused + SIMD)
+0
+Exact (0 allowed)
+Search 100 KiB single line, 100,000 matches (continuation + mid-line flush)
+0
+Exact (0 allowed)
+Search 1,000 in-memory files with .gitignore
+≤ 10 (deque init only)
+±0.5% ratchet (must lower budget when improved)
+7.4 Benchmark Corpus Presets
+tiny-tree (50,000 files, 1–4 KiB each, 50 nested .gitignore files): Measures getdents64/openat, Chase-Lev work-stealing, and Arc<IgnoreNode> basename fast path.
+dense-match (50 MiB log file, 500,000 matches): Measures fused write_match_line, pulp SIMD JSON, incremental LineNumberFormatter, and adjacent-line memrchr skip.
+huge-sparse (500 MiB text file, 5 matches): Measures raw scan bandwidth and 64 KiB / 32 KiB windowing (target: 1.0x–1.25x vs rg 16.0.0).
+regex-stress (20 MiB mixed source code, 25 diverse regexes): Measures ACCEL DFA states, ShortBitapEngine, rare-byte -i, and pulp ASCII fast paths.
+8. Agent Swarm Execution Plan (Parallel Milestones & Ownership)
+Milestone 0: Scaffold & Frozen Contracts (1 Agent — Blocking Foundation)
+Deliverables: Cargo workspace, root Cargo.toml (TigerStyle lints + Fat LTO), clippy.toml, rustfmt.toml (max_width = 100), pinned rg 16.0.0 (669cb4c755db20b26c3af3d923c042ae224c7496) in xtask/src/oracle.rs, complete frozen rgx_common (all newtypes, CachePadded<T>, limits, LUTs incl. BYTE_FREQ_RANK, IoArena, PathScratch, exact WalkConfig/SearchConfig/PrinterConfig, SearchTarget, WalkVisitor/WalkControl, SearchFastPath, effective_binary_mode, MatchSpan, MatchLineView, MatchBatchView, LineMatchRecord + flag constants, CaptureSlots, ReplacementTemplate, fused PrinterSink trait (incl. on_binary_detected/stop_after_binary_match, all methods ≤ 5 args), OutputSink, FileStats, SearchStats, Diagnostic, Severity, ErrorSink), xtask skeleton, rgx_bench/tests/alloc_budget.rs (harness = false).
+Exit Gate: cargo xtask ci passes on empty skeleton; unsafe_code = "deny", 70-line / 5-arg limits, and all const size/Copy assertions verified active.
+Milestone 1: Fully Decoupled Parallel Core Subsystems (4 Agents Concurrently)
+Agent A (rgx_flags): Table-driven CLI parser (const FLAGS: &[FlagSpec]), RIPGREP_CONFIG_PATH, RIPGREP_THREADS, --in/--in0, -G/--glob-not, --max-bytes, LowArgs → rgx_common configs, full precedence unit tests.
+Agent B (rgx_ignore + rgx_walk): Lock-free Arc<IgnoreNode> tiered matcher ((entry_name, is_dir) basename fast path with transitive has_path_rules, .git file support, POSIX bracket classes, invalid-UTF-8 resilience), Chase-Lev crossbeam-deque parallel walker, walker-owned Linux rustix getdents64/d_type/openat/O_NOATIME (immediate same-file EPERM retry) + zero negative ignore probes on downward child traversal (with full startup upward ancestor walk; safe std::fs fallback on macOS/Windows), --in/--in0, --files, --sort.
+Agent C (rgx_regex Phase 1 + rgx_search): EngineOps trait + SearchEngine enum, rare-byte AsciiCaseInsensitiveEngine (handling len == 1, is_ascii(), k/s guards), SearchScratch, CachePadded<WorkerContext>, once-per-file monomorphized search_file_inner, eligibility-gated search_exists/search_count_matches/search_count_lines/search_invert_bulk, 64 KiB binary-sniff window containing 32 KiB L1 sub-windows, Linux fadvise(Sequential), bytecount newline counting, safe prev_line_end_inclusive adjacent-line skip, --max-bytes, UTF-8/UTF-16 BOM & -E, -U, contiguous before-context buffer, #[cold] #[inline(never)] slow-path outlining.
+Agent D (rgx_printer): Monomorphized PrinterSink implementations (StandardPrinter, SummaryPrinter, JsonPrinter), fused write_match_line(&mut self, view: &MatchLineView<'_>, ...) + mid-line continuation flushing, pulp 32B SIMD JSON escape+UTF-8 fast-scan (body with \n stripped), incremental LineNumberFormatter + itoa, lazy per-file pre-formatted prefixes, exact rg 16.0.0 formatting/colors/zed hyperlinks/--stats. Compiles and tests 100% independently of Agent C!
+Exit Gate: Each crate passes unit tests, cargo xtask tigerstyle, and zero-alloc hot-path tests.
+Milestone 2: Integration & Byte-Identical Parity (2 Agents)
+Agent E (rgx bin + Integration): Wire MiMalloc (binary-only) + rgx_flags → rgx_walk → rgx_search → rgx_printer with bounded non-interleaving mid-file stdout streaming (holding the stdout MutexGuard through end_file once a parallel worker crosses 75% capacity), between-file shrink-back, -z external decompression, --pre (Command::new(pre).arg(path)), BrokenPipe handling, and exact exit-code matrix (0/1/2).
+Agent F (xtask oracle Expansion): Build full differential test matrix against pinned rg 16.0.0 and fix every byte-level discrepancy until 100% green.
+Exit Gate: cargo xtask oracle passes 100% byte-for-byte across all modes; alloc_budget.rs proves 0 hot-path allocations.
+Milestone 3: Profiling, Benchmarking & PGO/BOLT Tuning (2 Agents)
+Agent G (rgx_bench + build-pgo): Build the 4 corpus presets (tiny-tree, dense-match, huge-sparse, regex-stress), wire cargo xtask build-pgo (PGO + llvm-bolt), and run Callgrind/CodSpeed + wall-time comparisons vs rg 16.0.0.
+Agent H (Microarchitectural Tuning): Inspect perf/Callgrind flamegraphs and tune sub-window sizes, #[cold] placement, and getdents64/ignore hit rates.
+Exit Gate: rgx meets or beats rg 16.0.0 on every preset, with ≥ 2x–20x gains on dense-match and tiny-tree.
+Milestone 4: Phase 2 Custom Regex Engine Takeover (2 Agents)
+Agent I (rgx_regex Custom Engines): Implement pulp pure-ASCII sub-window detector, fixed-length ShortBitapEngine ([u64; 256], state = !0 reset), 3-partition FlatTableDfaEngine (premultiplied offsets, in-table MATCH/ACCEL with memchr1/2/3 + EOI handling, non-table DEAD/QUIT/UNKNOWN, 1-byte delayed-match protocol, power-of-2 masked table), and BoundedThompsonNfaEngine.
+Agent J (fuzz + Differential Verification): Run 10M+ differential fuzz iterations (rgx_regex vs regex-automata vs rg 16.0.0) and cargo xtask mutants on rgx_regex and rgx_search.
+Exit Gate: Zero fuzzing discrepancies, 100% xtask oracle parity, verified instruction-count speedup on regex-stress.
+Agent PR Checklist (Mandatory Before Every Merge)
+Zero unsafe blocks anywhere in workspace crates.
+Every modified/new function is ≤ 70 lines and ≤ 5 arguments; crate averages ≥ 2 assertions per non-trivial function (assert! preferred over debug_assert!).
+Every high-frequency struct has compile-time size_of, align_of, and Copy assertions.
+cargo xtask tigerstyle passes with 0 warnings and 0 ad-hoc #[allow] annotations.
+cargo xtask oracle passes with 0 byte-level diffs against pinned rg 16.0.0.
+alloc_budget.rs passes (and budgets are tightened if allocations decreased).
+Before/after Callgrind or Criterion numbers are recorded in the commit message body for any performance change.
+9. Post-Milestone 3 Stretch Optimizations (Optional Backlog)
+The following techniques preserve #![deny(unsafe_code)] and 1:1 rg 16.0.0 byte-parity and are explicitly deferred until after Milestone 3 Callgrind/wall-time baselines identify where remaining cycles sit (each gated by Callgrind win + cargo xtask oracle + alloc_budget.rs):
+9.1 Allocations & Heap Footprint
+Lazy / Tiered Worker Arena Sizing: Start read_buffer and output_buffer at 64 KiB (growing to 256 KiB / 1 MiB only when a file fills them) and initialize WorkerContext lazily on a worker's first file so high core counts (-j 64) on small trees avoid ~200+ MiB of eager RSS and kernel zero-fill page faults.
+Arena-Packed IgnoreNode: Pack all compiled glob literals for a directory into a single contiguous Box<[u8]> with (u32 offset, u16 len) descriptors, collapsing per-.gitignore allocations from O(rules) to 1 and improving L1d locality.
+Hot/Cold WorkerContext Split: Move cold Vec headers (transcode_buffer, context_ring, capture_slots, FileStats) behind Box<ColdArena> so the hot WorkerContext stays under 2 cache lines (128 B).
+Inline 256-Byte Path/Prefix Fast Buffer: Use a [u8; 256] inline fast path with heap spill for raw_path_buf and formatted_prefix_buf to cover ~99% of paths with zero heap indirection.
+9.2 CPU Instruction Reduction
+const-Generic StandardPrinter Specialization: Monomorphize the 2–3 dominant CLI profiles (StandardPrinter<const COLOR: bool, const LINE_NUM: bool, const WITH_FILENAME: bool>) to compile out 6–8 runtime config branches per match line.
+Inner-Literal Extraction (rgx_regex): For regexes containing a required inner literal (e.g., foo.*BAR_BAZ), scan with memmem at ~30 GB/s and verify only the containing line with reverse/forward DFA matching.
+Single-Pass pulp Structural Indexing (NUL + \n Bitmask): On dense-match files needing both binary detection and line numbers, compute NUL detection and a 64-byte u64 newline bitmask in one L1d pass (simdjson Stage-1 style), reducing line boundary and count operations to tzcnt/popcnt.
+Pre-Baked JSON Skeleton memcpy: Pre-format the per-file static JSON event prefix ({"type":"match","data":{"path":...,"lines":{"text":") once on first match and emit it via a single memcpy.
+9.3 Action & Syscall Fusion
+Zero-stat DT_REG Reads on Linux (tiny-tree): When getdents64 reports d_type == DT_REG and neither --max-filesize nor metadata --sort is active, skip fstat/statx and go straight from openat -> read -> close.
+Fused First-Chunk Prologue: Run UTF-8/UTF-16 BOM stripping, encoding sniff, and the first 64 KiB binary sniff in one prologue before entering the main chunk loop, removing is_first_chunk branches from the hot loop.
+Vectored I/O (write_vectored / IoSlice) for Bulk Output: In search_invert_bulk and uncolored single-file Standard output without -r, emit IoSlices pointing directly into read_buffer (interleaved with prefix/line-number scratch) to eliminate the read_buffer -> output_buffer copy.
+Batched Linux io_uring (OPENAT + READ + CLOSE): Submit 32–64 linked SQEs per io_uring_enter for tiny-tree (subject to auditing a safe-API crate compatible with #![deny(unsafe_code)] and buffer-ownership rules).
