@@ -326,6 +326,40 @@ pub fn run_file_threads(
     }
 }
 
+/// Searches a real file the way a walk that read its first `head_len` bytes hands it over: those
+/// bytes first, then the open file positioned after them.
+pub fn run_file_headed(cfg: &SearchConfig, file: &Path, implicit: bool, head_len: usize) -> Run {
+    use std::io::{Read, Seek, SeekFrom};
+    let (engine, mut context) = worker(cfg);
+    let mut runner = SearchRunner::new(cfg, &engine).expect("runner");
+    runner.set_file_threads(1);
+    runner.set_split_probe(false);
+    let target = if implicit {
+        SearchTarget::walked(file, None)
+    } else {
+        SearchTarget::explicit(file)
+    };
+    let mut open = std::fs::File::open(file).expect("open");
+    let mut head = vec![0; head_len];
+    let read = open.read(&mut head).expect("read head");
+    head.truncate(read);
+    open.seek(SeekFrom::Start(read as u64)).expect("seek");
+    let mut recorder = Recorder::default();
+    let mut collector = Collector::default();
+    let result = context.search_headed(
+        &runner,
+        &target,
+        (&head, open),
+        (&mut recorder, &mut collector),
+    );
+    Run {
+        recorder,
+        collector,
+        result,
+        split_files: runner.split_files(),
+    }
+}
+
 /// A scratch directory under the target directory, one per test name.
 pub fn scratch(name: &str) -> std::path::PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))

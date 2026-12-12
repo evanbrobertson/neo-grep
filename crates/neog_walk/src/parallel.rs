@@ -15,6 +15,7 @@ use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 use neog_common::limits::{LOCAL_DEQUE_MAX_ITEMS, MAX_WORKERS};
 use neog_common::{CachePadded, SearchTarget, WalkControl};
 
+use crate::Prefetched;
 use crate::backend::DefaultBackend;
 use crate::dir::{DirRun, Emit, open_and_list, run_batch, run_dir};
 use crate::roots::{Root, RootSpec, resolve_root};
@@ -93,7 +94,7 @@ struct ParEmit<'a, W, V> {
 
 impl<W, V> Emit for ParEmit<'_, W, V>
 where
-    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl,
+    V: Fn(&mut W, SearchTarget<'_>, Option<Prefetched<'_>>) -> WalkControl,
 {
     fn child(&mut self, task: DirTask) {
         assert!(
@@ -138,21 +139,25 @@ where
     }
 
     #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    fn visit_bytes(&mut self, target: SearchTarget<'_>, bytes: &[u8]) -> WalkControl {
-        self.visit_with(target, Some(bytes))
+    fn visit_prefetched(&mut self, target: SearchTarget<'_>, read: Prefetched<'_>) -> WalkControl {
+        self.visit_with(target, Some(read))
     }
 }
 
 impl<W, V> ParEmit<'_, W, V>
 where
-    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl,
+    V: Fn(&mut W, SearchTarget<'_>, Option<Prefetched<'_>>) -> WalkControl,
 {
-    fn visit_with(&mut self, target: SearchTarget<'_>, bytes: Option<&[u8]>) -> WalkControl {
+    fn visit_with(
+        &mut self,
+        target: SearchTarget<'_>,
+        read: Option<Prefetched<'_>>,
+    ) -> WalkControl {
         assert!(self.deque.len() <= LOCAL_DEQUE_MAX_ITEMS);
         if self.pool.peers.stop.load(Ordering::Relaxed) {
             return WalkControl::Quit;
         }
-        let control = (self.visit)(self.state, target, bytes);
+        let control = (self.visit)(self.state, target, read);
         if control == WalkControl::Quit {
             self.pool.peers.stop.store(true, Ordering::Release);
         }
@@ -173,7 +178,7 @@ struct WorkerCx<'a, W, V> {
 
 impl<W, V> WorkerCx<'_, W, V>
 where
-    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl,
+    V: Fn(&mut W, SearchTarget<'_>, Option<Prefetched<'_>>) -> WalkControl,
 {
     fn run_task(&mut self, task: Task) {
         assert!(
@@ -230,16 +235,16 @@ where
 
 /// A worker's walk buffers, with a prefetcher when the walk reads small files through `io_uring`.
 #[cfg(all(target_os = "linux", feature = "io-uring"))]
-fn new_local(shared: &Shared<'_>, workers: usize) -> Local {
+fn new_local(shared: &Shared<'_>) -> Local {
     let mut local = Local::new();
     if shared.prefetch {
-        local.prefetch = Some(crate::prefetch::Prefetcher::new(workers));
+        local.prefetch = Some(crate::prefetch::Prefetcher::new());
     }
     local
 }
 
 #[cfg(not(all(target_os = "linux", feature = "io-uring")))]
-fn new_local(_shared: &Shared<'_>, _workers: usize) -> Local {
+fn new_local(_shared: &Shared<'_>) -> Local {
     Local::new()
 }
 
@@ -262,7 +267,7 @@ fn worker_main<W, M, V>(
     visit: &V,
 ) where
     M: Fn(usize) -> W + Sync,
-    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl + Sync,
+    V: Fn(&mut W, SearchTarget<'_>, Option<Prefetched<'_>>) -> WalkControl + Sync,
 {
     let (shared, pool) = walk;
     assert!(
@@ -275,7 +280,7 @@ fn worker_main<W, M, V>(
         pool,
         deque,
         overflow: Vec::new(),
-        local: new_local(shared, pool.peers.stealers.len()),
+        local: new_local(shared),
         state: make_worker(index),
         visit,
     };
@@ -308,7 +313,7 @@ pub(crate) fn run_parallel<W, M, V>(
     visit: &V,
 ) where
     M: Fn(usize) -> W + Sync,
-    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl + Sync,
+    V: Fn(&mut W, SearchTarget<'_>, Option<Prefetched<'_>>) -> WalkControl + Sync,
 {
     assert!((1..=MAX_WORKERS).contains(&threads));
     let deques: Vec<Worker<Task>> = (0..threads).map(|_| Worker::new_lifo()).collect();

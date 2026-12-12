@@ -27,6 +27,7 @@ mod sorted;
 #[cfg(test)]
 mod tests;
 
+use std::fs::File;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -36,6 +37,10 @@ use neog_ignore::IgnoreRoot;
 
 pub use neog_ignore::{IgnoreEnv, IgnoreError};
 
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+pub use crate::prefetch::Readahead;
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+use crate::prefetch::Verdict;
 use crate::roots::collect_roots;
 use crate::shared::{Reports, Shared};
 
@@ -81,18 +86,30 @@ pub fn walk_with_env<W, M, V>(
         reports: Reports::from(error_sink),
         env,
         prefetch: false,
+        #[cfg(all(target_os = "linux", feature = "io-uring"))]
+        readahead: Readahead::Auto,
     };
     walk_reports(&setup, make_worker, ignoring_bytes(visit));
 }
 
+/// What a walk that reads ahead already read of a file.
+pub enum Prefetched<'a> {
+    /// The whole file.
+    Whole(&'a [u8]),
+    /// The first bytes of a larger file, and the open file, positioned right after them.
+    Head(&'a [u8], File),
+}
+
 /// Wraps a visitor that takes no bytes for a walk that reads none ahead.
-fn ignoring_bytes<W, V>(visit: V) -> impl Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl
+fn ignoring_bytes<W, V>(
+    visit: V,
+) -> impl Fn(&mut W, SearchTarget<'_>, Option<Prefetched<'_>>) -> WalkControl
 where
     V: Fn(&mut W, SearchTarget<'_>) -> WalkControl,
 {
-    move |worker, target, bytes| {
+    move |worker, target, read| {
         assert!(
-            bytes.is_none(),
+            read.is_none(),
             "a walk that reads nothing ahead has no bytes"
         );
         visit(worker, target)
@@ -118,6 +135,8 @@ pub fn walk_held<W, M, V>(
         reports: Reports::held(error_sink, held),
         env: &IgnoreEnv::from_process(),
         prefetch: false,
+        #[cfg(all(target_os = "linux", feature = "io-uring"))]
+        readahead: Readahead::Auto,
     };
     walk_reports(&setup, make_worker, ignoring_bytes(visit));
 }
@@ -125,25 +144,28 @@ pub fn walk_held<W, M, V>(
 /// [`walk_parallel`] for a visitor that takes a file's bytes when the walk already has them.
 ///
 /// With `--features io-uring` on Linux, each worker reads the small files of a directory in
-/// batches through `io_uring` and passes `Some(bytes)` with the whole file. The visitor gets
-/// `None` and an ordinary target for everything else: large files, unreadable files,
-/// explicit paths, and every file of a `--sort` or single-thread walk. When the system refuses
-/// `io_uring`, the bytes are always `None`.
+/// batches through `io_uring` and passes the whole file, or the first bytes of a larger one
+/// with the open file positioned after them. The visitor gets `None` and an ordinary target for
+/// everything else: unreadable files, explicit paths, and every file of a `--sort` or
+/// single-thread walk. When the system refuses `io_uring`, or `readahead` finds that it does
+/// not pay, it is always `None`.
 #[cfg(all(target_os = "linux", feature = "io-uring"))]
 pub fn walk_parallel_prefetch<W, M, V>(
     cfg: &WalkConfig,
     error_sink: &ErrorSink,
+    readahead: Readahead,
     make_worker: M,
     visit: V,
 ) where
     M: Fn(usize) -> W + Sync,
-    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl + Sync,
+    V: Fn(&mut W, SearchTarget<'_>, Option<Prefetched<'_>>) -> WalkControl + Sync,
 {
     let setup = Setup {
         cfg,
         reports: Reports::from(error_sink),
         env: &IgnoreEnv::from_process(),
         prefetch: true,
+        readahead,
     };
     walk_reports(&setup, make_worker, visit);
 }
@@ -155,18 +177,23 @@ struct Setup<'a> {
     env: &'a IgnoreEnv,
     /// Workers read small files ahead. Only a build with `io-uring` asks for it.
     prefetch: bool,
+    /// When they use the ring to do so.
+    #[cfg(all(target_os = "linux", feature = "io-uring"))]
+    readahead: Readahead,
 }
 
 fn walk_reports<W, M, V>(setup: &Setup<'_>, make_worker: M, visit: V)
 where
     M: Fn(usize) -> W + Sync,
-    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl + Sync,
+    V: Fn(&mut W, SearchTarget<'_>, Option<Prefetched<'_>>) -> WalkControl + Sync,
 {
     let Setup {
         cfg,
         reports,
         env,
         prefetch,
+        #[cfg(all(target_os = "linux", feature = "io-uring"))]
+        readahead,
     } = *setup;
     let ignore = match IgnoreRoot::new(cfg, env) {
         Ok(ignore) => ignore,
@@ -182,7 +209,8 @@ where
     #[cfg(all(target_os = "linux", feature = "io-uring"))]
     let shared = {
         let mut shared = Shared::new(cfg, reports, ignore);
-        shared.prefetch = prefetch;
+        shared.prefetch = prefetch && !cfg.files_only;
+        shared.verdict = Verdict::new(readahead);
         shared
     };
     #[cfg(not(all(target_os = "linux", feature = "io-uring")))]

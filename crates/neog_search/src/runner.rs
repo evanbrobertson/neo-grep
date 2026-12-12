@@ -153,6 +153,21 @@ impl WorkerContext {
         self.search_source(runner, input.target, source, (printer, sink))
     }
 
+    /// Searches a file whose first bytes the caller already read. `file` is positioned right
+    /// after `head`, and `head` is not empty. The result is the same as searching the whole
+    /// file from byte 0.
+    pub fn search_headed<P: PrinterSink, O: OutputSink>(
+        &mut self,
+        runner: &SearchRunner<'_>,
+        target: &SearchTarget<'_>,
+        (head, file): (&[u8], std::fs::File),
+        outputs: (&mut P, &mut O),
+    ) -> Result<FileStats, SearchError> {
+        assert!(!head.is_empty(), "a head holds the first bytes");
+        assert!(!target.is_stdin);
+        self.search_source(runner, target, Source::Headed(head, file), outputs)
+    }
+
     fn search_source<P: PrinterSink, O: OutputSink>(
         &mut self,
         runner: &SearchRunner<'_>,

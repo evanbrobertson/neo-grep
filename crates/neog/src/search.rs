@@ -133,10 +133,11 @@ fn drive<O: OutputSink>(shared: &Shared<'_>, walk: &WalkConfig, make_sink: impl 
         return;
     }
     #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    if !shared.external.is_active() {
+    if let Some(readahead) = ring_readahead().filter(|_| !shared.external.is_active()) {
         neog_walk::walk_parallel_prefetch(
             walk,
             shared.errors,
+            readahead,
             |_| Worker::new(shared, make_sink()),
             Worker::visit_prefetched,
         );
@@ -148,6 +149,17 @@ fn drive<O: OutputSink>(shared: &Shared<'_>, walk: &WalkConfig, make_sink: impl 
         |_| Worker::new(shared, make_sink()),
         Worker::visit,
     );
+}
+
+/// How a build with `io-uring` reads files. `NEOG_IO_URING` is `always` to use the ring wherever
+/// it can, `never` to use ordinary reads, and unset to let the walk time the two and pick.
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+fn ring_readahead() -> Option<neog_walk::Readahead> {
+    match std::env::var("NEOG_IO_URING").as_deref() {
+        Ok("never") => None,
+        Ok("always") => Some(neog_walk::Readahead::Always),
+        _ => Some(neog_walk::Readahead::Auto),
+    }
 }
 
 /// `rg` treats a walk of the working directory that searched nothing as a mistake, since a
