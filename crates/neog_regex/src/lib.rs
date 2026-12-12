@@ -30,6 +30,7 @@ mod literal;
 mod lower;
 mod nfa;
 mod ops;
+mod prefilter;
 mod props;
 mod scratch;
 

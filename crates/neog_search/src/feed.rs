@@ -15,6 +15,7 @@ use neog_common::limits::{
 
 use crate::error::SearchError;
 use crate::plan::EncodingPlan;
+use crate::prefetch::{Chunk, HEAD_BYTES, Prefetcher};
 
 /// Where the bytes come from.
 pub(crate) enum Source<'r> {
@@ -69,6 +70,17 @@ pub(crate) enum Window {
     Done,
 }
 
+/// Whether large files are read ahead by helper threads.
+enum Prefetch {
+    /// Every read is a `read()` on the calling thread.
+    Off,
+    /// Helpers start on the first refill after the encoding is known, when the file is at
+    /// least this many bytes.
+    Wanted(u64),
+    /// Helpers are reading.
+    Running(Box<Prefetcher>),
+}
+
 /// The buffered, optionally decoding, reader of one file.
 pub(crate) struct Feed<'a, 'r> {
     pub buf: &'a mut Vec<u8>,
@@ -91,6 +103,13 @@ pub(crate) struct Feed<'a, 'r> {
     /// Standard input still owes the short first fill that its 8 KiB `BufReader` gives `rg`.
     stdin_first_fill: bool,
     encoding: EncodingPlan,
+    prefetch: Prefetch,
+    /// File offset of the next byte `source` hands out.
+    raw_pos: u64,
+    /// The helper whose chunk buffer is the scan buffer now.
+    buf_lane: Option<usize>,
+    /// The range of the scan buffer known to hold no NUL, from a helper's look at its chunk.
+    clean: (usize, usize),
 }
 
 /// The bytes `rg` sees before its second full read of standard input: `std`'s stdin buffers
@@ -135,6 +154,138 @@ impl<'a, 'r> Feed<'a, 'r> {
             first_window: true,
             stdin_first_fill,
             encoding,
+            prefetch: Prefetch::Off,
+            raw_pos: 0,
+            buf_lane: None,
+            clean: (0, 0),
+        }
+    }
+
+    /// Lets helper threads read a file of at least `min_bytes` ahead of the search. It
+    /// changes nothing for a reader, a decoded input, or a file that is not regular.
+    pub fn allow_prefetch(&mut self, min_bytes: u64) {
+        if self.source.is_file() && !self.eof {
+            self.prefetch = Prefetch::Wanted(min_bytes);
+        }
+    }
+
+    /// The range of the scan buffer a helper found free of NUL, `(from, to)`.
+    pub fn known_clean(&self) -> (usize, usize) {
+        self.clean
+    }
+
+    /// True when the next refill comes from the helpers. Starts them the first time the
+    /// file proves worth it.
+    pub fn prefetching(&mut self) -> bool {
+        match self.prefetch {
+            Prefetch::Off => false,
+            Prefetch::Running(_) => true,
+            Prefetch::Wanted(min_bytes) => {
+                if !self.started || self.eof {
+                    return false;
+                }
+                if self.decoder.is_some() || self.filled == 0 {
+                    self.prefetch = Prefetch::Off;
+                    return false;
+                }
+                self.start_prefetch(min_bytes)
+            }
+        }
+    }
+
+    fn start_prefetch(&mut self, min_bytes: u64) -> bool {
+        self.prefetch = Prefetch::Off;
+        let Source::File(file) = &self.source else {
+            return false;
+        };
+        let Ok(meta) = file.metadata() else {
+            return false;
+        };
+        let end = meta.len();
+        if !meta.is_file() || end < min_bytes || end <= self.raw_pos {
+            return false;
+        }
+        match Prefetcher::start(file, self.raw_pos, end) {
+            Ok(prefetcher) => {
+                self.prefetch = Prefetch::Running(Box::new(prefetcher));
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Takes the next chunk from the helpers. The buffer then holds the unconsumed tail
+    /// followed by the chunk. `consumed` moves, so the caller resets what depends on it.
+    pub fn refill_prefetched(&mut self) -> Result<(), SearchError> {
+        let Prefetch::Running(prefetcher) = &mut self.prefetch else {
+            unreachable!("refill_prefetched runs only while prefetching");
+        };
+        let next = prefetcher.next_chunk().map_err(SearchError::Read)?;
+        let Some(chunk) = next else {
+            self.eof = true;
+            self.prefetch = Prefetch::Off;
+            return Ok(());
+        };
+        let last = prefetcher.is_finished();
+        self.install_chunk(chunk)?;
+        if last {
+            self.eof = true;
+            self.prefetch = Prefetch::Off;
+        }
+        Ok(())
+    }
+
+    /// Makes `chunk` the end of the scan buffer. A short tail goes in front of the chunk's
+    /// data in the chunk's own buffer, which then becomes the scan buffer. A long tail stays
+    /// where it is, and the data is appended.
+    fn install_chunk(&mut self, chunk: Chunk) -> Result<(), SearchError> {
+        let tail = self.filled - self.consumed;
+        let Chunk {
+            buf,
+            len,
+            nul,
+            lane,
+        } = chunk;
+        assert!(self.consumed <= self.filled);
+        let data_abs = self.abs_base + self.filled as u64;
+        let clean_to = nul.unwrap_or(len);
+        if tail <= HEAD_BYTES {
+            let mut fresh = buf;
+            let from = HEAD_BYTES - tail;
+            fresh[from..HEAD_BYTES].copy_from_slice(&self.buf[self.consumed..self.filled]);
+            let old = std::mem::replace(self.buf, fresh);
+            self.consumed = from;
+            self.filled = HEAD_BYTES + len;
+            self.abs_base = data_abs - HEAD_BYTES as u64;
+            self.clean = (HEAD_BYTES, HEAD_BYTES + clean_to);
+            self.recycle(old);
+            self.buf_lane = Some(lane);
+        } else {
+            if self.consumed > 0 {
+                self.compact();
+            }
+            let need = self.filled + len;
+            if need > self.grow_limit_bytes {
+                return Err(SearchError::LineTooLong);
+            }
+            if self.buf.len() < need {
+                self.buf.resize(need, 0);
+            }
+            self.buf[self.filled..need].copy_from_slice(&buf[HEAD_BYTES..HEAD_BYTES + len]);
+            self.filled = need;
+            self.clean = (0, 0);
+            if let Prefetch::Running(prefetcher) = &self.prefetch {
+                prefetcher.recycle(lane, buf);
+            }
+        }
+        self.raw_pos += len as u64;
+        Ok(())
+    }
+
+    /// Gives a buffer the scan buffer replaced back to the helper that made it.
+    fn recycle(&self, old: Vec<u8>) {
+        if let (Prefetch::Running(prefetcher), Some(lane)) = (&self.prefetch, self.buf_lane) {
+            prefetcher.recycle(lane, old);
         }
     }
 
@@ -295,6 +446,7 @@ impl<'a, 'r> Feed<'a, 'r> {
             .map_err(SearchError::Read)?;
         self.filled += count;
         self.budget_bytes -= count as u64;
+        self.raw_pos += count as u64;
         self.eof = count == 0 || self.budget_bytes == 0;
         if start == 0 && count == READ_CHUNK_BYTES && self.consumed == 0 {
             advise_sequential(&self.source);

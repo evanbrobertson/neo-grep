@@ -14,6 +14,7 @@ use crate::core::{Core, Out};
 use crate::error::SearchError;
 use crate::feed::{Feed, Source};
 use crate::plan::Plan;
+use crate::prefetch::MIN_FILE_BYTES;
 
 /// The immutable setup shared by every worker: the configuration, the compiled pattern, and
 /// the decisions derived from them.
@@ -256,6 +257,8 @@ where
     );
     if plan.multiline {
         feed.for_multiline();
+    } else if plan.can_prefetch() {
+        feed.allow_prefetch(MIN_FILE_BYTES);
     }
     let mut core = Core::<E, P, O, COUNT_LINES>::new(plan, engine, scratch, out, (printer, sink));
     core.st.binary_mode = if plan.null_data {

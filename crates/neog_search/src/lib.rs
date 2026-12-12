@@ -20,6 +20,7 @@ mod lineloop;
 mod lines;
 mod multiline;
 mod plan;
+mod prefetch;
 mod runner;
 mod spans;
 

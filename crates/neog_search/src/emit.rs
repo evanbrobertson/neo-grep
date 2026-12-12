@@ -170,6 +170,10 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             self.write_chunk(haystack, line, None, chunk_flags(0, true, crlf))?;
             return Ok(0);
         };
+        if !self.spans_needed {
+            self.write_chunk(haystack, line, None, chunk_flags(0, true, crlf))?;
+            return Ok(1);
+        }
         let captures = self.plan.need_captures;
         let mut iter = if captures {
             SpanIter::new(self.plan.crlf)
@@ -316,6 +320,10 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         let captures = self.plan.need_captures;
         let haystack = &chunk[line.start..line.end];
         let mut iter = match first {
+            Some(_) if !self.spans_needed => {
+                self.finish_batch_line(&batch);
+                return Ok(1);
+            }
             Some(_) if captures => SpanIter::new(self.plan.crlf),
             Some(found) => SpanIter::seeded(relative(found, line.start), self.plan.crlf),
             None => {

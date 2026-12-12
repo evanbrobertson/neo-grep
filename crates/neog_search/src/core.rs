@@ -44,6 +44,8 @@ pub(crate) struct State {
     pub ring_abs_start: u64,
     pub ring_line_no: u64,
     pub binary_mode: BinaryMode,
+    /// The range of the scan buffer a helper thread found free of NUL.
+    pub clean: (usize, usize),
 }
 
 impl State {
@@ -66,6 +68,7 @@ impl State {
             ring_abs_start: 0,
             ring_line_no: 1,
             binary_mode: BinaryMode::Quit,
+            clean: (0, 0),
         }
     }
 }
@@ -81,6 +84,9 @@ pub(crate) struct Core<'a, E, P, O, const COUNT_LINES: bool> {
     pub io: Out<'a>,
     pub st: State,
     pub stats: FileStats,
+    /// False when the printer ignores spans, so a matching line is found and written
+    /// without looking for the matches after the first.
+    pub spans_needed: bool,
 }
 
 impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E, P, O, C> {
@@ -95,6 +101,7 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
         let (printer, sink) = outputs;
         assert!(io.spans.is_empty() && io.records.is_empty());
         let state = State::new();
+        let spans_needed = plan.need_captures || printer.needs_match_spans();
         Self {
             plan,
             mode: plan.mode,
@@ -105,6 +112,7 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
             io,
             st: state,
             stats: FileStats::started(),
+            spans_needed,
         }
     }
 
@@ -131,11 +139,20 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
     }
 
     fn refill(&mut self, feed: &mut Feed<'_, '_>) -> Result<(), SearchError> {
+        if feed.prefetching() {
+            self.before_compaction(feed.buf, feed.consumed);
+            feed.refill_prefetched()?;
+            self.st.abs_base = feed.abs_base;
+            self.st.count_pos = feed.consumed;
+            self.st.clean = feed.known_clean();
+            return Ok(());
+        }
         if feed.wants_compaction() {
             self.before_compaction(feed.buf, feed.consumed);
             let shift = feed.compact();
             self.st.abs_base += shift as u64;
             self.st.count_pos = 0;
+            self.st.clean = (0, 0);
         }
         feed.read_more()
     }
@@ -179,10 +196,10 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
         if self.st.binary_mode == BinaryMode::Text {
             return false;
         }
-        let Some(index) = memchr(0, &buf[start..end]) else {
+        let Some(found) = self.find_nul(buf, start, end) else {
             return false;
         };
-        let offset = self.st.abs_base + (start + index) as u64;
+        let offset = self.st.abs_base + found as u64;
         if self.st.binary_mode == BinaryMode::Quit {
             self.st.binary_offset = Some(offset);
             self.st.stop = true;
@@ -190,6 +207,26 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
         }
         self.convert_window(buf, start, end, offset);
         false
+    }
+
+    /// The index of the first NUL in `buf[start..end]`. A helper thread already looked at the
+    /// chunk it read, so the part of the range inside `self.st.clean` is not scanned again.
+    fn find_nul(&self, buf: &[u8], start: usize, end: usize) -> Option<usize> {
+        let (clean_from, clean_to) = self.st.clean;
+        assert!(start <= end && end <= buf.len() && clean_from <= clean_to);
+        let mut at = start;
+        if at < clean_from {
+            let stop = end.min(clean_from);
+            if let Some(index) = memchr(0, &buf[at..stop]) {
+                return Some(at + index);
+            }
+            at = stop;
+        }
+        if at >= clean_from && at < clean_to {
+            at = end.min(clean_to);
+        }
+        let index = memchr(0, &buf[at..end])?;
+        Some(at + index)
     }
 
     /// Under `Convert`, tells the printer, drops fast paths, and turns NUL into terminators.
