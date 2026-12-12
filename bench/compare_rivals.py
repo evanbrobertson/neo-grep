@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Reproducible head-to-head benchmark harness comparing rg, neog, neog-pgo,
-and (optionally) bgrep and the opt-in io-uring build of neog with piped stdout, interleaved
+and (optionally) bgrep with piped stdout, interleaved
 warm runs, parity checks, and exact Linux kernel wait4() Peak RSS measurements.
 
 Usage:
@@ -23,6 +23,12 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CORPUS_ROOT = os.path.join(REPO_ROOT, "target", "bench-corpus")
 MEASURE_SRC = os.path.join(REPO_ROOT, "bench", "measure.c")
 MEASURE_BIN = os.path.join(REPO_ROOT, "target", "bench-measure")
+SYSCALL_COST_SRC = os.path.join(REPO_ROOT, "bench", "syscall_cost.c")
+SYSCALL_COST_BIN = os.path.join(REPO_ROOT, "target", "bench-syscall-cost")
+
+# A hook on `openat` (security agent, tracer, sandbox) makes it dearer than `openat2`, which
+# such hooks rarely cover. Above this ratio the timings do not compare with a clean machine.
+HOOK_RATIO = 1.2
 
 ELAPSED_RE = re.compile(rb'"elapsed(?:_total)?":\{[^}]*\}')
 
@@ -55,16 +61,41 @@ STRESS_REGEXES = [
 ]
 
 
-def ensure_measure_binary():
-    os.makedirs(os.path.dirname(MEASURE_BIN), exist_ok=True)
-    if (
-        not os.path.exists(MEASURE_BIN)
-        or os.path.getmtime(MEASURE_SRC) > os.path.getmtime(MEASURE_BIN)
-    ):
+def ensure_c_binary(src, bin_path):
+    os.makedirs(os.path.dirname(bin_path), exist_ok=True)
+    if not os.path.exists(bin_path) or os.path.getmtime(src) > os.path.getmtime(bin_path):
         cc = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
         if not cc:
-            sys.exit("error: C compiler (cc/gcc/clang) required to build bench/measure.c")
-        subprocess.run([cc, "-O2", "-o", MEASURE_BIN, MEASURE_SRC], check=True)
+            sys.exit(f"error: C compiler (cc/gcc/clang) required to build {src}")
+        subprocess.run([cc, "-O2", "-o", bin_path, src], check=True)
+
+
+def ensure_measure_binary():
+    ensure_c_binary(MEASURE_SRC, MEASURE_BIN)
+
+
+def measure_syscall_cost():
+    """Returns (openat_ns, openat2_ns): the cost of an open+close pair through each call."""
+    ensure_c_binary(SYSCALL_COST_SRC, SYSCALL_COST_BIN)
+    p = subprocess.run([SYSCALL_COST_BIN], stdout=subprocess.PIPE, text=True, check=True)
+    openat_ns, openat2_ns = p.stdout.split()
+    return int(openat_ns), int(openat2_ns)
+
+
+def hook_detected(openat_ns, openat2_ns):
+    return openat_ns > HOOK_RATIO * openat2_ns
+
+
+def machine_info():
+    """The syscall cost check, stored next to the results and printed with a warning if it fails."""
+    openat_ns, openat2_ns = measure_syscall_cost()
+    hooked = hook_detected(openat_ns, openat2_ns)
+    print(f"syscall cost: openat+close {openat_ns} ns, openat2+close {openat2_ns} ns "
+          f"(ratio {openat_ns / openat2_ns:.2f})", flush=True)
+    if hooked:
+        print("WARNING: syscall hook detected: results are not comparable with a clean machine "
+              f"(openat costs more than {HOOK_RATIO}x openat2)", file=sys.stderr, flush=True)
+    return {"openat_ns": openat_ns, "openat2_ns": openat2_ns, "hook_detected": hooked}
 
 
 def ensure_corpora():
@@ -183,10 +214,6 @@ def main():
     ap.add_argument("--rg", default=shutil.which("rg") or "/usr/bin/rg", help="Path to rg 16.0.0")
     ap.add_argument("--neog", default=os.path.join(REPO_ROOT, "target", "release", "neog"))
     ap.add_argument("--neog-pgo", default=os.path.join(REPO_ROOT, "target", "release", "neog-pgo"))
-    ap.add_argument("--neog-uring", default=os.path.join(REPO_ROOT, "target", "release", "neog-uring"),
-                    help="Optional neog built with --features neog/io-uring,neog_walk/io-uring")
-    ap.add_argument("--neog-uring-pgo", default=os.path.join(REPO_ROOT, "target", "release", "neog-uring-pgo"),
-                    help="Optional PGO build of the io-uring neog (cargo xtask build-pgo --features io-uring)")
     ap.add_argument("--bgrep", default=shutil.which("bgrep"), help="Optional path to bgrep binary")
     ap.add_argument("--repo", default=None, help="Optional extra directory tree to benchmark")
     ap.add_argument("--runs", type=int, default=7, help="Interleaved timed runs per case")
@@ -202,15 +229,12 @@ def main():
         tools.append(("neog", args.neog))
     if os.path.exists(args.neog_pgo):
         tools.append(("neog-pgo", args.neog_pgo))
-    if os.path.exists(args.neog_uring):
-        tools.append(("neog-uring", args.neog_uring))
-    if os.path.exists(args.neog_uring_pgo):
-        tools.append(("neog-uring-pgo", args.neog_uring_pgo))
     if len(tools) < 2:
         sys.exit("error: build neog first (cargo build --release -p neog)")
 
     ensure_measure_binary()
     ensure_corpora()
+    machine = machine_info()
 
     cases = build_cases(args.repo)
     if args.filter:
@@ -279,7 +303,7 @@ def main():
 
     if args.out:
         with open(args.out, "w") as f:
-            json.dump(results, f, indent=2)
+            json.dump({"machine": machine, "cases": results}, f, indent=2)
         print(f"\nWrote results to {args.out}")
 
 
