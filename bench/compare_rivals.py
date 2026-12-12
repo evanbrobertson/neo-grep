@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Reproducible head-to-head benchmark harness comparing rg, neog, neog-pgo,
-and (optionally) bgrep with piped stdout, interleaved warm runs, parity checks,
-and exact Linux kernel wait4() Peak RSS measurements.
+and (optionally) bgrep and the opt-in io-uring build of neog with piped stdout, interleaved
+warm runs, parity checks, and exact Linux kernel wait4() Peak RSS measurements.
 
 Usage:
     python3 bench/compare_rivals.py [--runs 7] [--bgrep /path/to/bgrep]
@@ -183,6 +183,8 @@ def main():
     ap.add_argument("--rg", default=shutil.which("rg") or "/usr/bin/rg", help="Path to rg 16.0.0")
     ap.add_argument("--neog", default=os.path.join(REPO_ROOT, "target", "release", "neog"))
     ap.add_argument("--neog-pgo", default=os.path.join(REPO_ROOT, "target", "release", "neog-pgo"))
+    ap.add_argument("--neog-uring", default=os.path.join(REPO_ROOT, "target", "release", "neog-uring"),
+                    help="Optional neog built with --features neog/io-uring,neog_walk/io-uring")
     ap.add_argument("--bgrep", default=shutil.which("bgrep"), help="Optional path to bgrep binary")
     ap.add_argument("--repo", default=None, help="Optional extra directory tree to benchmark")
     ap.add_argument("--runs", type=int, default=7, help="Interleaved timed runs per case")
@@ -198,6 +200,8 @@ def main():
         tools.append(("neog", args.neog))
     if os.path.exists(args.neog_pgo):
         tools.append(("neog-pgo", args.neog_pgo))
+    if os.path.exists(args.neog_uring):
+        tools.append(("neog-uring", args.neog_uring))
     if len(tools) < 2:
         sys.exit("error: build neog first (cargo build --release -p neog)")
 
