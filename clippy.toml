@@ -1,0 +1,7 @@
+too-many-lines-threshold = 70
+too-many-arguments-threshold = 5
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+disallowed-methods = [
+    { path = "std::sync::mpsc::channel", reason = "Unbounded channel prohibited; use bounded channel or bounded deque with explicit capacity." },
+]

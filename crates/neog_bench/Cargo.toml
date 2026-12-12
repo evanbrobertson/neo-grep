@@ -1,0 +1,32 @@
+[package]
+name = "neog_bench"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+neog_common.workspace = true
+neog_flags.workspace = true
+neog_ignore.workspace = true
+neog_walk.workspace = true
+neog_regex.workspace = true
+neog_search.workspace = true
+neog_printer.workspace = true
+
+[dev-dependencies]
+stats_alloc.workspace = true
+criterion.workspace = true
+
+[[test]]
+name = "alloc_budget"
+path = "tests/alloc_budget.rs"
+harness = false
+
+[[bench]]
+name = "placeholder"
+path = "benches/placeholder.rs"
+harness = false

@@ -1,0 +1,15 @@
+[package]
+name = "neog_ignore"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+neog_common.workspace = true
+memchr.workspace = true
+regex-automata.workspace = true
+regex-syntax.workspace = true
