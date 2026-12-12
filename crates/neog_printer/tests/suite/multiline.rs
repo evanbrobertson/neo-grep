@@ -41,12 +41,13 @@ const M_BLOCKS: &[Block] = &[Block {
     spans: &[(0, 3)],
 }];
 
-/// What the searcher reports in `matched_lines` for a block.
+/// How the searcher counts a block: a pattern that can span lines counts its matches for
+/// `-c`, which is what `rg -c -U` prints. Both count every line for `--stats`.
 #[derive(Clone, Copy, PartialEq)]
 enum Counted {
-    /// Every line of the block, as `rg --stats` does.
+    /// The block is on one line, so `-c` counts the line.
     Lines,
-    /// One per match, which is what `rg -c -U` prints.
+    /// A match can span lines, so `-c` counts one per match.
     Matches,
 }
 
@@ -74,11 +75,14 @@ fn drive_counting<P: PrinterSink>(
             spans.push(span);
             captures.push_match_slots(&[Some(span)]);
         }
-        stats.record_matched_line(to_u64(block.spans.len()));
         let text = &bytes[block.offset..block.offset + block.len];
-        let lines = memchr::memchr_iter(b'\n', text).count();
-        if counted == Counted::Lines {
-            stats.matched_lines = stats.matched_lines - 1 + to_u64(lines);
+        let lines = to_u64(memchr::memchr_iter(b'\n', text).count());
+        let matches = to_u64(block.spans.len());
+        if counted == Counted::Matches {
+            stats.record_spanning_block(lines, matches);
+        } else {
+            stats.record_matched_line(matches);
+            stats.matched_lines += lines - 1;
         }
         records.push(LineMatchRecord {
             line_start_bytes: ByteOffset(to_u32(block.offset)),

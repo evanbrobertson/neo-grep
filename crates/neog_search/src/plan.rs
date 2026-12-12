@@ -52,6 +52,8 @@ pub(crate) struct Plan {
     pub crlf: bool,
     pub invert: bool,
     pub multiline: bool,
+    /// `-U` with a pattern that can match a line terminator, which `rg` searches as blocks.
+    pub spans_lines: bool,
     pub passthru: bool,
     pub stop_on_nonmatch: bool,
     pub need_captures: bool,
@@ -143,6 +145,7 @@ impl Plan {
             crlf: cfg.crlf && !cfg.null_data,
             invert: cfg.invert_match,
             multiline: cfg.multiline,
+            spans_lines: cfg.multiline && props.can_match_line_term,
             passthru: cfg.passthru,
             stop_on_nonmatch: cfg.stop_on_nonmatch,
             need_captures: cfg.need_captures,

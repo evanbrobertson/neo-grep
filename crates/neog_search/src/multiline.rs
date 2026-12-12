@@ -1,8 +1,7 @@
 //! `-U`: the whole file is one haystack, and a match can cover several lines.
 //!
-//! A match is widened to whole lines. Each line becomes one batch record with the match
-//! spans clipped to it. The records after the first line of a match carry
-//! `LINE_FLAG_CONTINUATION`, so a printer can tell one match from several.
+//! A match is widened to whole lines. The lines of one region become a single batch record,
+//! with the spans of every match in it relative to the start of the region.
 
 use memchr::memchr;
 use neog_common::limits::BINARY_SNIFF_WINDOW_BYTES;
@@ -10,10 +9,9 @@ use neog_common::{BinaryMode, FileOffset, OutputSink, PrinterSink};
 use neog_regex::{EngineOps, MatchRange};
 
 use crate::core::Core;
-use crate::emit::{Region, Role};
 use crate::error::SearchError;
 use crate::feed::Feed;
-use crate::lines::{line_end_after, line_start_before};
+use crate::lines::{count_terminators, line_end_after, line_start_before};
 use crate::spans::SpanIter;
 
 impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
@@ -178,7 +176,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         }
     }
 
-    /// Writes the lines of the region as sunk lines, with the context before them.
+    /// Writes the region as one sunk record, with the context before it.
     fn emit_region(
         &mut self,
         buf: &[u8],
@@ -190,29 +188,19 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             return Ok(());
         }
         self.before_context(buf, start)?;
-        let mut state = Region {
-            iter: SpanIter::seeded(found, self.plan.crlf),
-            pending: None,
-            hay: &buf[..end],
-        };
-        let term = self.plan.line_term;
-        let mut position = start;
-        let mut total = 0_u64;
-        let mut lines = 0_u64;
-        while position < end {
-            let next = line_end_after(buf, position, end, term);
-            let line = self.line_at(buf, position, next);
-            let role = Role {
-                continuation: position != start,
-                ..Role::MATCH
-            };
-            total += self.emit_region_line(buf, line, role, &mut state)?;
-            self.line_done(next);
-            lines += 1;
-            position = next;
+        let line = self.line_at(buf, start, end);
+        let matches = self.emit_block(buf, line, SpanIter::seeded(found, self.plan.crlf))?;
+        let lines = count_terminators(&buf[start..end], self.plan.line_term)
+            + u64::from(buf[end - 1] != self.plan.line_term);
+        assert!(lines > 0, "a region holds a line");
+        if self.plan.spans_lines {
+            self.stats.record_spanning_block(lines, matches);
+        } else {
+            self.stats.record_matched_line(matches);
+            self.stats.matched_lines += lines - 1;
         }
-        self.stats.record_matched_line(total);
-        self.stats.matched_lines += lines - 1;
+        self.st.line_no += lines;
+        self.st.count_pos = end;
         self.finish_sunk(end);
         Ok(())
     }

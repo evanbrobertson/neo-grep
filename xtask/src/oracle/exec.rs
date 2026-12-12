@@ -1,8 +1,10 @@
 //! Running one binary once: environment, stdin, timeout, and captured output.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -43,12 +45,31 @@ fn exit_code_of(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or_else(|| signal_of(status))
 }
 
+/// The input as an unlinked regular file, positioned at its start, as in `program < file`.
+///
+/// A pipe would hand the program whatever the kernel has moved so far, so `rg` itself
+/// finds a NUL byte past the first few KiB at a different read boundary from run to run.
+/// A regular file returns the same reads every time.
+fn stdin_file(bytes: &[u8]) -> Result<File, String> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let name = format!(
+        "neog-oracle-stdin-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let path = std::env::temp_dir().join(name);
+    let failed = |error: std::io::Error| format!("cannot prepare stdin: {error}");
+    std::fs::write(&path, bytes).map_err(failed)?;
+    let opened = File::open(&path);
+    std::fs::remove_file(&path).map_err(failed)?;
+    opened.map_err(failed)
+}
+
 fn spawn(invocation: &Invocation<'_>, stdout: Stdio) -> Result<Child, String> {
     assert!(invocation.cwd.is_dir(), "{}", invocation.cwd.display());
-    let stdin = if invocation.stdin.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
+    let stdin = match invocation.stdin {
+        Some(bytes) => Stdio::from(stdin_file(bytes)?),
+        None => Stdio::null(),
     };
     Command::new(invocation.program)
         .args(invocation.args)
@@ -73,12 +94,6 @@ fn drain<R: Read + Send + 'static>(mut source: R) -> JoinHandle<Vec<u8>> {
     })
 }
 
-fn feed(child: &mut Child, bytes: &[u8]) -> Option<JoinHandle<std::io::Result<()>>> {
-    let mut pipe = child.stdin.take()?;
-    let owned = bytes.to_vec();
-    Some(thread::spawn(move || pipe.write_all(&owned)))
-}
-
 fn wait_with_deadline(child: &mut Child) -> Result<std::process::ExitStatus, String> {
     let deadline = Instant::now() + TIMEOUT;
     let mut pause = Duration::from_micros(200);
@@ -99,19 +114,6 @@ fn wait_with_deadline(child: &mut Child) -> Result<std::process::ExitStatus, Str
     }
 }
 
-fn finish_feeder(feeder: Option<JoinHandle<std::io::Result<()>>>) -> Result<(), String> {
-    let Some(handle) = feeder else {
-        return Ok(());
-    };
-    match handle.join() {
-        Ok(Ok(())) => Ok(()),
-        // The program may exit before reading all of its input (`-q`, `-m 0`).
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        Ok(Err(error)) => Err(format!("cannot write stdin: {error}")),
-        Err(_) => Err(String::from("stdin writer panicked")),
-    }
-}
-
 fn join_bytes(handle: JoinHandle<Vec<u8>>) -> Result<Vec<u8>, String> {
     handle
         .join()
@@ -121,7 +123,6 @@ fn join_bytes(handle: JoinHandle<Vec<u8>>) -> Result<Vec<u8>, String> {
 /// Runs the invocation to completion and captures stdout and stderr separately.
 pub fn execute(invocation: &Invocation<'_>) -> Result<Captured, String> {
     let mut child = spawn(invocation, Stdio::piped())?;
-    let feeder = invocation.stdin.and_then(|bytes| feed(&mut child, bytes));
     let stdout = child.stdout.take().map(drain);
     let stderr = child.stderr.take().map(drain);
     assert!(
@@ -129,7 +130,6 @@ pub fn execute(invocation: &Invocation<'_>) -> Result<Captured, String> {
         "both streams are piped"
     );
     let status = wait_with_deadline(&mut child)?;
-    finish_feeder(feeder)?;
     let stdout = stdout.map_or(Ok(Vec::new()), join_bytes)?;
     let stderr = stderr.map_or(Ok(Vec::new()), join_bytes)?;
     Ok(Captured {
@@ -196,6 +196,16 @@ mod tests {
     #[test]
     fn reports_a_signal_as_a_negative_code() {
         assert_eq!(sh("kill -9 $$", None).exit_code, -9);
+    }
+
+    #[test]
+    fn stdin_is_a_regular_file_at_its_start() {
+        let run = sh(
+            "test -f /dev/stdin && head -c 3 && echo && wc -c",
+            Some(b"abcdef"),
+        );
+        assert_eq!(run.exit_code, 0);
+        assert_eq!(run.stdout, b"abc\n3\n".to_vec());
     }
 
     #[test]

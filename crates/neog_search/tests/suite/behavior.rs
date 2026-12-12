@@ -213,7 +213,10 @@ fn output_flushes_at_three_quarters_and_streams() {
     );
     assert_eq!(run.collector.finished, 1);
     assert_eq!(run.collector.written.len(), 20_000 * 100 + "<end>".len());
-    assert!(stats.bytes_printed >= 2_000_000);
+    assert_eq!(
+        stats.bytes_printed, 0,
+        "printers count the bytes they write"
+    );
 }
 
 #[test]
@@ -387,6 +390,11 @@ fn invert_bulk_copies_gaps_and_ends_the_last_line() {
     assert_eq!(run.collector.written, b"a\nb\nc\nlast\n<end>");
     assert_eq!(run.stats().matched_lines, 4);
     assert_eq!(
+        run.stats().bytes_printed,
+        11,
+        "no printer sees the bulk copy"
+    );
+    assert_eq!(
         run.recorder.fused_calls, 0,
         "the bulk path never calls write_match_line"
     );
@@ -397,14 +405,47 @@ fn invert_bulk_copies_gaps_and_ends_the_last_line() {
 }
 
 #[test]
-fn multiline_matches_span_lines_and_flag_the_continuation() {
+fn a_multiline_match_is_one_block_record() {
     let mut cfg: SearchConfig = config(&["b\\nc"]);
     cfg.multiline = true;
     let run = run_bytes(&cfg, b"a\nb\nc\nd\n");
-    assert_eq!(run.rendered(), "2:b\n3:c\n");
-    let continuation: Vec<bool> = run.recorder.shown.iter().map(|s| s.continuation).collect();
-    assert_eq!(continuation, vec![false, true]);
-    assert_eq!(run.stats().matched_lines, 2);
-    assert_eq!(run.stats().matches, 1);
-    assert!(run.recorder.shown.iter().all(|s| s.kind == LineKind::Match));
+    assert_eq!(run.rendered(), "2:b\nc\n");
+    assert_eq!(
+        run.recorder.shown.len(),
+        1,
+        "one record for the whole block"
+    );
+    let block = &run.recorder.shown[0];
+    assert_eq!(
+        (block.number, block.abs, block.spans.clone()),
+        (Some(2), 2, vec![(0, 3)])
+    );
+    assert_eq!(block.kind, LineKind::Match);
+    let stats = run.stats();
+    assert_eq!((stats.matched_lines, stats.matches), (2, 1));
+    assert_eq!(
+        stats.counted_lines(),
+        1,
+        "`-c` counts the match, not its lines"
+    );
+}
+
+#[test]
+fn a_multiline_pattern_that_stays_on_a_line_counts_lines_for_c() {
+    let mut cfg: SearchConfig = config(&["o"]);
+    cfg.multiline = true;
+    let run = run_bytes(&cfg, b"foo\nbar\n");
+    let stats = run.stats();
+    assert_eq!(
+        (stats.matched_lines, stats.matches, stats.counted_lines()),
+        (1, 2, 1)
+    );
+}
+
+#[test]
+fn line_numbers_continue_after_a_block() {
+    let mut cfg: SearchConfig = config(&["b\\nc"]);
+    cfg.multiline = true;
+    let run = run_bytes(&cfg, b"a\nb\nc\nd\nb\nc\n");
+    assert_eq!(run.rendered(), "2:b\nc\n5:b\nc\n");
 }

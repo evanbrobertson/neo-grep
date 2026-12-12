@@ -69,6 +69,8 @@ pub struct Worker<'a, 'b, O: OutputSink> {
     printer: Observed,
     sink: O,
     stats: SearchStats,
+    /// What the printer had written when the last file was recorded.
+    printed: u64,
 }
 
 impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
@@ -84,6 +86,7 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
             printer,
             sink,
             stats: SearchStats::default(),
+            printed: 0,
         }
     }
 
@@ -137,7 +140,14 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
     }
 
     fn record(&mut self, stats: &FileStats) -> WalkControl {
-        self.stats.add_file(stats);
+        // The printers count the bytes they write, so `--stats` agrees with `rg` about what
+        // colour escapes and the binary-match message add.
+        let printed = self.printer.bytes_printed();
+        assert!(printed >= self.printed, "a printer's count only grows");
+        let mut file = *stats;
+        file.bytes_printed = file.bytes_printed.saturating_add(printed - self.printed);
+        self.printed = printed;
+        self.stats.add_file(&file);
         if !self.shared.counts(stats) || self.printer.count_discarded() {
             return WalkControl::Continue;
         }
