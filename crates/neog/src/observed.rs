@@ -35,6 +35,11 @@ impl Observed {
         }
     }
 
+    /// Bytes the printer has written over all files.
+    pub fn bytes_printed(&self) -> u64 {
+        self.inner.bytes_printed()
+    }
+
     /// True when the last file printed no count because it stopped at a NUL byte.
     pub fn count_discarded(&self) -> bool {
         self.counting && self.stopped_at_nul

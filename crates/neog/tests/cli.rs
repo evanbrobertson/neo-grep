@@ -490,3 +490,73 @@ fn files_are_separated_once_whatever_the_worker_count() {
         );
     }
 }
+
+/// What `rg 16.0.0` prints for `-U 'foo\nbar'` over three regions of this file.
+const BLOCKS: &[u8] = b"a\nfoo\nbar\nbaz\nfoo\nbar\nxfoo\nbar foo\nbar\n";
+
+#[test]
+fn a_multiline_match_counts_per_match_for_c_and_per_line_for_stats() {
+    let tree = Tree::new("block_counts");
+    tree.write("m.txt", BLOCKS);
+    assert_eq!(tree.run(&["-U", "-c", "foo\\nbar", "m.txt"]).out(), "4\n");
+    let both = tree
+        .run(&["-U", "-c", "--stats", "foo\\nbar", "m.txt"])
+        .out();
+    assert!(
+        both.starts_with("4\n\n4 matches\n7 matched lines\n"),
+        "{both}"
+    );
+    tree.write("n.txt", b"foo foo\nfoo\nbar\n");
+    assert_eq!(tree.run(&["-U", "-c", "foo", "n.txt"]).out(), "2\n");
+}
+
+#[test]
+fn a_multiline_match_is_one_message_in_json_and_one_replacement() {
+    let tree = Tree::new("block_json");
+    tree.write("m.txt", b"a\nfoo\nbar\nb\n");
+    let json = tree.run(&["-U", "--json", "foo\\nbar", "m.txt"]).out();
+    assert_eq!(json.matches("\"type\":\"match\"").count(), 1, "{json}");
+    assert!(
+        json.contains("\"lines\":{\"text\":\"foo\\nbar\\n\"}"),
+        "{json}"
+    );
+    let replaced = tree.run(&["-U", "-r", "<$0>", "foo\\nbar", "m.txt"]).out();
+    assert_eq!(replaced, "<foo\nbar>\n");
+}
+
+#[test]
+fn stats_count_printed_bytes_without_colour_and_with_the_binary_warning() {
+    let tree = Tree::new("printed_bytes");
+    tree.write("t.txt", b"foo bar\nbaz\n");
+    let coloured = tree
+        .run(&["--color", "always", "--stats", "foo", "t.txt"])
+        .out();
+    assert!(coloured.contains("\n8 bytes printed\n"), "{coloured:?}");
+    tree.write("b.dat", b"foo\0bar\n");
+    let binary = tree.run(&["--stats", "foo", "b.dat"]).out();
+    let warning = "binary file matches (found \"\\0\" byte around offset 3)\n";
+    assert!(binary.starts_with(warning), "{binary:?}");
+    let expected = format!("\n{} bytes printed\n", warning.len());
+    assert!(binary.contains(&expected), "{binary:?}");
+}
+
+#[test]
+fn stdin_from_a_file_is_searched_in_the_reads_rg_makes() {
+    let tree = Tree::new("stdin_windows");
+    let mut data = Vec::new();
+    while data.len() < 40_000 {
+        data.extend_from_slice(b"foo before 00001\n");
+    }
+    data.extend_from_slice(b"\0\nfoo after\n");
+    tree.write("in.bin", &data);
+    let input = fs::File::open(tree.0.join("in.bin")).unwrap();
+    let output = tree
+        .command(&["foo"])
+        .stdin(Stdio::from(input))
+        .output()
+        .unwrap();
+    // `rg` takes 8 KiB from stdin first. Those lines print, then the next read holds the NUL
+    // and only the binary warning follows.
+    let first = 8177 + "binary file matches (found \"\\0\" byte around offset 40001)\n".len();
+    assert_eq!(output.stdout.len(), first);
+}

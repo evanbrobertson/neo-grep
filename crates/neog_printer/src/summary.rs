@@ -184,7 +184,7 @@ impl PrinterSink for SummaryPrinter {
         let matched = stats.matched_lines > 0 || stats.searches_with_match > 0;
         self.ensure_path_ready();
         match self.kind {
-            SummaryKind::Count => self.write_count(out, stats.matched_lines),
+            SummaryKind::Count => self.write_count(out, stats.counted_lines()),
             SummaryKind::CountMatches => self.write_count(out, stats.matches),
             SummaryKind::FilesWithMatches if matched => self.write_path_line(out),
             SummaryKind::FilesWithoutMatch if !matched => self.write_path_line(out),

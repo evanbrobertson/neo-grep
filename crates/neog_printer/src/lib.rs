@@ -29,10 +29,11 @@
 //! * A line that carries more matches than one call holds is sent in chunks. The first chunk has
 //!   no `LINE_FLAG_CONTINUATION`, later ones have it, and the last has `LINE_FLAG_FINAL`. A call
 //!   with neither flag and fewer than `MATCH_SPAN_SLAB_CAPACITY` spans is a whole line.
-//! * `FileStats::matched_lines` is the line count for `--stats` and the `-c` count. `rg` counts
-//!   a `-U` match as its lines in `--stats` and as one match in `-c`, so the searcher decides
-//!   which number goes in the field for the printer in use. For `-c --count-matches -v` the
-//!   summary printer expects at least one match per matched line, as `rg` counts.
+//! * `FileStats::matched_lines` is the line count for `--stats` and the JSON stats. `rg` counts
+//!   a `-U` match as its lines there and as one match in `-c`, so the searcher reports a block
+//!   that a match can span with `FileStats::record_spanning_block`, and the summary printer
+//!   prints `FileStats::counted_lines`. For `-c --count-matches -v` the summary printer expects
+//!   at least one match per matched line, as `rg` counts.
 //! * `MatchLineView::line_number` is ignored unless `PrinterConfig::line_number` is set, as in
 //!   `rg`, so a searcher may always count lines.
 //! * `ColorValue::Ansi(0..=7)` prints as a named colour (`\x1b[31m`), which is what `--colors
@@ -40,7 +41,8 @@
 //!   the frozen `ColorValue` cannot tell the two apart.
 //! * `bytes printed` in `--stats` and in the JSON `end` message counts the bytes a printer
 //!   appended for the file, without colour and hyperlink escapes. The printers keep that count,
-//!   so a searcher may leave `FileStats::bytes_printed` at zero.
+//!   so a searcher may leave `FileStats::bytes_printed` at zero. A caller that sums
+//!   `FileStats` over files takes the count from `Printer::bytes_printed`.
 
 #![deny(unsafe_code)]
 

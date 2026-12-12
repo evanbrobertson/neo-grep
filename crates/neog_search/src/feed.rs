@@ -88,8 +88,15 @@ pub(crate) struct Feed<'a, 'r> {
     wait_full: bool,
     started: bool,
     first_window: bool,
+    /// Standard input still owes the short first fill that its 8 KiB `BufReader` gives `rg`.
+    stdin_first_fill: bool,
     encoding: EncodingPlan,
 }
+
+/// The bytes `rg` sees before its second full read of standard input: `std`'s stdin buffers
+/// 8 KiB on the first small read (the 3-byte BOM probe) and hands out what is left of it
+/// before it reads straight into the caller's buffer again.
+const STDIN_FIRST_FILL_BYTES: usize = 8 * 1024;
 
 impl<'a, 'r> Feed<'a, 'r> {
     /// Builds a feed over `source`. The first buffer is the scan buffer. The second is the
@@ -107,6 +114,7 @@ impl<'a, 'r> Feed<'a, 'r> {
         );
         let budget = max_bytes.unwrap_or(u64::MAX);
         let wait_full = source.is_file();
+        let stdin_first_fill = matches!(source, Source::Stdin);
         Self {
             buf,
             filled: 0,
@@ -125,6 +133,7 @@ impl<'a, 'r> Feed<'a, 'r> {
             wait_full,
             started: false,
             first_window: true,
+            stdin_first_fill,
             encoding,
         }
     }
@@ -181,8 +190,9 @@ impl<'a, 'r> Feed<'a, 'r> {
     /// Decides which window the buffer can hand out next.
     pub fn window(&mut self, term: u8) -> Window {
         let window = self.next_window(term);
-        if matches!(window, Window::Ready(..)) {
+        if let Window::Ready(_, _, sniff_end) = window {
             self.first_window = false;
+            self.stdin_first_fill &= sniff_end < STDIN_FIRST_FILL_BYTES;
         }
         window
     }
@@ -205,7 +215,11 @@ impl<'a, 'r> Feed<'a, 'r> {
         if self.wait_full && !self.eof && avail < BINARY_SNIFF_WINDOW_BYTES {
             return Window::NeedMore;
         }
-        let candidate = self.consumed + avail.min(BINARY_SNIFF_WINDOW_BYTES);
+        let mut candidate = self.consumed + avail.min(BINARY_SNIFF_WINDOW_BYTES);
+        if self.stdin_first_fill && self.filled > STDIN_FIRST_FILL_BYTES {
+            assert!(self.abs_base == 0 && self.consumed < STDIN_FIRST_FILL_BYTES);
+            candidate = candidate.min(STDIN_FIRST_FILL_BYTES);
+        }
         if candidate == self.filled && self.eof {
             return Window::Ready(self.consumed, self.filled, self.filled);
         }

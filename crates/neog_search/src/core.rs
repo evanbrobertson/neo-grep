@@ -249,7 +249,11 @@ impl<'a, E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E,
             return Err(error);
         }
         self.stats.bytes_searched = searched;
-        self.stats.bytes_printed = self.bytes_printed();
+        // The printers count what they write, without colour escapes, as `rg` does. Only the
+        // bulk copy bypasses them.
+        if self.mode == Mode::InvertBulk {
+            self.stats.bytes_printed = self.bytes_printed();
+        }
         self.stats.elapsed_nanos = started.elapsed().as_nanos();
         let binary = self.st.binary_offset.map(FileOffset);
         self.printer

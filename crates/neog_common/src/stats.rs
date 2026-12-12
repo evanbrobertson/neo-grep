@@ -22,12 +22,17 @@ pub struct FileStats {
     pub searches_with_match: u64,
     /// Bytes the searcher read.
     pub bytes_searched: u64,
-    /// Bytes the printer wrote.
+    /// Bytes written outside the printer, by the bulk `-v` copy. A caller adds what the
+    /// printer wrote, which leaves out colour and hyperlink escapes as `rg` does.
     pub bytes_printed: u64,
     /// Lines that matched.
     pub matched_lines: u64,
     /// Matches, which can exceed `matched_lines`.
     pub matches: u64,
+    /// Lines inside `-U` blocks that a match can span, already part of `matched_lines`.
+    pub spanning_lines: u64,
+    /// Matches inside those blocks.
+    pub spanning_matches: u64,
 }
 
 impl FileStats {
@@ -45,6 +50,23 @@ impl FileStats {
         self.matched_lines = self.matched_lines.saturating_add(1);
         self.matches = self.matches.saturating_add(match_count);
         self.searches_with_match = 1;
+    }
+
+    /// Records a `-U` block of `lines` lines that a match can span, holding `match_count`
+    /// matches. `--stats` counts its lines, while `-c` counts its matches.
+    pub fn record_spanning_block(&mut self, lines: u64, match_count: u64) {
+        assert!(lines > 0, "a block has a line");
+        self.record_matched_line(match_count);
+        self.matched_lines = self.matched_lines.saturating_add(lines - 1);
+        self.spanning_lines = self.spanning_lines.saturating_add(lines);
+        self.spanning_matches = self.spanning_matches.saturating_add(match_count);
+        assert!(self.spanning_lines <= self.matched_lines);
+    }
+
+    /// What `-c` prints. `rg` counts a block that a match can span once per match.
+    pub fn counted_lines(&self) -> u64 {
+        assert!(self.spanning_lines <= self.matched_lines);
+        (self.matched_lines - self.spanning_lines).saturating_add(self.spanning_matches)
     }
 
     /// True when at least one line matched.
@@ -132,6 +154,15 @@ mod tests {
             (file.matched_lines, file.matches, file.searches_with_match),
             (2, 4, 1)
         );
+    }
+
+    #[test]
+    fn a_spanning_block_counts_lines_for_stats_and_matches_for_c() {
+        let mut file = FileStats::started();
+        file.record_matched_line(1);
+        file.record_spanning_block(3, 2);
+        assert_eq!((file.matched_lines, file.matches), (4, 3));
+        assert_eq!(file.counted_lines(), 3);
     }
 
     #[test]

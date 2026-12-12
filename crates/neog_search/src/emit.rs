@@ -35,29 +35,18 @@ pub(crate) struct BatchLine {
     count: u64,
 }
 
-/// Matches of one multi-line region, handed out line by line.
-pub(crate) struct Region<'h> {
-    pub iter: SpanIter,
-    pub pending: Option<MatchRange>,
-    pub hay: &'h [u8],
-}
-
 /// How a batched line is labelled.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Role {
     pub kind: LineKind,
-    /// The line continues a multi-line match that began on an earlier line.
-    pub continuation: bool,
 }
 
 impl Role {
     pub const MATCH: Self = Self {
         kind: LineKind::Match,
-        continuation: false,
     };
     pub const CONTEXT: Self = Self {
         kind: LineKind::Context,
-        continuation: false,
     };
 }
 
@@ -74,9 +63,9 @@ fn relative(range: MatchRange, line_start: usize) -> MatchRange {
 }
 
 /// Flags for chunk number `chunk_index` of a line.
-fn chunk_flags(chunk_index: u32, last: bool, continuation: bool, crlf_terminated: bool) -> u8 {
+fn chunk_flags(chunk_index: u32, last: bool, crlf_terminated: bool) -> u8 {
     let mut flags = 0;
-    if chunk_index > 0 || continuation {
+    if chunk_index > 0 {
         flags |= LINE_FLAG_CONTINUATION;
     }
     if last {
@@ -178,7 +167,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         self.io.spans.clear();
         self.io.captures.clear();
         let Some(found) = first else {
-            self.write_chunk(haystack, line, None, chunk_flags(0, true, false, crlf))?;
+            self.write_chunk(haystack, line, None, chunk_flags(0, true, crlf))?;
             return Ok(0);
         };
         let captures = self.plan.need_captures;
@@ -196,7 +185,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             if chunk_first.is_none() {
                 chunk_first = Some(span);
             } else if self.io.spans.len() == MATCH_SPAN_SLAB_CAPACITY {
-                let flags = chunk_flags(chunk_index, false, false, crlf);
+                let flags = chunk_flags(chunk_index, false, crlf);
                 self.write_chunk(haystack, line, chunk_first, flags)?;
                 self.io.spans.clear();
                 self.io.captures.clear();
@@ -209,7 +198,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
                 self.push_group_slots(range);
             }
         }
-        let flags = chunk_flags(chunk_index, true, false, crlf);
+        let flags = chunk_flags(chunk_index, true, crlf);
         self.write_chunk(haystack, line, chunk_first, flags)?;
         Ok(count)
     }
@@ -273,12 +262,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         range: MatchRange,
     ) -> Result<(), SearchError> {
         if self.io.spans.len() == MATCH_SPAN_SLAB_CAPACITY {
-            let flags = chunk_flags(
-                batch.chunk_index,
-                false,
-                batch.role.continuation,
-                batch.crlf,
-            );
+            let flags = chunk_flags(batch.chunk_index, false, batch.crlf);
             let in_chunk = self.io.spans.len() - batch.start_index;
             self.push_record(batch.line, batch.role, (batch.start_index, in_chunk), flags);
             self.flush_batch(chunk)?;
@@ -295,7 +279,7 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
 
     /// Closes the line's last record.
     fn finish_batch_line(&mut self, batch: &BatchLine) {
-        let flags = chunk_flags(batch.chunk_index, true, batch.role.continuation, batch.crlf);
+        let flags = chunk_flags(batch.chunk_index, true, batch.crlf);
         let in_chunk = self.io.spans.len() - batch.start_index;
         self.push_record(batch.line, batch.role, (batch.start_index, in_chunk), flags);
     }
@@ -346,41 +330,22 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         Ok(batch.count)
     }
 
-    /// Writes one line of a multi-line match. Spans come from `iter` over the whole region,
-    /// clipped to the line. A match that runs past the line is kept in `pending`.
-    pub fn emit_region_line(
+    /// Writes a multi-line block as one record, with every match in it. The spans are
+    /// relative to the start of the block. Returns the number of matches.
+    pub fn emit_block(
         &mut self,
         chunk: &[u8],
         line: Line,
-        role: Role,
-        region: &mut Region<'_>,
+        mut iter: SpanIter,
     ) -> Result<u64, SearchError> {
-        let mut batch = self.begin_batch_line(chunk, line, role)?;
-        let mut started = 0_u64;
-        loop {
-            let next = match region.pending.take() {
-                Some(found) => Some(found),
-                None => region
-                    .iter
-                    .next_match(self.engine, self.scratch, region.hay, false),
-            };
-            let Some(found) = next else {
-                break;
-            };
-            if found.start >= line.end {
-                region.pending = Some(found);
-                break;
-            }
-            started += u64::from(found.start >= line.start);
-            let clipped = MatchRange::new(found.start.max(line.start), found.end.min(line.end));
-            self.push_span(chunk, &mut batch, relative(clipped, line.start))?;
-            if found.end > line.end {
-                region.pending = Some(found);
-                break;
-            }
+        let mut batch = self.begin_batch_line(chunk, line, Role::MATCH)?;
+        let hay = &chunk[..line.end];
+        while let Some(range) = iter.next_match(self.engine, self.scratch, hay, false) {
+            assert!(range.start >= line.start && range.end <= line.end);
+            self.push_span(chunk, &mut batch, relative(range, line.start))?;
         }
         self.finish_batch_line(&batch);
-        Ok(started)
+        Ok(batch.count)
     }
 
     /// Adds the group separator record, `--` by default.
@@ -396,7 +361,6 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
         };
         let role = Role {
             kind: LineKind::Separator,
-            continuation: false,
         };
         let at = self.io.spans.len();
         self.push_record(line, role, (at, 0), LINE_FLAG_FINAL);

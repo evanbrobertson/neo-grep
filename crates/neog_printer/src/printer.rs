@@ -62,6 +62,16 @@ impl Printer {
         }
     }
 
+    /// Bytes written over all files so far, without colour and hyperlink escapes. The summary
+    /// printer reports none, as `rg` does.
+    pub fn bytes_printed(&self) -> u64 {
+        match self {
+            Self::Standard(printer) => printer.bytes_printed(),
+            Self::Summary(_) => 0,
+            Self::Json(printer) => printer.bytes_printed(),
+        }
+    }
+
     /// Sets the instant that "seconds total" and `elapsed_total` count from.
     pub fn set_run_start(&mut self, started: Instant) {
         match self {
