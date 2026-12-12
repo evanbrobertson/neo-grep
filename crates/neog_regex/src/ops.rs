@@ -40,6 +40,21 @@ pub trait EngineOps {
         scratch: &mut SearchScratch,
     ) -> Option<MatchRange>;
 
+    /// A position on the first line at or after `at` that holds a match, as an empty range.
+    /// For a caller that needs the line and not the span. `haystack` is a run of whole lines
+    /// and no match holds the line terminator, so the line of any position of a match is the
+    /// line of the match. An engine can answer faster than `find_next_match`, because it
+    /// need not find where the match starts.
+    fn find_line_hit(
+        &self,
+        haystack: &[u8],
+        at: usize,
+        scratch: &mut SearchScratch,
+    ) -> Option<MatchRange> {
+        let found = self.find_next_match(haystack, at, scratch)?;
+        Some(MatchRange::new(found.start, found.start))
+    }
+
     /// Like `find_next_match`, and also fills `scratch.group_ranges()` with every capture
     /// group of the match. Returns false when nothing matches.
     fn find_captures(&self, haystack: &[u8], at: usize, scratch: &mut SearchScratch) -> bool;

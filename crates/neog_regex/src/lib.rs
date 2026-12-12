@@ -15,6 +15,12 @@
 //! any custom engine on request, with `BoundedThompsonNfaEngine`, which only the DFA's
 //! thrash fallback and the tests use. Every engine keeps all of its mutable state in
 //! `SearchScratch`, reserved up front, so a search allocates nothing.
+//!
+//! A pattern that falls to `regex-automata` gets a prefilter when its matches cannot hold the
+//! line terminator and every match contains a literal that does not start it, or a run of one
+//! small byte class. `memmem` or a run probe finds the text, and the regex runs only on the
+//! line around each hit. `EngineOps::find_line_hit` answers "which line matches" without
+//! locating the match, for printers that do not show it.
 
 #![deny(unsafe_code)]
 
@@ -30,6 +36,7 @@ mod literal;
 mod lower;
 mod nfa;
 mod ops;
+mod prefilter;
 mod props;
 mod scratch;
 

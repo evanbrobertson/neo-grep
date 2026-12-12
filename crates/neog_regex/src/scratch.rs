@@ -43,6 +43,15 @@ impl SearchScratch {
         scratch
     }
 
+    /// Forgets that the DFA cache thrashed on an earlier file. A file that thrashes the cache
+    /// does not make every later file search with the slow simulator.
+    pub fn begin_file(&mut self) {
+        if let Some(dfa) = self.dfa.as_mut() {
+            dfa.thrashed = false;
+        }
+        assert!(!self.dfa_fell_back());
+    }
+
     /// The capture groups of the last `find_captures` call. Index 0 is the whole match.
     pub fn group_ranges(&self) -> &[Option<MatchRange>] {
         &self.groups

@@ -70,6 +70,10 @@ impl PrinterSink for Observed {
         self.inner.on_binary_detected(offset);
     }
 
+    fn needs_match_spans(&self) -> bool {
+        self.inner.needs_match_spans()
+    }
+
     fn stop_after_binary_match(&self) -> bool {
         self.inner.stop_after_binary_match()
     }

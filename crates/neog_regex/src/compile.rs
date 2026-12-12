@@ -14,6 +14,7 @@ use crate::error::CompileError;
 use crate::literal::{AsciiCaseInsensitiveEngine, MultiLiteralEngine, SingleLiteralEngine};
 use crate::lower::{Lowered, lower};
 use crate::nfa::{BoundedThompsonNfaEngine, build_thompson};
+use crate::prefilter::LinePrefilter;
 use crate::props::PatternProps;
 
 /// The regex size limit `grep-regex` applies when `--regex-size-limit` is not given.
@@ -305,8 +306,13 @@ fn choose_engine(
         return Ok(engine);
     }
     let regex = build_regex(&lowered.hir, cfg)?;
+    let prefilter = if props.can_match_line_term {
+        None
+    } else {
+        LinePrefilter::new(&lowered.hir, cfg.line_terminator())
+    };
     Ok(SearchEngine::RegexAutomata(Box::new(
-        RegexAutomataEngine::new(regex),
+        RegexAutomataEngine::with_prefilter(regex, prefilter),
     )))
 }
 

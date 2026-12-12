@@ -31,9 +31,12 @@ impl<E: EngineOps, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, 
             if self.st.limit_hit {
                 return self.trail(buf, cursor, end);
             }
-            let found = self
-                .engine
-                .find_next_match(hay, cursor - start, self.scratch);
+            let found = if self.spans_needed {
+                self.engine
+                    .find_next_match(hay, cursor - start, self.scratch)
+            } else {
+                self.engine.find_line_hit(hay, cursor - start, self.scratch)
+            };
             let Some(found) = found else {
                 break;
             };

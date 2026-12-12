@@ -32,6 +32,13 @@ pub trait PrinterSink {
     /// searcher calls it before it emits any match from that window.
     fn on_binary_detected(&mut self, offset: FileOffset);
 
+    /// False when the printer ignores the spans of a matching line and the match count, so
+    /// the searcher need not look for any match after the first. A printer that prints
+    /// matches, colours them, replaces them, or counts them must keep the default.
+    fn needs_match_spans(&self) -> bool {
+        true
+    }
+
     /// True when the searcher should stop after it records the first match after the NUL.
     fn stop_after_binary_match(&self) -> bool {
         false

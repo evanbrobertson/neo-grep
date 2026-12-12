@@ -77,6 +77,13 @@ impl Plan {
         self.before > 0 || self.after > 0 || self.passthru || self.multiline
     }
 
+    /// True when a large file may be read ahead by helper threads: the scan buffer is then
+    /// replaced at a refill, which the line ring of `-B` and `--passthru` cannot follow, and
+    /// `--max-bytes` is counted by the reads of the feed.
+    pub fn can_prefetch(&self) -> bool {
+        !self.multiline && self.before == 0 && !self.passthru && self.max_bytes.is_none()
+    }
+
     /// True when separators and context lines can appear.
     pub fn has_context(&self) -> bool {
         self.before > 0 || self.after > 0
