@@ -19,6 +19,8 @@ mod backend;
 mod dir;
 mod entries;
 mod parallel;
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+mod prefetch;
 mod roots;
 mod shared;
 mod sorted;
@@ -74,7 +76,27 @@ pub fn walk_with_env<W, M, V>(
     M: Fn(usize) -> W + Sync,
     V: Fn(&mut W, SearchTarget<'_>) -> WalkControl + Sync,
 {
-    walk_reports(cfg, Reports::from(error_sink), env, make_worker, visit);
+    let setup = Setup {
+        cfg,
+        reports: Reports::from(error_sink),
+        env,
+        prefetch: false,
+    };
+    walk_reports(&setup, make_worker, ignoring_bytes(visit));
+}
+
+/// Wraps a visitor that takes no bytes for a walk that reads none ahead.
+fn ignoring_bytes<W, V>(visit: V) -> impl Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl
+where
+    V: Fn(&mut W, SearchTarget<'_>) -> WalkControl,
+{
+    move |worker, target, bytes| {
+        assert!(
+            bytes.is_none(),
+            "a walk that reads nothing ahead has no bytes"
+        );
+        visit(worker, target)
+    }
 }
 
 /// [`walk_parallel`] that puts every diagnostic in `held` instead of reporting it. The caller
@@ -91,20 +113,61 @@ pub fn walk_held<W, M, V>(
     M: Fn(usize) -> W + Sync,
     V: Fn(&mut W, SearchTarget<'_>) -> WalkControl + Sync,
 {
-    let reports = Reports::held(error_sink, held);
-    walk_reports(cfg, reports, &IgnoreEnv::from_process(), make_worker, visit);
+    let setup = Setup {
+        cfg,
+        reports: Reports::held(error_sink, held),
+        env: &IgnoreEnv::from_process(),
+        prefetch: false,
+    };
+    walk_reports(&setup, make_worker, ignoring_bytes(visit));
 }
 
-fn walk_reports<W, M, V>(
+/// [`walk_parallel`] for a visitor that takes a file's bytes when the walk already has them.
+///
+/// With `--features io-uring` on Linux, each worker reads the small files of a directory in
+/// batches through `io_uring` and passes `Some(bytes)` with the whole file. The visitor gets
+/// `None` and an ordinary target for everything else: large files, unreadable files,
+/// explicit paths, and every file of a `--sort` or single-thread walk. When the system refuses
+/// `io_uring`, the bytes are always `None`.
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+pub fn walk_parallel_prefetch<W, M, V>(
     cfg: &WalkConfig,
-    reports: Reports<'_>,
-    env: &IgnoreEnv,
+    error_sink: &ErrorSink,
     make_worker: M,
     visit: V,
 ) where
     M: Fn(usize) -> W + Sync,
-    V: Fn(&mut W, SearchTarget<'_>) -> WalkControl + Sync,
+    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl + Sync,
 {
+    let setup = Setup {
+        cfg,
+        reports: Reports::from(error_sink),
+        env: &IgnoreEnv::from_process(),
+        prefetch: true,
+    };
+    walk_reports(&setup, make_worker, visit);
+}
+
+/// What every walk entry point passes to [`walk_reports`].
+struct Setup<'a> {
+    cfg: &'a WalkConfig,
+    reports: Reports<'a>,
+    env: &'a IgnoreEnv,
+    /// Workers read small files ahead. Only a build with `io-uring` asks for it.
+    prefetch: bool,
+}
+
+fn walk_reports<W, M, V>(setup: &Setup<'_>, make_worker: M, visit: V)
+where
+    M: Fn(usize) -> W + Sync,
+    V: Fn(&mut W, SearchTarget<'_>, Option<&[u8]>) -> WalkControl + Sync,
+{
+    let Setup {
+        cfg,
+        reports,
+        env,
+        prefetch,
+    } = *setup;
     let ignore = match IgnoreRoot::new(cfg, env) {
         Ok(ignore) => ignore,
         Err(error) => {
@@ -116,12 +179,23 @@ fn walk_reports<W, M, V>(
     for warning in ignore.warnings() {
         reports.report(warning);
     }
-    let shared = Shared::new(cfg, reports, ignore);
+    #[cfg(all(target_os = "linux", feature = "io-uring"))]
+    let shared = {
+        let mut shared = Shared::new(cfg, reports, ignore);
+        shared.prefetch = prefetch;
+        shared
+    };
+    #[cfg(not(all(target_os = "linux", feature = "io-uring")))]
+    let shared = {
+        assert!(!prefetch, "only a build with `io-uring` reads ahead");
+        Shared::new(cfg, reports, ignore)
+    };
     let roots = collect_roots(cfg, reports);
     let threads = cfg.effective_threads();
     assert!((1..=MAX_WORKERS).contains(&threads));
     assert!(cfg.sort.field == SortField::None || threads == 1);
     if threads == 1 {
+        let visit = |worker: &mut W, target: SearchTarget<'_>| visit(worker, target, None);
         sorted::run_sorted(&shared, &roots, &make_worker, &visit);
     } else {
         parallel::run_parallel(&shared, roots, threads, &make_worker, &visit);

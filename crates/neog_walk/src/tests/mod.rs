@@ -3,5 +3,7 @@
 
 mod ignore_rules;
 mod oracle;
+#[cfg(all(target_os = "linux", feature = "io-uring"))]
+mod prefetch;
 mod support;
 mod traversal;

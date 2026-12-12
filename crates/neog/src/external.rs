@@ -174,6 +174,12 @@ impl External {
         Ok(external)
     }
 
+    #[cfg(all(target_os = "linux", feature = "io-uring"))]
+    /// True when `--pre` or `-z` may route a file through a child process.
+    pub fn is_active(&self) -> bool {
+        self.pre.is_some() || self.zip
+    }
+
     pub fn pre_command(&self) -> Option<&Path> {
         self.pre.as_deref()
     }

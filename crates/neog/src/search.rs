@@ -129,6 +129,16 @@ fn drive<O: OutputSink>(shared: &Shared<'_>, walk: &WalkConfig, make_sink: impl 
         sorted_par::run(shared, walk, workers);
         return;
     }
+    #[cfg(all(target_os = "linux", feature = "io-uring"))]
+    if !shared.external.is_active() {
+        neog_walk::walk_parallel_prefetch(
+            walk,
+            shared.errors,
+            |_| Worker::new(shared, make_sink()),
+            Worker::visit_prefetched,
+        );
+        return;
+    }
     neog_walk::walk_parallel(
         walk,
         shared.errors,
