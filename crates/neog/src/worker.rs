@@ -12,7 +12,7 @@ use neog_common::{
 use neog_printer::Printer;
 use neog_search::{ReaderInput, SearchError, SearchRunner, WorkerContext};
 
-use crate::external::{ChildReader, External, Route};
+use crate::external::{ChildReader, External, Route, Unpacked};
 use crate::observed::Observed;
 use crate::sink::{Output, lock};
 
@@ -119,9 +119,9 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
         let (path, reader) = match (route, target.path, program) {
             (Route::Pre, Some(path), Some(program)) => (
                 path,
-                ChildReader::preprocess(program, path).map_err(SearchError::Open)?,
+                Unpacked::Child(ChildReader::preprocess(program, path).map_err(SearchError::Open)?),
             ),
-            (Route::Zip(tool), Some(path), _) => match ChildReader::decompress(tool, path) {
+            (Route::Zip(tool), Some(path), _) => match Unpacked::open(tool, path) {
                 Ok(reader) => (path, reader),
                 Err(_) => return self.context.search_target(runner, target, printer, sink),
             },

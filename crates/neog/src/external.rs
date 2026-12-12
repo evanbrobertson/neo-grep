@@ -6,7 +6,7 @@
 //! is.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
@@ -219,6 +219,80 @@ pub struct ChildReader {
     stdout: ChildStdout,
     failure_prefix: String,
     checked: bool,
+}
+
+/// Read size for in-process decoders, so they do not issue tiny reads.
+const DECODE_BUFFER_BYTES: usize = 64 * 1024;
+
+type ZstdDecoder =
+    ruzstd::decoding::StreamingDecoder<BufReader<File>, ruzstd::decoding::FrameDecoder>;
+
+/// The output of a decompressor. `.gz` and `.zst` decode in process; a stream error is
+/// replaced by the standard error of the real tool, which keeps the message identical.
+pub enum Unpacked {
+    Child(ChildReader),
+    Gzip {
+        decoder: flate2::read::MultiGzDecoder<BufReader<File>>,
+        path: PathBuf,
+    },
+    Zstd {
+        decoder: Box<ZstdDecoder>,
+        path: PathBuf,
+    },
+}
+
+impl Unpacked {
+    /// Starts decompressing `path`. Any failure means the decompressor is unusable.
+    pub fn open(tool: Tool, path: &Path) -> io::Result<Self> {
+        let owned = path.to_path_buf();
+        match tool {
+            Tool::Gzip => {
+                let file = BufReader::with_capacity(DECODE_BUFFER_BYTES, File::open(path)?);
+                let decoder = flate2::read::MultiGzDecoder::new(file);
+                Ok(Self::Gzip {
+                    decoder,
+                    path: owned,
+                })
+            }
+            Tool::Zstd => {
+                let file = BufReader::with_capacity(DECODE_BUFFER_BYTES, File::open(path)?);
+                // A bad header goes to the real tool, which words the error.
+                match ruzstd::decoding::StreamingDecoder::new(file) {
+                    Ok(decoder) => Ok(Self::Zstd {
+                        decoder: Box::new(decoder),
+                        path: owned,
+                    }),
+                    Err(_) => ChildReader::decompress(tool, path).map(Self::Child),
+                }
+            }
+            _ => ChildReader::decompress(tool, path).map(Self::Child),
+        }
+    }
+
+    /// Turns an in-process decode error into the real tool's error, when it reports one.
+    fn failure(tool: Tool, path: &Path, error: io::Error) -> io::Error {
+        let Ok(mut child) = ChildReader::decompress(tool, path) else {
+            return error;
+        };
+        match io::copy(&mut child, &mut io::sink()) {
+            Err(failed) => failed,
+            Ok(_) => error,
+        }
+    }
+}
+
+impl Read for Unpacked {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Child(child) => child.read(buffer),
+            Self::Gzip { decoder, path } => decoder
+                .read(buffer)
+                .map_err(|error| Self::failure(Tool::Gzip, path, error)),
+            Self::Zstd { decoder, path } => decoder
+                .read(buffer)
+                .map_err(|error| Self::failure(Tool::Zstd, path, error)),
+        }
+    }
 }
 
 /// The message `rg` shows for a child's standard error, which it trims first.
