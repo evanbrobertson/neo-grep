@@ -35,6 +35,8 @@ regex-automata = "0.4.19"
 regex-syntax = "0.8.12"
 aho-corasick = "1.1.5"
 encoding_rs = "0.8.44"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+ruzstd = "0.9.1"
 pulp = "0.22.3"
 bytecount = "0.6.9"
 itoa = "1.0.19"
