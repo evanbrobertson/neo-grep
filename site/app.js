@@ -64,6 +64,7 @@
 
     if (tab.summaryStats) {
       var s = tab.summaryStats;
+      var totalRow = tab.rows.filter(function (r) { return r.isTotal; })[0] || {};
       return {
         caseCount: s.totalCases,
         rgTotal: s.rgTotalMs,
@@ -76,13 +77,13 @@
         bgrepGeomean: s.bgrepGeomean,
         pgoWinsVsRg: s.pgoWinsVsRg,
         bgrepWinsVsRg: s.bgrepWinsVsRg,
-        pgoWinsHead: 3,
-        bgrepWinsHead: 1,
-        diffCount: 0,
-        avgRgRss: 65.7,
-        avgBgrepRss: 6.7,
-        avgPgoRss: 7.7,
-        rssSampleCount: 41
+        pgoWinsHead: s.pgoWinsHead,
+        bgrepWinsHead: s.bgrepWinsHead,
+        diffCount: s.diffCount,
+        avgRgRss: totalRow.rgRss,
+        avgBgrepRss: totalRow.bgrepRss,
+        avgPgoRss: totalRow.pgoRss,
+        rssSampleCount: totalRow.caseCount
       };
     }
 
@@ -302,8 +303,8 @@
     var verdictVal;
     var verdictSub;
     if (isSuite41) {
-      verdictVal = 'neog-pgo #1';
-      verdictSub = '622.72 vs 645.43 ms · 100% parity (41/41)';
+      verdictVal = s.pgoTotal <= Math.min(s.bgrepTotal, s.neogTotal) ? 'neog-pgo #1' : 'neog-pgo not #1';
+      verdictSub = fmtMs(s.pgoTotal) + ' vs ' + fmtMs(s.bgrepTotal) + ' · 100% parity (' + s.caseCount + '/' + s.caseCount + ')';
     } else if (s.diffCount > 0) {
       verdictVal = '1 PARITY DIFF';
       verdictSub = 'neog 100% exact · bgrep +6,005 binary lines';
@@ -703,7 +704,7 @@
 
     var thead = el('thead');
     var headRow = el('tr');
-    ['Capability / Verification', 'rg 16.0.0', 'neog (0b35786)', 'bgrep 0.1.7'].forEach(function (h) {
+    ['Capability / Verification', 'rg 16.0.0', 'neog (' + data.meta.commit + ')', 'bgrep 0.1.7'].forEach(function (h) {
       headRow.appendChild(el('th', null, h));
     });
     thead.appendChild(headRow);

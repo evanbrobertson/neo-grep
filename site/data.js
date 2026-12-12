@@ -33,7 +33,10 @@
         "pgoGeomean": 2.04,
         "bgrepGeomean": 2.15,
         "pgoWinsVsRg": 41,
-        "bgrepWinsVsRg": 41
+        "bgrepWinsVsRg": 41,
+        "pgoWinsHead": 13,
+        "bgrepWinsHead": 28,
+        "diffCount": 0
       },
       "note": "Both neog-pgo and bgrep 0.1.7 beat ripgrep 16.0.0 on all 41/41 cases with 100% byte/line parity, and so does non-PGO neog. neog-pgo wins the 41-case grand total at 536.17 ms (3.18× vs rg), ahead of non-PGO neog's 588.63 ms (2.90×) and bgrep's 666.82 ms (2.56×). It takes tiny-tree (5/5) and the dense-match total (168.19 ms vs bgrep's 298.26 ms); huge-sparse is a tie (100.73 ms vs 100.77 ms). bgrep still leads the 41-case geomean (2.15× vs neog-pgo's 2.04×) and wins 28 of 41 cases head to head (22 of them in regex-stress); neog-pgo wins 13.",
       "rows": [

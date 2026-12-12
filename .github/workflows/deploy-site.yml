@@ -27,6 +27,7 @@ jobs:
           test -f site/404.html
           node --check site/data.js
           node --check site/app.js
+          node site/check-no-literals.mjs
       - name: Deploy static assets to Cloudflare
         uses: cloudflare/wrangler-action@v3
         with:
