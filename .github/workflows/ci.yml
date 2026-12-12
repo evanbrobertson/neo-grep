@@ -26,6 +26,16 @@ jobs:
           save-registry: true
       - run: cargo fmt --all -- --check
 
+  site:
+    name: Site figures
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+      - run: node --check site/data.js
+      - run: node --check site/app.js
+      - run: node site/check-no-literals.mjs
+
   tigerstyle:
     name: TigerStyle & Clippy
     runs-on: ubuntu-latest

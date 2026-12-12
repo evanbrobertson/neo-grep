@@ -185,6 +185,8 @@ def main():
     ap.add_argument("--neog-pgo", default=os.path.join(REPO_ROOT, "target", "release", "neog-pgo"))
     ap.add_argument("--neog-uring", default=os.path.join(REPO_ROOT, "target", "release", "neog-uring"),
                     help="Optional neog built with --features neog/io-uring,neog_walk/io-uring")
+    ap.add_argument("--neog-uring-pgo", default=os.path.join(REPO_ROOT, "target", "release", "neog-uring-pgo"),
+                    help="Optional PGO build of the io-uring neog (cargo xtask build-pgo --features io-uring)")
     ap.add_argument("--bgrep", default=shutil.which("bgrep"), help="Optional path to bgrep binary")
     ap.add_argument("--repo", default=None, help="Optional extra directory tree to benchmark")
     ap.add_argument("--runs", type=int, default=7, help="Interleaved timed runs per case")
@@ -202,6 +204,8 @@ def main():
         tools.append(("neog-pgo", args.neog_pgo))
     if os.path.exists(args.neog_uring):
         tools.append(("neog-uring", args.neog_uring))
+    if os.path.exists(args.neog_uring_pgo):
+        tools.append(("neog-uring-pgo", args.neog_uring_pgo))
     if len(tools) < 2:
         sys.exit("error: build neog first (cargo build --release -p neog)")
 

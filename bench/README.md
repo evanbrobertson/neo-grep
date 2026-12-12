@@ -14,12 +14,15 @@ This directory contains the self-contained harness used to measure `neog`, `neog
 cargo build --release -p neog
 cargo xtask build-pgo
 
-# Optional: the opt-in io-uring build, kept next to the others (xtask build-pgo does not build it)
+# Optional: the opt-in io-uring build, kept next to the others
 cargo build --release -p neog --features io-uring --target-dir target/uring-build
 cp target/uring-build/release/neog target/release/neog-uring
 
+# Optional: the same feature, PGO-trained (writes target/release/neog-uring-pgo)
+cargo xtask build-pgo --features io-uring
+
 # Run the built-in 41-case xtask benchmark suite against rg 16.0.0
-cargo xtask bench --bin target/release/neog --bin target/release/neog-pgo --bin target/release/neog-uring --runs 7
+cargo xtask bench --bin target/release/neog --bin target/release/neog-pgo --bin target/release/neog-uring --bin target/release/neog-uring-pgo --runs 7
 
 # Run the piped-stdout + kernel Peak RSS comparison (auto-compiles bench/measure.c)
 python3 bench/compare_rivals.py --runs 7
@@ -27,13 +30,13 @@ python3 bench/compare_rivals.py --runs 7
 # Include bgrep and an extra real-world directory tree
 python3 bench/compare_rivals.py --bgrep /path/to/bgrep --repo /path/to/rust-tree --out results.json
 
-# Point at other neog binaries (defaults: target/release/neog, neog-pgo and neog-uring when present)
-python3 bench/compare_rivals.py --neog path/to/neog --neog-pgo path/to/neog-pgo --neog-uring path/to/neog-uring
+# Point at other neog binaries (defaults: target/release/neog, neog-pgo, neog-uring and neog-uring-pgo when present)
+python3 bench/compare_rivals.py --neog path/to/neog --neog-pgo path/to/neog-pgo --neog-uring path/to/neog-uring --neog-uring-pgo path/to/neog-uring-pgo
 ```
 
 ## Reference Dataset
 
-`results_evans_desktop.json` is the 66-case reference dataset recorded on commit `2a449ea` on an Intel Core i5-10400F (6C/12T, AVX2, 15 GiB RAM, Linux x86_64), 7 interleaved runs and 2 warmups per tool, comparing `rg 16.0.0`, `bgrep 0.1.7` (`linux-x86_64` AVX2), `neog`, `neog-pgo` and `neog-uring` (`neog` built with `--features io-uring`, not PGO-trained). Each case records the median, min and max wall time, the median kernel peak RSS and the parity verdict (`EXACT`, `SORTED` or `DIFF`) against `rg`. `.zst` input goes through a `zstd` child process, as in `rg` (the earlier dataset used the in-process `ruzstd` decoder, which was removed).
+`results_evans_desktop.json` is the 66-case reference dataset recorded on commit `8b7c27d` on an Intel Core i5-10400F (6C/12T, AVX2, 15 GiB RAM, Linux x86_64), 7 interleaved runs and 2 warmups per tool, comparing `rg 16.0.0`, `bgrep 0.1.7` (`linux-x86_64` AVX2), `neog`, `neog-pgo`, `neog-uring` (`neog` built with `--features io-uring`) and `neog-uring-pgo` (the same, PGO-trained). Each case records the median, min and max wall time, the median kernel peak RSS and the parity verdict (`EXACT`, `SORTED` or `DIFF`) against `rg`. `.zst` input goes through a `zstd` child process, as in `rg` (the earlier dataset used the in-process `ruzstd` decoder, which was removed).
 
 | Suite | Cases | Corpus |
 |---|---:|---|

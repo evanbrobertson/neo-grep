@@ -18,6 +18,7 @@ use crate::exit::{EXIT_ERROR, Outcome, exit_code};
 use crate::external::External;
 use crate::sink::{Output, StdoutSink, StdoutWriter, lock, open_stdout};
 use crate::sorted_par;
+use crate::sorted_par::WorkerSink;
 use crate::worker::{Shared, Worker};
 
 /// Reports a fatal problem and returns the exit status for it.
@@ -104,7 +105,9 @@ pub fn run_with(
         files_without_match: parsed.files_without_match,
         parallel: parsed.walk.threads > 1,
     };
-    drive(&shared, &parsed.walk, || StdoutSink::new(&shared.output));
+    drive(&shared, &parsed.walk, || {
+        WorkerSink::Stdout(StdoutSink::new(&shared.output))
+    });
     report_nothing_searched(&shared, &parsed.walk);
     write_footer(&shared, started);
     let outcome = Outcome {

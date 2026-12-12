@@ -146,6 +146,26 @@ pub fn suite(presets: &[Preset]) -> Vec<Case> {
     cases
 }
 
+/// The dense-match and regex-stress cases again with `-j 1`, which searches the one file on
+/// the sequential path. `build-pgo` trains on them; `bench` does not time them.
+pub fn single_thread(presets: &[Preset]) -> Vec<Case> {
+    let mut cases = Vec::new();
+    for preset in presets {
+        cases.extend(match preset {
+            Preset::DenseMatch => dense_match(),
+            Preset::RegexStress => regex_stress(),
+            Preset::TinyTree | Preset::HugeSparse => Vec::new(),
+        });
+    }
+    for case in &mut cases {
+        case.args
+            .splice(0..0, [String::from("-j"), String::from("1")]);
+        case.name.push_str(" -j1");
+    }
+    assert!(cases.iter().all(|case| case.args[..2] == ["-j", "1"]));
+    cases
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,5 +203,22 @@ mod tests {
             .unwrap();
         assert_eq!(listing.args, ["--files", "."]);
         assert_eq!(listing.parity, Parity::SortedLines);
+    }
+
+    #[test]
+    fn single_thread_cases_are_the_dense_and_stress_cases_with_j1() {
+        let cases = single_thread(&Preset::ALL);
+        assert_eq!(cases.len(), 7 + 25);
+        assert!(single_thread(&[Preset::TinyTree, Preset::HugeSparse]).is_empty());
+        let counted = cases.iter().find(|case| case.name.ends_with("-c -j1"));
+        assert_eq!(
+            counted.unwrap().args,
+            ["-j", "1", "-c", "ERROR", "dense.log"]
+        );
+        let timed: Vec<_> = suite(&Preset::ALL)
+            .into_iter()
+            .map(|case| case.name)
+            .collect();
+        assert!(cases.iter().all(|case| !timed.contains(&case.name)));
     }
 }
