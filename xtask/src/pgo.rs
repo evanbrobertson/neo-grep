@@ -5,7 +5,6 @@
 //! writes counters. `llvm-profdata` merges them. Stage 2
 //! rebuilds with `-Cprofile-use` into `target/pgo-release` and copies the binary to
 //! `target/release/neog-pgo`. `bolt` then optionally reorders that binary after link time.
-//! `--features` builds a feature variant (`neog-uring-pgo` for `io-uring`) the same way.
 //!
 //! Both builds pass `--target <host>`, so the flags reach only `neog` and its libraries and
 //! never the build scripts, which would otherwise write counters of their own.
@@ -26,26 +25,16 @@ pub struct Options {
     /// Divides the training corpora. 1 trains on the full presets.
     pub scale: Scale,
     pub bolt: bool,
-    /// Cargo features of `neog`, passed to both builds as `--features`.
-    pub features: Option<String>,
-    /// File name of the binary in `target/release`.
-    pub name: String,
 }
 
-/// The binary name of a plain PGO build.
-const DEFAULT_NAME: &str = "neog-pgo";
-
-/// The binary name of a PGO build with the `io-uring` feature.
-const URING_NAME: &str = "neog-uring-pgo";
+/// The file name of the binary in `target/release`.
+const BINARY_NAME: &str = "neog-pgo";
 
 pub fn parse_options(extra: &[String]) -> Result<Options, String> {
     let mut options = Options {
         scale: Scale::FULL,
         bolt: true,
-        features: None,
-        name: String::from(DEFAULT_NAME),
     };
-    let mut named = false;
     let mut rest = extra.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
@@ -57,30 +46,7 @@ pub fn parse_options(extra: &[String]) -> Result<Options, String> {
                     _ => return Err(format!("--scale needs a whole number, got `{text}`")),
                 }
             }
-            "--features" => {
-                let list = rest.next().ok_or("--features needs a value")?;
-                if list.is_empty() {
-                    return Err(String::from("--features needs a non-empty list"));
-                }
-                options.features = Some(list.clone());
-            }
-            "--name" => {
-                let name = rest.next().ok_or("--name needs a value")?;
-                if name.is_empty() || name.contains('/') {
-                    return Err(format!("--name needs a plain file name, got `{name}`"));
-                }
-                options.name.clone_from(name);
-                named = true;
-            }
             other => return Err(format!("unknown build-pgo option `{other}`")),
-        }
-    }
-    if let (Some(list), false) = (&options.features, named) {
-        // A feature build must not overwrite `neog-pgo`.
-        if list.split(',').any(|feature| feature.ends_with("io-uring")) {
-            options.name = String::from(URING_NAME);
-        } else {
-            return Err(String::from("--features needs --name for the binary"));
         }
     }
     Ok(options)
@@ -136,28 +102,25 @@ fn check_llvm_match(root: &Path, profdata: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// What one `build_neog` call builds.
-pub struct Build<'a> {
-    pub target_dir: &'a Path,
-    pub rustflags: &'a str,
-    pub features: Option<&'a str>,
-    pub env: &'a [(&'a str, &'a str)],
-}
-
-/// Builds `neog` in release mode as `build` says, and returns the binary.
-pub fn build_neog(root: &Path, build: &Build<'_>) -> Result<PathBuf, String> {
-    let Build {
-        target_dir,
-        rustflags,
-        features,
-        env: extra_env,
-    } = *build;
+/// Builds `neog` in release mode into `target_dir` with `rustflags`, and returns the binary.
+pub fn build_neog(
+    root: &Path,
+    target_dir: &Path,
+    rustflags: &str,
+    extra_env: &[(&str, &str)],
+) -> Result<PathBuf, String> {
     let host = host_triple(root)?;
     let mut command = Command::new("cargo");
     command
-        .args(["build", "--release", "-p", "neog", "--target", &host])
-        .args(features.map_or_else(Vec::new, |list| vec!["--features", list]))
-        .arg("--target-dir")
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "neog",
+            "--target",
+            &host,
+            "--target-dir",
+        ])
         .arg(target_dir)
         .current_dir(root)
         .env("RUSTFLAGS", rustflags)
@@ -165,8 +128,7 @@ pub fn build_neog(root: &Path, build: &Build<'_>) -> Result<PathBuf, String> {
     for (name, value) in extra_env {
         command.env(name, value);
     }
-    let extra = features.map_or_else(String::new, |list| format!(" --features {list}"));
-    println!("+ RUSTFLAGS='{rustflags}' cargo build --release -p neog --target {host}{extra}");
+    println!("+ RUSTFLAGS='{rustflags}' cargo build --release -p neog --target {host}");
     let status = command
         .status()
         .map_err(|error| format!("cannot run cargo: {error}"))?;
@@ -262,50 +224,32 @@ pub fn run(root: &Path, extra: &[String]) -> Result<(), String> {
     let profdata = find_profdata(root, &host)?;
     check_llvm_match(root, &profdata)?;
     println!("pgo: llvm-profdata {}", profdata.display());
-    // BOLT writes `neog-bolt`, which a feature build would overwrite.
-    let use_bolt = options.bolt && options.features.is_none() && bolt::available(root);
+    let use_bolt = options.bolt && bolt::available(root);
     let profiles = root.join("target/pgo-profiles");
     remove_files(&profiles, "profraw")?;
     remove_files(&profiles, "profdata")?;
     let generate = format!("-Cprofile-generate={}", profiles.display());
-    let features = options.features.as_deref();
     let gen_dir = root.join("target/pgo-gen");
-    let instrumented = build_neog(
-        root,
-        &Build {
-            target_dir: &gen_dir,
-            rustflags: &generate,
-            features,
-            env: &[],
-        },
-    )?;
+    let instrumented = build_neog(root, &gen_dir, &generate, &[])?;
     let corpora = ensure_all(root, options.scale)?;
     train(&instrumented, &corpora, &[])?;
     let merged = merge_profiles(root, &profdata, &profiles)?;
-    let binary = build_pgo_release(root, &merged, features, use_bolt)?;
+    let binary = build_pgo_release(root, &merged, use_bolt)?;
     let released = root.join("target/release");
     fs::create_dir_all(&released).map_err(|error| error.to_string())?;
-    let destination = released.join(&options.name);
-    fs::copy(&binary, &destination)
-        .map_err(|error| format!("copy to {}: {error}", options.name))?;
+    let destination = released.join(BINARY_NAME);
+    fs::copy(&binary, &destination).map_err(|error| format!("copy to {BINARY_NAME}: {error}"))?;
     println!("pgo: wrote {}", destination.display());
     if use_bolt {
         bolt::optimize(root, &destination, &corpora);
     } else {
-        println!(
-            "pgo: no BOLT (llvm-bolt missing, --no-bolt, or --features): keeping the PGO binary"
-        );
+        println!("pgo: no BOLT (llvm-bolt missing or --no-bolt): keeping the PGO binary");
     }
     Ok(())
 }
 
 /// Stage 2. BOLT needs relocations and symbols in the input, so it changes two flags.
-fn build_pgo_release(
-    root: &Path,
-    merged: &Path,
-    features: Option<&str>,
-    for_bolt: bool,
-) -> Result<PathBuf, String> {
+fn build_pgo_release(root: &Path, merged: &Path, for_bolt: bool) -> Result<PathBuf, String> {
     let mut flags = format!(
         "-Cprofile-use={} -Cllvm-args=-pgo-warn-missing-function",
         merged.display()
@@ -316,15 +260,7 @@ fn build_pgo_release(
         env.push(("CARGO_PROFILE_RELEASE_STRIP", "none"));
     }
     let release_dir = root.join("target/pgo-release");
-    build_neog(
-        root,
-        &Build {
-            target_dir: &release_dir,
-            rustflags: &flags,
-            features,
-            env: &env,
-        },
-    )
+    build_neog(root, &release_dir, &flags, &env)
 }
 
 #[cfg(test)]
@@ -343,8 +279,6 @@ mod tests {
             Options {
                 scale: Scale::FULL,
                 bolt: true,
-                features: None,
-                name: String::from("neog-pgo"),
             }
         );
         let quick = parse_options(&args(&["--scale", "20", "--no-bolt"])).unwrap();
@@ -353,26 +287,8 @@ mod tests {
             Options {
                 scale: Scale(20),
                 bolt: false,
-                features: None,
-                name: String::from("neog-pgo"),
             }
         );
-    }
-
-    #[test]
-    fn a_feature_build_gets_its_own_binary_name() {
-        let uring = parse_options(&args(&["--features", "neog/io-uring,neog_walk/io-uring"]));
-        let uring = uring.unwrap();
-        assert_eq!(uring.name, "neog-uring-pgo");
-        assert_eq!(
-            uring.features.as_deref(),
-            Some("neog/io-uring,neog_walk/io-uring")
-        );
-        let named = parse_options(&args(&["--features", "other", "--name", "neog-other"]));
-        assert_eq!(named.unwrap().name, "neog-other");
-        assert!(parse_options(&args(&["--features", "other"])).is_err());
-        assert!(parse_options(&args(&["--name", "a/b"])).is_err());
-        assert!(parse_options(&args(&["--features", ""])).is_err());
     }
 
     #[test]
@@ -381,8 +297,6 @@ mod tests {
             &["--scale"][..],
             &["--scale", "0"],
             &["--scale", "x"],
-            &["--features"],
-            &["--name"],
             &["--fast"],
         ] {
             assert!(parse_options(&args(bad)).is_err(), "{bad:?}");

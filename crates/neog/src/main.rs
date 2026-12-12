@@ -3,7 +3,7 @@
 //! The flow is `neog_flags` -> `neog_walk` -> `neog_search` -> `neog_printer`. Each worker
 //! thread owns its buffers and printer; the exit status follows `rg 16.0.0`.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 mod exit;
 mod external;

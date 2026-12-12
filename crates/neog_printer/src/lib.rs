@@ -48,7 +48,7 @@
 //!   so a searcher may leave `FileStats::bytes_printed` at zero. A caller that sums
 //!   `FileStats` over files takes the count from `Printer::bytes_printed`.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 mod emit;
 mod escape;

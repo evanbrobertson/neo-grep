@@ -8,8 +8,6 @@ mod differential;
 #[cfg(test)]
 mod fastpaths;
 #[cfg(test)]
-mod headed;
-#[cfg(test)]
 mod prefetch;
 #[cfg(test)]
 mod split;

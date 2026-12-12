@@ -47,13 +47,6 @@ pub(crate) trait Backend {
     /// `noatime` when the kernel refuses it, so later files in the directory skip the attempt.
     fn open_file(dir: &Self::Dir, name: &CStr, path: &Path, noatime: &mut bool)
     -> io::Result<File>;
-
-    /// The descriptor of `dir`, for a backend whose files can be opened relative to it by
-    /// `io_uring`.
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    fn dir_fd(_dir: &Self::Dir) -> Option<std::os::fd::BorrowedFd<'_>> {
-        None
-    }
 }
 
 /// The portable backend. Linux walks with the faster one, and keeps this one for tests.

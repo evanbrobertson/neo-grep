@@ -13,11 +13,3 @@ neog_common.workspace = true
 neog_ignore.workspace = true
 crossbeam-deque.workspace = true
 rustix.workspace = true
-
-[target.'cfg(target_os = "linux")'.dependencies]
-neog_uring = { workspace = true, optional = true }
-
-[features]
-# Reads small files in batches through `io_uring` on Linux. Off by default, and the only way
-# any `unsafe` code gets built.
-io-uring = ["dep:neog_uring"]

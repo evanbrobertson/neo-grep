@@ -3,9 +3,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::manifest_scan::{AUDITED_UNSAFE_FILE, check_crate_root, check_manifest};
+use crate::manifest_scan::{check_crate_root, check_manifest};
 use crate::runner::run_command;
-use crate::source_scan::{Violation, check_audited_source, check_source};
+use crate::source_scan::{Violation, check_source};
 
 /// Directories under the workspace root that hold crates.
 const CRATE_PARENT_DIRECTORIES: [&str; 1] = ["crates"];
@@ -92,13 +92,7 @@ pub fn scan_workspace(root: &Path) -> Result<Vec<Violation>, String> {
         );
         files_scanned += files.len();
         for file in files {
-            let shown = display_path(root, &file);
-            let source = read(&file)?;
-            violations.extend(if shown == AUDITED_UNSAFE_FILE {
-                check_audited_source(&shown, &source)
-            } else {
-                check_source(&shown, &source)
-            });
+            violations.extend(check_source(&display_path(root, &file), &read(&file)?));
         }
     }
     assert!(files_scanned >= 1);
@@ -119,8 +113,7 @@ pub fn run(root: &Path) -> Result<(), String> {
     if !violations.is_empty() {
         return Err(format!("{} tigerstyle violation(s)", violations.len()));
     }
-    println!("tigerstyle: 0 unsafe outside {AUDITED_UNSAFE_FILE}, 0 allow, 0 long lines,");
-    println!("tigerstyle: lints inherited everywhere");
+    println!("tigerstyle: 0 unsafe, 0 allow, 0 long lines, lints inherited everywhere");
     println!("tigerstyle: running clippy with -D warnings");
     run_command(
         root,
@@ -133,26 +126,8 @@ pub fn run(root: &Path) -> Result<(), String> {
             "-D",
             "warnings",
         ],
-    )?;
-    // The `io-uring` build compiles the batched-read code and its `unsafe`, which the default
-    // build leaves out, so it needs its own lint run.
-    if cfg!(target_os = "linux") {
-        println!("tigerstyle: running clippy with -D warnings and io-uring");
-        run_command(root, "cargo", &CLIPPY_IO_URING)?;
-    }
-    Ok(())
+    )
 }
-
-const CLIPPY_IO_URING: [&str; 8] = [
-    "clippy",
-    "--workspace",
-    "--all-targets",
-    "--features",
-    "neog/io-uring,neog_walk/io-uring",
-    "--",
-    "-D",
-    "warnings",
-];
 
 #[cfg(test)]
 mod tests {
@@ -168,7 +143,7 @@ mod tests {
         for directory in ["crates/neog_a", "xtask"] {
             fs::write(root.join(directory).join("Cargo.toml"), manifest).unwrap();
         }
-        let clean = "//! doc\n\n#![deny(unsafe_code)]\n\nfn main() {}\n";
+        let clean = "//! doc\n\n#![forbid(unsafe_code)]\n\nfn main() {}\n";
         fs::write(root.join("crates/neog_a/src/lib.rs"), clean).unwrap();
         fs::write(root.join("xtask/src/main.rs"), clean).unwrap();
         root
@@ -185,8 +160,9 @@ mod tests {
     fn each_kind_of_violation_is_found_in_a_file() {
         let root = temporary_workspace("dirty");
         let long = format!("// {}\n", "x".repeat(120));
-        let dirty =
-            format!("#![deny(unsafe_code)]\n#[allow(dead_code)]\nfn f() {{ unsafe {{}} }}\n{long}");
+        let dirty = format!(
+            "#![forbid(unsafe_code)]\n#[allow(dead_code)]\nfn f() {{ unsafe {{}} }}\n{long}"
+        );
         fs::write(root.join("crates/neog_a/src/lib.rs"), dirty).unwrap();
         fs::write(
             root.join("xtask/Cargo.toml"),
@@ -204,28 +180,41 @@ mod tests {
     }
 
     #[test]
-    fn only_the_audited_file_may_hold_unsafe() {
-        let root = temporary_workspace("audited");
-        let body = "#![allow(unsafe_code)]\n#![deny(unsafe_op_in_unsafe_fn)]\nunsafe fn f() {}\n";
-        fs::create_dir_all(root.join("crates/neog_uring/src")).unwrap();
+    fn unsafe_fails_in_every_file_of_every_crate() {
+        let root = temporary_workspace("anywhere");
         let manifest = "[package]\nname = \"x\"\n\n[lints]\nworkspace = true\n";
+        fs::create_dir_all(root.join("crates/neog_uring/src")).unwrap();
         fs::write(root.join("crates/neog_uring/Cargo.toml"), manifest).unwrap();
         fs::write(
             root.join("crates/neog_uring/src/lib.rs"),
-            "#![deny(unsafe_code)]\nmod ring;\n",
+            "#![forbid(unsafe_code)]\n",
         )
         .unwrap();
-        fs::write(root.join("crates/neog_uring/src/ring.rs"), body).unwrap();
+        let body = "#![allow(unsafe_code)]\n#![deny(unsafe_op_in_unsafe_fn)]\nunsafe fn f() {}\n";
+        for file in [
+            "crates/neog_uring/src/ring.rs",
+            "crates/neog_uring/src/other.rs",
+            "crates/neog_a/src/ring.rs",
+            "xtask/src/x.rs",
+        ] {
+            let path = root.join(file);
+            fs::write(&path, body).unwrap();
+            let text: Vec<String> = scan_workspace(&root)
+                .unwrap()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            assert!(
+                text.iter().any(|line| line.contains("`unsafe`")),
+                "{file}: {text:?}"
+            );
+            assert!(
+                text.iter().any(|line| line.contains("allow(...)")),
+                "{file}: {text:?}"
+            );
+            fs::remove_file(&path).unwrap();
+        }
         assert_eq!(scan_workspace(&root).unwrap(), Vec::new());
-        fs::write(root.join("crates/neog_uring/src/other.rs"), body).unwrap();
-        assert_eq!(scan_workspace(&root).unwrap().len(), 2);
-        fs::remove_file(root.join("crates/neog_uring/src/other.rs")).unwrap();
-        fs::write(
-            root.join("crates/neog_uring/src/ring.rs"),
-            "unsafe fn f() {}\n",
-        )
-        .unwrap();
-        assert_eq!(scan_workspace(&root).unwrap().len(), 1);
         fs::remove_dir_all(&root).unwrap();
     }
 

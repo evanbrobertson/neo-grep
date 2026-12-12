@@ -96,12 +96,6 @@ pub(crate) struct Shared<'a> {
     /// One thread walks, in listing or `--sort` order. `rg` words its walk errors differently
     /// then, because it uses a different walker.
     pub(crate) sequential: bool,
-    /// Workers read small files in batches through `io_uring` and hand the bytes to the visitor.
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    pub(crate) prefetch: bool,
-    /// Whether the workers' rings pay, settled by the first worker that tries one.
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    pub(crate) verdict: crate::prefetch::Verdict,
 }
 
 impl<'a> Shared<'a> {
@@ -118,10 +112,6 @@ impl<'a> Shared<'a> {
             max_depth,
             preopen: cfg.preopen_files && !cfg.files_only && !sequential,
             sequential,
-            #[cfg(all(target_os = "linux", feature = "io-uring"))]
-            prefetch: false,
-            #[cfg(all(target_os = "linux", feature = "io-uring"))]
-            verdict: crate::prefetch::Verdict::new(crate::prefetch::Readahead::Auto),
         }
     }
 
@@ -246,9 +236,6 @@ pub(crate) struct Local {
     pub(crate) entries: DirEntries,
     pub(crate) rel: Vec<u8>,
     pub(crate) warnings: Vec<Diagnostic>,
-    /// Present when the walk reads small files through `io_uring`.
-    #[cfg(all(target_os = "linux", feature = "io-uring"))]
-    pub(crate) prefetch: Option<crate::prefetch::Prefetcher>,
 }
 
 impl Local {
@@ -259,8 +246,6 @@ impl Local {
             entries: DirEntries::new(),
             rel: Vec::with_capacity(PATH_SCRATCH_CAPACITY),
             warnings: Vec::new(),
-            #[cfg(all(target_os = "linux", feature = "io-uring"))]
-            prefetch: None,
         };
         assert!(local.getdents.capacity() >= GETDENTS_BUFFER_BYTES);
         assert!(local.scratch.capacity_bytes() >= PATH_SCRATCH_CAPACITY);

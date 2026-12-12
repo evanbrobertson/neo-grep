@@ -2,7 +2,7 @@
 //!
 //! Standard library only, so it builds in a second and has nothing to audit.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 mod bench;
 mod bolt;
@@ -35,8 +35,6 @@ commands:
               --criterion runs the Criterion benches instead; arguments after -- pass to cargo
   build-pgo   PGO release build to target/release/neog-pgo, then BOLT when installed
               --scale N trains on smaller corpora  --no-bolt skips the BOLT stage
-              --features L builds with cargo features L (io-uring: target/release/neog-uring-pgo)
-              --name F names the binary; a --features list without io-uring needs it
   mutants     run cargo-mutants (extra arguments pass through)
 ";
 

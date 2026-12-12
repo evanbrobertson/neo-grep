@@ -7,7 +7,7 @@
 //! This crate depends on the library crates and never on the `neog` binary, so it never
 //! inherits the binary's allocator.
 
-#![deny(unsafe_code)]
+#![forbid(unsafe_code)]
 
 use std::ffi::OsString;
 use std::io::Cursor;
