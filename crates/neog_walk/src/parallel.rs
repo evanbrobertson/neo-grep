@@ -16,28 +16,38 @@ use neog_common::limits::{LOCAL_DEQUE_MAX_ITEMS, MAX_WORKERS};
 use neog_common::{CachePadded, SearchTarget, WalkControl};
 
 use crate::backend::DefaultBackend;
-use crate::dir::{DirRun, Emit, open_and_list, run_dir};
+use crate::dir::{DirRun, Emit, open_and_list, run_batch, run_dir};
 use crate::roots::{Root, RootSpec, resolve_root};
-use crate::shared::{DirTask, Local, Shared};
+use crate::shared::{DirTask, FileBatch, Local, Shared};
 
 enum Task {
     Root(RootSpec),
     Dir(Box<DirTask>),
+    /// Files of a directory that another worker listed.
+    Files(Box<FileBatch>),
 }
 
+/// What every worker reads and none writes while the walk runs, in one cache line pair.
+struct Peers {
+    stealers: Vec<Stealer<Task>>,
+    /// Set when a visit asks to quit, or a worker panics. Written once.
+    stop: AtomicBool,
+}
+
+/// Fields are ordered so that the two padded blocks sit beside the injector with no gap.
 struct Pool {
     injector: Injector<Task>,
-    stealers: Vec<Stealer<Task>>,
     /// Tasks created and not yet finished.
     pending: CachePadded<AtomicUsize>,
-    /// Set when a visit asks to quit, or a worker panics.
-    stop: CachePadded<AtomicBool>,
+    peers: CachePadded<Peers>,
 }
+
+const _: () = assert!(std::mem::size_of::<Pool>() <= 512);
 
 impl Pool {
     fn find(&self, index: usize) -> Option<Task> {
-        assert!(!self.stealers.is_empty());
-        assert!(index < self.stealers.len());
+        assert!(!self.peers.stealers.is_empty());
+        assert!(index < self.peers.stealers.len());
         loop {
             let mut retry = false;
             match self.injector.steal() {
@@ -45,7 +55,7 @@ impl Pool {
                 Steal::Retry => retry = true,
                 Steal::Empty => {}
             }
-            for (peer, stealer) in self.stealers.iter().enumerate() {
+            for (peer, stealer) in self.peers.stealers.iter().enumerate() {
                 if peer == index {
                     continue;
                 }
@@ -103,14 +113,34 @@ where
         }
     }
 
+    fn wants_batches(&self) -> bool {
+        // Fewer tasks than workers: some worker has nothing to do, and a directory's files are
+        // the work left to give it. A deep tree always has more tasks, so it never pays for one.
+        self.pool.pending.load(Ordering::Relaxed) < self.pool.peers.stealers.len()
+    }
+
+    fn batch(&mut self, batch: FileBatch) {
+        assert!(
+            self.pool.pending.load(Ordering::Acquire) >= 1,
+            "the listing task is pending"
+        );
+        self.pool.pending.fetch_add(1, Ordering::AcqRel);
+        let task = Task::Files(Box::new(batch));
+        if self.deque.len() < LOCAL_DEQUE_MAX_ITEMS {
+            self.deque.push(task);
+        } else {
+            self.overflow.push(task);
+        }
+    }
+
     fn visit(&mut self, target: SearchTarget<'_>) -> WalkControl {
         assert!(self.deque.len() <= LOCAL_DEQUE_MAX_ITEMS);
-        if self.pool.stop.load(Ordering::Relaxed) {
+        if self.pool.peers.stop.load(Ordering::Relaxed) {
             return WalkControl::Quit;
         }
         let control = (self.visit)(self.state, target);
         if control == WalkControl::Quit {
-            self.pool.stop.store(true, Ordering::Release);
+            self.pool.peers.stop.store(true, Ordering::Release);
         }
         control
     }
@@ -155,6 +185,9 @@ where
                 }
                 Root::Skip => {}
             },
+            Task::Files(batch) => {
+                run_batch::<DefaultBackend, _>(self.shared, &mut self.local, &batch, &mut emit);
+            }
             Task::Dir(task) => {
                 let shared = self.shared;
                 if let Some(dir) = open_and_list::<DefaultBackend>(shared, &mut self.local, &task) {
@@ -170,7 +203,7 @@ where
     }
 
     fn next_task(&mut self, index: usize) -> Option<Task> {
-        assert!(index < self.pool.stealers.len());
+        assert!(index < self.pool.peers.stealers.len());
         assert!(self.deque.len() <= LOCAL_DEQUE_MAX_ITEMS + 1);
         let pool = self.pool;
         let deque = &self.deque;
@@ -203,8 +236,11 @@ fn worker_main<W, M, V>(
     V: Fn(&mut W, SearchTarget<'_>) -> WalkControl + Sync,
 {
     let (shared, pool) = walk;
-    assert!(index < pool.stealers.len(), "every worker has a stealer");
-    let _guard = StopOnPanic(&pool.stop);
+    assert!(
+        index < pool.peers.stealers.len(),
+        "every worker has a stealer"
+    );
+    let _guard = StopOnPanic(&pool.peers.stop);
     let mut cx = WorkerCx {
         shared,
         pool,
@@ -215,7 +251,7 @@ fn worker_main<W, M, V>(
         visit,
     };
     let mut idle = 0_u32;
-    while !pool.stop.load(Ordering::Acquire) {
+    while !pool.peers.stop.load(Ordering::Acquire) {
         if let Some(task) = cx.next_task(index) {
             idle = 0;
             cx.run_task(task);
@@ -227,7 +263,7 @@ fn worker_main<W, M, V>(
             back_off(idle);
         }
     }
-    let stopped = pool.stop.load(Ordering::Acquire);
+    let stopped = pool.peers.stop.load(Ordering::Acquire);
     assert!(
         stopped || pool.pending.load(Ordering::Acquire) == 0,
         "a worker leaves when told to or done"
@@ -249,9 +285,11 @@ pub(crate) fn run_parallel<W, M, V>(
     let deques: Vec<Worker<Task>> = (0..threads).map(|_| Worker::new_lifo()).collect();
     let pool = Pool {
         injector: Injector::new(),
-        stealers: deques.iter().map(Worker::stealer).collect(),
         pending: CachePadded::new(AtomicUsize::new(roots.len())),
-        stop: CachePadded::new(AtomicBool::new(false)),
+        peers: CachePadded::new(Peers {
+            stealers: deques.iter().map(Worker::stealer).collect(),
+            stop: AtomicBool::new(false),
+        }),
     };
     for spec in roots {
         pool.injector.push(Task::Root(spec));
@@ -267,5 +305,5 @@ pub(crate) fn run_parallel<W, M, V>(
         }
         worker_main(0, first, walk, make_worker, visit);
     });
-    assert!(pool.stop.load(Ordering::Acquire) || pool.pending.load(Ordering::Acquire) == 0);
+    assert!(pool.peers.stop.load(Ordering::Acquire) || pool.pending.load(Ordering::Acquire) == 0);
 }

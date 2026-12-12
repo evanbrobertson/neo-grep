@@ -635,3 +635,112 @@ fn several_threads_word_walk_errors_without_the_operation() {
         "neog: <root>/nope: No such file or directory (os error 2)\n"
     );
 }
+
+#[test]
+fn a_flat_directory_is_shared_among_workers() {
+    let tree = Tree::new("flat_fan_out");
+    tree.dir(".git").file(".gitignore", "*.log\n");
+    for index in 0..96 {
+        tree.file(&format!("f{index:03}.txt"), "x\n");
+        tree.file(&format!("f{index:03}.log"), "x\n");
+    }
+    tree.file("big.txt", &"x".repeat(4096));
+    let mut cfg = config(&tree);
+    cfg.max_filesize = Some(1024);
+    let expected = walk_sorted(&tree, &cfg);
+    assert_eq!(
+        expected.len(),
+        96,
+        "ignored and oversized files are skipped"
+    );
+    cfg.threads = 6;
+    let sink = ErrorSink::with_writer(false, Box::new(Capture::default()));
+    let threads = Mutex::new(std::collections::HashSet::new());
+    let found = Mutex::new(Vec::new());
+    let visit = |(): &mut (), target: SearchTarget<'_>| {
+        threads.lock().unwrap().insert(std::thread::current().id());
+        let name = target.path.unwrap().file_name().unwrap().to_owned();
+        found
+            .lock()
+            .unwrap()
+            .push(name.to_string_lossy().into_owned());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        WalkControl::Continue
+    };
+    walk_with_env(&cfg, &sink, &IgnoreEnv::default(), |_| (), visit);
+    let mut found = found.into_inner().unwrap();
+    found.sort_unstable();
+    assert_eq!(found, expected, "every file is visited exactly once");
+    assert!(!sink.has_error());
+    let used = threads.lock().unwrap().len();
+    assert!(used > 1, "one worker visited the whole directory");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_handed_to_another_worker_is_still_reported_when_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+    let tree = Tree::new("flat_unreadable");
+    for index in 0..64 {
+        tree.file(&format!("f{index:02}"), "x\n");
+    }
+    let locked = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(tree.path("f63"), locked).unwrap();
+    if File::open(tree.path("f63")).is_ok() {
+        return;
+    }
+    let mut cfg = config(&tree);
+    cfg.threads = 4;
+    let outcome = run(tree.root(), &cfg);
+    assert_eq!(outcome.paths.len(), 63);
+    assert!(outcome.has_error);
+    assert_eq!(
+        outcome.messages,
+        "neog: <root>/f63: Permission denied (os error 13)\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_walk_leaves_its_diagnostics_for_the_caller_in_walk_order() {
+    use std::os::unix::fs::PermissionsExt;
+    let tree = Tree::new("held");
+    tree.files(&["a", "locked/inner", "z"]);
+    std::fs::set_permissions(tree.path("locked"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(tree.path("locked")).is_ok() {
+        return;
+    }
+    let mut cfg = config(&tree);
+    cfg.sort = sort(SortField::Path, SortDirection::Ascending);
+    cfg.paths = vec![tree.path("missing"), tree.root().to_path_buf()];
+    let sink = ErrorSink::with_writer(false, Box::new(Capture::default()));
+    let held = crate::Held::new();
+    let events = Mutex::new(Vec::new());
+    let visit = |(): &mut (), target: SearchTarget<'_>| {
+        let name = target.path.unwrap().file_name().unwrap().to_owned();
+        let messages: Vec<String> = held.take().into_iter().map(|item| item.message).collect();
+        events
+            .lock()
+            .unwrap()
+            .push((name.to_string_lossy().into_owned(), messages));
+        WalkControl::Continue
+    };
+    crate::walk_held(&cfg, &held, &sink, |_| (), visit);
+    let events = events.into_inner().unwrap();
+    let names: Vec<&str> = events.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["a", "z"]);
+    assert_eq!(
+        events[0].1.len(),
+        1,
+        "the missing path comes before the first file"
+    );
+    assert!(events[0].1[0].contains("No such file"));
+    assert_eq!(
+        events[1].1.len(),
+        1,
+        "the locked directory comes between the two files"
+    );
+    assert!(events[1].1[0].contains("Permission denied"));
+    assert!(held.take().is_empty());
+    assert!(!sink.has_error(), "the caller's sink stays untouched");
+}

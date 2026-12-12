@@ -7,13 +7,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use neog_common::limits::MAX_WALK_DEPTH;
+use neog_common::limits::{LOCAL_DEQUE_MAX_ITEMS, MAX_WALK_DEPTH};
 use neog_common::{PathScratch, SearchTarget, WalkControl};
 use neog_ignore::{EntryRef, IgnoreNode};
 
 use crate::backend::{Backend, EntryStat};
 use crate::entries::{DirEntries, FileKind};
-use crate::shared::{Ancestor, DirTask, Local, Shared};
+use crate::shared::{Ancestor, BatchDir, DirTask, FileBatch, Local, Shared};
 
 /// Where a directory's results go.
 pub(crate) trait Emit {
@@ -22,7 +22,31 @@ pub(crate) trait Emit {
 
     /// A file or explicit path to hand to the searcher.
     fn visit(&mut self, target: SearchTarget<'_>) -> WalkControl;
+
+    /// True when other workers sit idle, so a directory with many files should hand some of
+    /// them on through [`Emit::batch`].
+    fn wants_batches(&self) -> bool {
+        false
+    }
+
+    /// Files that another worker visits. Called only after `wants_batches` said yes.
+    fn batch(&mut self, _batch: FileBatch) {
+        unreachable!("a sink that takes no batches is never offered one");
+    }
 }
+
+/// A directory needs more regular files than this to be worth sharing among workers.
+const FAN_OUT_MIN_FILES: usize = 16;
+
+/// The most files in one batch.
+const FAN_OUT_BATCH_FILES: usize = 8;
+
+/// A directory hands out at most this many batches, so they all fit on the local deque.
+const FAN_OUT_MAX_BATCHES: usize = LOCAL_DEQUE_MAX_ITEMS / 2;
+
+/// A directory's files split into about this many shares, so that a pool of this many workers
+/// finds one each; a bigger directory gets full batches, and idle workers steal them.
+const FAN_OUT_WORKER_SHARES: usize = 16;
 
 /// A directory symlink that points back at one of its own ancestors, already reported.
 struct LoopFound;
@@ -38,8 +62,8 @@ struct Resolved {
     via_symlink: bool,
 }
 
-/// Opens and lists a directory into the worker's buffers. Reports a failure and returns `None`.
-pub(crate) fn open_and_list<B: Backend>(
+/// Opens the directory of `task` without listing it. Reports a failure and returns `None`.
+fn open_task_dir<B: Backend>(
     shared: &Shared<'_>,
     local: &mut Local,
     task: &DirTask,
@@ -59,21 +83,29 @@ pub(crate) fn open_and_list<B: Backend>(
     } else {
         task.path.as_path()
     };
-    let report = |error: &io::Error| shared.report(task.diagnostic_path(&task.path), error);
-    let mut dir = match B::open_dir(open_path) {
-        Ok(dir) => dir,
+    match B::open_dir(open_path) {
+        Ok(dir) => Some(dir),
         Err(error) => {
-            report(&error);
-            return None;
+            shared.report(task.diagnostic_path(&task.path), &error);
+            None
         }
-    };
+    }
+}
+
+/// Opens and lists a directory into the worker's buffers. Reports a failure and returns `None`.
+pub(crate) fn open_and_list<B: Backend>(
+    shared: &Shared<'_>,
+    local: &mut Local,
+    task: &DirTask,
+) -> Option<B::Dir> {
+    let mut dir = open_task_dir::<B>(shared, local, task)?;
     local.entries.clear();
     local.getdents.clear();
     assert!(local.entries.is_empty() && local.getdents.is_empty());
     match B::read_entries(&mut dir, &mut local.getdents, &mut local.entries) {
         Ok(()) => Some(dir),
         Err(error) => {
-            report(&error);
+            shared.report(task.diagnostic_path(&task.path), &error);
             None
         }
     }
@@ -100,19 +132,129 @@ pub(crate) fn run_dir<B: Backend, E: Emit>(
         "a directory past --max-depth is never listed"
     );
     assert!(order.is_none_or(|order| order.len() == local.entries.len()));
+    let node = {
+        let Local {
+            scratch,
+            entries,
+            warnings,
+            ..
+        } = &mut *local;
+        let node = task
+            .node
+            .child_for_dir(scratch.as_path(), task.depth, entries.seen(), warnings);
+        for warning in warnings.drain(..) {
+            shared.sink.report(&warning);
+        }
+        node
+    };
+    let skip = match order {
+        None => hand_out_files(task, &node, local, emit),
+        Some(_) => 0,
+    };
+    walk_entries::<B, E>(shared, local, (task, dir, node), (order, skip), emit)
+}
+
+/// When other workers are idle and the directory holds many files, hands every file after the
+/// first few to them in batches. Returns how many regular files the caller keeps for itself, the
+/// first ones in listing order, or 0 when it handed none out.
+fn hand_out_files<E: Emit>(
+    task: &DirTask,
+    node: &Arc<IgnoreNode>,
+    local: &Local,
+    emit: &mut E,
+) -> usize {
+    let entries = &local.entries;
+    let files = (0..entries.len())
+        .filter(|&index| entries.kind(index) == FileKind::File)
+        .count();
+    if files <= FAN_OUT_MIN_FILES || !emit.wants_batches() {
+        return 0;
+    }
+    let per_batch = files
+        .div_ceil(FAN_OUT_WORKER_SHARES)
+        .clamp(1, FAN_OUT_BATCH_FILES)
+        .max(files.div_ceil(FAN_OUT_MAX_BATCHES));
+    let dir = Arc::new(BatchDir {
+        task: DirTask {
+            path: task.path.clone(),
+            depth: task.depth,
+            node: Arc::clone(&task.node),
+            root: Arc::clone(&task.root),
+            ancestors: task.ancestors.clone(),
+        },
+        node: Arc::clone(node),
+    });
+    let mut names = Vec::new();
+    let mut count = 0;
+    let mut kept = 0;
+    for index in 0..entries.len() {
+        if entries.kind(index) != FileKind::File {
+            continue;
+        }
+        if kept < per_batch {
+            kept += 1;
+            continue;
+        }
+        names.extend_from_slice(entries.name_cstr(index).to_bytes_with_nul());
+        count += 1;
+        if count == per_batch {
+            let names = std::mem::take(&mut names);
+            emit.batch(FileBatch {
+                dir: Arc::clone(&dir),
+                names,
+            });
+            count = 0;
+        }
+    }
+    if count > 0 {
+        emit.batch(FileBatch { dir, names });
+    }
+    assert!(
+        kept == per_batch,
+        "a directory over the minimum fills the first batch"
+    );
+    per_batch
+}
+
+/// Visits a batch of files that another worker's listing handed out.
+pub(crate) fn run_batch<B: Backend, E: Emit>(
+    shared: &Shared<'_>,
+    local: &mut Local,
+    batch: &FileBatch,
+    emit: &mut E,
+) -> WalkControl {
+    let task = &batch.dir.task;
+    let Some(dir) = open_task_dir::<B>(shared, local, task) else {
+        return WalkControl::Continue;
+    };
+    local.entries.clear();
+    for name in batch
+        .names
+        .split(|&byte| byte == 0)
+        .filter(|name| !name.is_empty())
+    {
+        local.entries.push(name, FileKind::File);
+    }
+    assert!(!local.entries.is_empty(), "a batch holds files");
+    let node = Arc::clone(&batch.dir.node);
+    walk_entries::<B, E>(shared, local, (task, &dir, node), (None, 0), emit)
+}
+
+/// Sends each entry of `local.entries` on, in `order` or listing order. With `skip` set, only the
+/// first `skip` regular files are the caller's own; a batch holds every other one.
+fn walk_entries<B: Backend, E: Emit>(
+    shared: &Shared<'_>,
+    local: &mut Local,
+    (task, dir, node): (&DirTask, &B::Dir, Arc<IgnoreNode>),
+    (order, skip): (Option<&[usize]>, usize),
+    emit: &mut E,
+) -> WalkControl {
     let Local {
         scratch,
         entries,
         rel,
-        warnings,
         ..
     } = local;
-    let node = task
-        .node
-        .child_for_dir(scratch.as_path(), task.depth, entries.seen(), warnings);
-    for warning in warnings.drain(..) {
-        shared.sink.report(&warning);
-    }
     let count = entries.len();
     let saved = scratch.as_bytes().len();
     let mut cx = DirCx::<B, E> {
@@ -127,8 +269,15 @@ pub(crate) fn run_dir<B: Backend, E: Emit>(
         use_noatime: true,
         pushed: false,
     };
+    let mut files = 0;
     for step in 0..count {
         let index = order.map_or(step, |order| order[step]);
+        if skip > 0 && cx.entries.kind(index) == FileKind::File {
+            files += 1;
+            if files > skip {
+                continue;
+            }
+        }
         if cx.entry(index) == WalkControl::Quit {
             return WalkControl::Quit;
         }
@@ -480,7 +629,7 @@ mod tests {
         let sink = ErrorSink::new(true);
         let ignore = IgnoreRoot::new(&cfg, &IgnoreEnv::default()).unwrap();
         let node = ignore.base_node();
-        let shared = Shared::new(&cfg, &sink, ignore);
+        let shared = Shared::new(&cfg, (&sink).into(), ignore);
         let info = Arc::new(RootInfo {
             root_len: root.as_os_str().len(),
             dev: 0,

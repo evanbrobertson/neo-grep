@@ -2,7 +2,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use neog_common::limits::{GETDENTS_BUFFER_BYTES, PATH_SCRATCH_CAPACITY};
 use neog_common::{Diagnostic, ErrorSink, PathScratch, Severity, WalkConfig};
@@ -10,10 +11,83 @@ use neog_ignore::{IgnoreNode, IgnoreRoot};
 
 use crate::entries::DirEntries;
 
+/// Diagnostics a walk holds back so its caller can report them at the right moment, in step
+/// with the files it visits. The walk's own flags stay out of the caller's sink until then.
+#[derive(Default)]
+pub struct Held {
+    items: Mutex<Vec<Diagnostic>>,
+    nonfatal: AtomicBool,
+    fatal: AtomicBool,
+}
+
+impl Held {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The diagnostics held since the last call, in the order the walk raised them.
+    pub fn take(&self) -> Vec<Diagnostic> {
+        std::mem::take(&mut *self.items.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn push(&self, diagnostic: &Diagnostic) {
+        match diagnostic.severity {
+            Severity::Fatal => self.fatal.store(true, Ordering::Relaxed),
+            Severity::NonFatal => self.nonfatal.store(true, Ordering::Relaxed),
+            Severity::Warning => {}
+        }
+        let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        items.push(diagnostic.clone());
+    }
+}
+
+/// Where a walk reports: straight to a sink, or into a [`Held`] list.
+#[derive(Clone, Copy)]
+pub(crate) struct Reports<'a> {
+    sink: &'a ErrorSink,
+    held: Option<&'a Held>,
+}
+
+impl<'a> From<&'a ErrorSink> for Reports<'a> {
+    fn from(sink: &'a ErrorSink) -> Self {
+        Self { sink, held: None }
+    }
+}
+
+impl<'a> Reports<'a> {
+    pub(crate) fn held(sink: &'a ErrorSink, held: &'a Held) -> Self {
+        Self {
+            sink,
+            held: Some(held),
+        }
+    }
+
+    pub(crate) fn report(&self, diagnostic: &Diagnostic) {
+        match self.held {
+            Some(held) => held.push(diagnostic),
+            None => self.sink.report(diagnostic),
+        }
+    }
+
+    pub(crate) fn has_nonfatal_error(&self) -> bool {
+        let held = self
+            .held
+            .is_some_and(|held| held.nonfatal.load(Ordering::Relaxed));
+        held || self.sink.has_nonfatal_error()
+    }
+
+    pub(crate) fn has_fatal_error(&self) -> bool {
+        let held = self
+            .held
+            .is_some_and(|held| held.fatal.load(Ordering::Relaxed));
+        held || self.sink.has_fatal_error()
+    }
+}
+
 /// Read-only state for one walk.
 pub(crate) struct Shared<'a> {
     pub(crate) cfg: &'a WalkConfig,
-    pub(crate) sink: &'a ErrorSink,
+    pub(crate) sink: Reports<'a>,
     pub(crate) ignore: IgnoreRoot,
     /// `--max-depth`, or `u32::MAX`.
     pub(crate) max_depth: u32,
@@ -25,7 +99,7 @@ pub(crate) struct Shared<'a> {
 }
 
 impl<'a> Shared<'a> {
-    pub(crate) fn new(cfg: &'a WalkConfig, sink: &'a ErrorSink, ignore: IgnoreRoot) -> Self {
+    pub(crate) fn new(cfg: &'a WalkConfig, sink: Reports<'a>, ignore: IgnoreRoot) -> Self {
         let max_depth = cfg
             .max_depth
             .map_or(u32::MAX, |depth| u32::try_from(depth).unwrap_or(u32::MAX));
@@ -122,6 +196,21 @@ pub(crate) struct DirTask {
     pub(crate) root: Arc<RootInfo>,
     /// Present only under `-L`.
     pub(crate) ancestors: Option<Arc<Ancestor>>,
+}
+
+/// A directory that has handed some of its files to other workers: what they need to treat
+/// those files as the directory's own.
+pub(crate) struct BatchDir {
+    pub(crate) task: DirTask,
+    /// The ignore chain of the directory itself, which the listing already built.
+    pub(crate) node: Arc<IgnoreNode>,
+}
+
+/// Files of one directory for another worker to visit. The names are NUL terminated, back to
+/// back, and every one of them is a regular file by the listing.
+pub(crate) struct FileBatch {
+    pub(crate) dir: Arc<BatchDir>,
+    pub(crate) names: Vec<u8>,
 }
 
 impl DirTask {

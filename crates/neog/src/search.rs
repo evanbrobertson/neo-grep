@@ -16,7 +16,8 @@ use neog_search::SearchRunner;
 
 use crate::exit::{EXIT_ERROR, Outcome, exit_code};
 use crate::external::External;
-use crate::sink::{Output, StdoutSink, lock, open_stdout};
+use crate::sink::{Output, StdoutSink, StdoutWriter, lock, open_stdout};
+use crate::sorted_par;
 use crate::worker::{Shared, Worker};
 
 /// Reports a fatal problem and returns the exit status for it.
@@ -40,7 +41,18 @@ fn check_types(types: &TypeConfig) -> Result<(), String> {
 }
 
 /// Runs a search and returns the exit status.
-pub fn run(mut parsed: ParsedArgs, errors: &ErrorSink, started: Instant) -> u8 {
+pub fn run(parsed: ParsedArgs, errors: &ErrorSink, started: Instant) -> u8 {
+    let threads = sorted_par::requested_threads_of_process();
+    run_with(parsed, errors, started, (open_stdout(), threads))
+}
+
+/// [`run`] with the stdout to write and the thread count the user asked for, if any.
+pub fn run_with(
+    mut parsed: ParsedArgs,
+    errors: &ErrorSink,
+    started: Instant,
+    (stdout, threads): (StdoutWriter, Option<usize>),
+) -> u8 {
     if let Err(message) = check_types(&parsed.walk.types) {
         return fatal(errors, message);
     }
@@ -68,7 +80,7 @@ pub fn run(mut parsed: ParsedArgs, errors: &ErrorSink, started: Instant) -> u8 {
         printer_config: &parsed.printer,
         errors,
         external,
-        output: Output::new(open_stdout(), separator),
+        output: Output::new(stdout, separator),
         totals: Mutex::new(SearchStats::default()),
         stop: CachePadded::new(AtomicBool::new(false)),
         broken_pipe: CachePadded::new(AtomicBool::new(false)),
@@ -77,7 +89,9 @@ pub fn run(mut parsed: ParsedArgs, errors: &ErrorSink, started: Instant) -> u8 {
         files_without_match: parsed.files_without_match,
         parallel: parsed.walk.threads > 1,
     };
-    drive(&shared, &parsed.walk, || StdoutSink::new(&shared.output));
+    drive(&shared, &parsed.walk, threads, || {
+        StdoutSink::new(&shared.output)
+    });
     report_nothing_searched(&shared, &parsed.walk);
     write_footer(&shared, started);
     let outcome = Outcome {
@@ -88,13 +102,23 @@ pub fn run(mut parsed: ParsedArgs, errors: &ErrorSink, started: Instant) -> u8 {
 }
 
 /// Searches stdin when asked, then walks the paths.
-fn drive<O: OutputSink>(shared: &Shared<'_>, walk: &WalkConfig, make_sink: impl Fn() -> O + Sync) {
+fn drive<O: OutputSink>(
+    shared: &Shared<'_>,
+    walk: &WalkConfig,
+    threads: Option<usize>,
+    make_sink: impl Fn() -> O + Sync,
+) {
     if walk.search_stdin {
         let mut worker = Worker::new(shared, make_sink());
         worker.visit(SearchTarget::stdin());
     }
     let walks = !walk.paths.is_empty() || !walk.in_files.is_empty() || !walk.search_stdin;
     if !walks || shared.is_stopped() {
+        return;
+    }
+    let workers = sorted_par::workers_for(shared, walk, threads);
+    if workers > 1 {
+        sorted_par::run(shared, walk, workers);
         return;
     }
     neog_walk::walk_parallel(
