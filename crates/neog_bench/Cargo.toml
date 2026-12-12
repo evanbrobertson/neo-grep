@@ -8,16 +8,19 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[lib]
+bench = false
+
 [dependencies]
 neog_common.workspace = true
 neog_flags.workspace = true
-neog_ignore.workspace = true
-neog_walk.workspace = true
 neog_regex.workspace = true
 neog_search.workspace = true
 neog_printer.workspace = true
 
 [dev-dependencies]
+neog_ignore.workspace = true
+neog_walk.workspace = true
 stats_alloc.workspace = true
 criterion.workspace = true
 
@@ -27,6 +30,21 @@ path = "tests/alloc_budget.rs"
 harness = false
 
 [[bench]]
-name = "placeholder"
-path = "benches/placeholder.rs"
+name = "search_printer"
+path = "benches/search_printer.rs"
+harness = false
+
+[[bench]]
+name = "printer_primitives"
+path = "benches/printer_primitives.rs"
+harness = false
+
+[[bench]]
+name = "ignore_matching"
+path = "benches/ignore_matching.rs"
+harness = false
+
+[[bench]]
+name = "regex_engines"
+path = "benches/regex_engines.rs"
 harness = false

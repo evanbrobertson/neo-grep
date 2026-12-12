@@ -26,4 +26,6 @@ The spec calls the project `rgx`. The code uses `neog` everywhere the spec says 
 - `cargo xtask ci`: fmt check, tigerstyle, tests, allocation budget, oracle smoke check.
 - `cargo xtask tigerstyle`: clippy with `-D warnings`, plus no `unsafe`, no `allow(...)`, no line over 100 columns, workspace lints in every crate.
 - `cargo xtask oracle`: checks that `rg` is the pinned 16.0.0 and that `neog` builds.
-- `cargo xtask bench`, `build-pgo`, `mutants`: see `cargo xtask` for usage.
+- `cargo xtask bench`: times `neog` against `rg` on the four corpus presets (`tiny-tree`, `dense-match`, `huge-sparse`, `regex-stress`), one case at a time. Every case first checks that both tools give the same exit code and output. Corpora are generated once under `target/bench-corpus/`. Options: `--bin PATH` (repeatable, adds a column), `--preset NAME`, `--runs N`, `--scale N` (smaller corpora), `--rg PATH`, `--filter TEXT`. `--criterion -- <cargo bench args>` runs the Criterion benches instead.
+- `cargo xtask build-pgo`: builds `target/release/neog-pgo` with profile-guided optimization, trained on the benchmark suite. The `llvm-profdata` version must match the one `rustc` uses (`rustc -vV`); the command stops with the fix when it does not. It also runs `llvm-bolt` when `llvm-bolt` and `merge-fdata` are on `PATH`, and writes `target/release/neog-bolt`.
+- `cargo xtask mutants`: see `cargo xtask` for usage.
