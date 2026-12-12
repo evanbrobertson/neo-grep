@@ -87,6 +87,18 @@ impl PathState {
         assert!(!self.raw.is_empty() || bytes.is_empty());
     }
 
+    /// Address of the raw path buffer, for tests that check it never moves.
+    #[cfg(test)]
+    pub fn raw_ptr(&self) -> usize {
+        self.raw.as_ptr() as usize
+    }
+
+    /// Capacity of the raw path buffer, for tests that check it never grows.
+    #[cfg(test)]
+    pub fn raw_capacity(&self) -> usize {
+        self.raw.capacity()
+    }
+
     /// True when this file has a path to print.
     pub fn is_present(&self) -> bool {
         self.present

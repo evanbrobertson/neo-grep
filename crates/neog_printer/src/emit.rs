@@ -180,7 +180,13 @@ impl StandardPrinter {
                 spans: SpanList::from_slice(&span),
                 ..*view
             };
-            Text::new(&self.cfg).write_colored_line(out, &sub);
+            // Without match colour `rg` falls back to the plain line, which sees every match.
+            let line = if self.cfg.color && !self.cfg.palette.matched.is_none() {
+                &sub
+            } else {
+                view
+            };
+            Text::new(&self.cfg).write_colored_line(out, line);
         }
         assert!(out.len() > before, "every match writes a line");
     }

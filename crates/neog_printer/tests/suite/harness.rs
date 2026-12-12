@@ -201,6 +201,16 @@ enum Entry {
 }
 
 fn plan(search: &Search, hits: &[bool]) -> Vec<Entry> {
+    if search.passthru {
+        let entry = |(index, &hit): (usize, &bool)| {
+            if hit {
+                Entry::Match(index)
+            } else {
+                Entry::Context(index)
+            }
+        };
+        return hits.iter().enumerate().map(entry).collect();
+    }
     let before = if search.passthru {
         usize::MAX
     } else {
@@ -427,13 +437,13 @@ pub fn crate_root() -> PathBuf {
     )
 }
 
-fn fixtures_dir() -> PathBuf {
+pub fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("fixtures")
 }
 
-fn golden_path(name: &str) -> PathBuf {
+pub fn golden_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("golden")

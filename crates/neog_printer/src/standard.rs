@@ -492,3 +492,74 @@ impl PrinterSink for StandardPrinter {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use neog_common::{ByteOffset, ColorChoice, LineNumber, MatchSpan, ReplacementTemplate};
+    use std::path::Path;
+
+    /// The addresses and capacities of every buffer a printer owns.
+    fn footprint(printer: &StandardPrinter) -> [(usize, usize); 4] {
+        [
+            (printer.path.raw_ptr(), printer.path.raw_capacity()),
+            (
+                printer.repl.buf.as_ptr() as usize,
+                printer.repl.buf.capacity(),
+            ),
+            (
+                printer.repl.spans.as_ptr() as usize,
+                printer.repl.spans.capacity(),
+            ),
+            (
+                printer.pending.spans.as_ptr() as usize,
+                printer.pending.spans.capacity(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn printing_never_grows_a_buffer_once_the_printer_exists() {
+        let config = PrinterConfig {
+            with_filename: true,
+            line_number: true,
+            column: true,
+            color_choice: ColorChoice::Always,
+            replacement: Some(ReplacementTemplate::parse(b"<$0>")),
+            ..PrinterConfig::default()
+        };
+        let mut printer = StandardPrinter::new(&config, &ContextConfig::default());
+        let mut out = Vec::with_capacity(1 << 20);
+        let (out_ptr, out_capacity) = (out.as_ptr(), out.capacity());
+        let before = footprint(&printer);
+        let span = |start, end| MatchSpan::new(ByteOffset(start), ByteOffset(end));
+        let spans = [span(4, 7), span(8, 11)];
+        let mut captures = CaptureSlots::new(1);
+        for span in spans {
+            captures.push_match_slots(&[Some(span)]);
+        }
+        let target = SearchTarget::explicit(Path::new("dir/file.txt"));
+        for _ in 0..3 {
+            printer.begin_file(&target, &mut out);
+            for number in 1..=500_u64 {
+                let view = MatchLineView {
+                    line: b"baz foo foo\n",
+                    line_number: Some(LineNumber(number)),
+                    absolute_offset_bytes: FileOffset(number * 12),
+                    first_span: Some(spans[0]),
+                    extra_spans: &spans[1..],
+                    flags: LINE_FLAG_FINAL,
+                };
+                printer.write_match_line(&view, &captures, &mut out);
+            }
+            printer.end_file(None, &FileStats::started(), &mut out);
+            out.clear();
+        }
+        assert_eq!(
+            footprint(&printer),
+            before,
+            "no printer buffer moved or grew"
+        );
+        assert_eq!((out.as_ptr(), out.capacity()), (out_ptr, out_capacity));
+    }
+}

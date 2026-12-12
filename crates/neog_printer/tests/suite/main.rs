@@ -7,6 +7,8 @@ mod fixtures;
 mod harness;
 mod hyperlink;
 mod json;
+mod matrix;
+mod matrix_more;
 mod multiline;
 mod standard;
 mod summary;

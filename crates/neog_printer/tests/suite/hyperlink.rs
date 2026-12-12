@@ -366,3 +366,23 @@ fn no_colour_means_no_link() {
         Search::default(),
     );
 }
+
+#[test]
+fn files_mode_prints_coloured_linked_paths() {
+    let config = linked("zed", |_| {});
+    let mut out = Vec::new();
+    let mut printer = neog_printer::FilesPrinter::new(&config);
+    printer.write_entry(std::path::Path::new(A), &mut out);
+    printer.write_entry(std::path::Path::new(B), &mut out);
+    let args = ["--files", "--color=always", "--hyperlink-format=zed", A, B];
+    assert_bytes_eq(&out, &golden("link_files", &args, None), "link_files");
+    let null = PrinterConfig {
+        null_path_separator: true,
+        color_choice: ColorChoice::Always,
+        ..PrinterConfig::default()
+    };
+    let mut out = Vec::new();
+    neog_printer::FilesPrinter::new(&null).write_entry(std::path::Path::new(A), &mut out);
+    let args = ["--files", "-0", "--color=always", A];
+    assert_bytes_eq(&out, &golden("files_null", &args, None), "files_null");
+}
