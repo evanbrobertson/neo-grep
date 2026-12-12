@@ -21,7 +21,8 @@ usage: cargo xtask <command>
 commands:
   ci          fmt --check, tigerstyle, test --workspace, alloc-budget, oracle
   tigerstyle  clippy -D warnings plus the unsafe, allow, line-length, and lint-inheritance rules
-  oracle      verify the pinned rg and that neog builds
+  oracle      differential suite: neog vs pinned rg (--release, --filter S, --list, -v)
+              NEOG_ORACLE_BIN=/path replaces the binary under test
   bench       run the Criterion benches (extra arguments pass through)
   build-pgo   PGO and BOLT release build (Milestone 3)
   mutants     run cargo-mutants (extra arguments pass through)
@@ -44,7 +45,7 @@ fn dispatch(command: &str, extra: &[String]) -> Option<Result<(), String>> {
     let result = match command {
         "ci" => ci::run(&root),
         "tigerstyle" => tigerstyle::run(&root),
-        "oracle" => oracle::run(&root),
+        "oracle" => oracle::run_with(&root, extra),
         "bench" => tasks::bench(&root, extra),
         "build-pgo" => tasks::build_pgo(&root),
         "mutants" => tasks::mutants(&root, extra),
