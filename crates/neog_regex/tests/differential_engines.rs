@@ -224,6 +224,8 @@ struct Stats {
     dfa: usize,
     nfa: usize,
     selected: [usize; 7],
+    /// Configs whose selected engine answered `-w` literals itself.
+    word_literal: usize,
 }
 
 fn selected_slot(engine: &SearchEngine) -> usize {
@@ -470,4 +472,147 @@ fn state_explosion_falls_back_to_the_nfa_and_stays_exact() {
         all_matches(&mut dfa, &hay, None),
         all_matches(&mut oracle, &hay, None)
     );
+}
+
+/// The words a `-w` pattern is made of. They hold `k` and `s`, which Unicode folding ties to
+/// the Kelvin sign and the long s, and word and non-word bytes that sit next to each other.
+const WORDS: [&str; 16] = [
+    "data", "error", "k", "s", "ks", "Sk", "a", "ab", "ba", "x_y", "x-y", "9", "_", "a b", "if",
+    "ERR",
+];
+
+/// Bytes that go around a word in a haystack: word bytes, separators, the non-ASCII
+/// characters whose Unicode class decides a boundary, and bytes that are not UTF-8.
+const AROUND: [&[u8]; 20] = [
+    b"",
+    b"",
+    b" ",
+    b"-",
+    b".",
+    b"_",
+    b"a",
+    b"Z",
+    b"7",
+    b"\n",
+    "é".as_bytes(),
+    "日".as_bytes(),
+    "\u{212A}".as_bytes(),
+    "\u{17F}".as_bytes(),
+    "\u{0301}".as_bytes(),
+    "—".as_bytes(),
+    b"\x80",
+    b"\xC3",
+    b"\xFF",
+    b"\r\n",
+];
+
+fn gen_word_config(rng: &mut Rng) -> SearchConfig {
+    let mut patterns = vec![(*rng.pick(&WORDS)).to_owned()];
+    if rng.chance(6) {
+        patterns.push((*rng.pick(&WORDS)).to_owned());
+    }
+    if rng.chance(5) {
+        patterns[0].push_str("[a-z]");
+    }
+    SearchConfig {
+        patterns,
+        case_mode: match rng.below(5) {
+            0 | 1 => CaseMode::Insensitive,
+            2 => CaseMode::Smart,
+            _ => CaseMode::Sensitive,
+        },
+        word_regexp: true,
+        line_regexp: rng.chance(4),
+        unicode: !rng.chance(15),
+        crlf: rng.chance(4),
+        null_data: rng.chance(3),
+        multiline: rng.chance(4),
+        fixed_strings: rng.chance(10),
+        ..SearchConfig::default()
+    }
+}
+
+/// A word in the other case, or with some letters in the other case.
+fn mutate_case(rng: &mut Rng, word: &str) -> Vec<u8> {
+    word.bytes()
+        .map(|byte| match rng.below(4) {
+            0 => byte.to_ascii_uppercase(),
+            1 => byte.to_ascii_lowercase(),
+            _ => byte,
+        })
+        .collect()
+}
+
+fn gen_word_haystack(rng: &mut Rng, config: &SearchConfig) -> Vec<u8> {
+    let words: Vec<&str> = config.patterns.iter().map(String::as_str).collect();
+    let mut hay = Vec::new();
+    for _ in 0..=rng.below(14) {
+        hay.extend_from_slice(rng.pick(&AROUND));
+        if rng.chance(70) {
+            let word = rng.pick(&words);
+            let word = word.trim_end_matches("[a-z]");
+            hay.extend_from_slice(&mutate_case(rng, word));
+        }
+        hay.extend_from_slice(rng.pick(&AROUND));
+    }
+    hay
+}
+
+fn run_word_differential(seed: u64, haystacks: usize) -> Stats {
+    let mut rng = Rng(seed);
+    let mut stats = Stats::default();
+    while stats.haystacks < haystacks {
+        let config = gen_word_config(&mut rng);
+        let Ok(Some(reference)) = compile_forced(&config, ForcedEngine::RegexAutomata) else {
+            continue;
+        };
+        let Ok(auto) = compile_engine(&config) else {
+            continue;
+        };
+        stats.selected[selected_slot(auto.engine())] += 1;
+        if let SearchEngine::RegexAutomata(engine) = auto.engine() {
+            stats.word_literal += usize::from(engine.is_word_literal());
+        }
+        let mut runners = vec![
+            ("regex-automata", Runner::new(reference)),
+            ("auto", Runner::new(auto)),
+        ];
+        stats.patterns += 1;
+        for _ in 0..8 {
+            let hay = gen_word_haystack(&mut rng, &config);
+            let before = stats.mismatches;
+            let case = (&hay[..], config.line_terminator());
+            compare_one(&mut runners, case, &mut rng, &mut stats);
+            stats.haystacks += 1;
+            if stats.mismatches != before {
+                eprintln!("  config: {}", describe(&config));
+            }
+        }
+    }
+    stats
+}
+
+fn word_cases(default: usize) -> usize {
+    std::env::var("NEOG_DIFF_WORD_CASES")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+#[test]
+fn word_literals_match_regex_automata_on_a_quick_subset() {
+    let stats = run_word_differential(0x5EED_0301, word_cases(20_000));
+    eprintln!("{stats:?}");
+    assert_eq!(stats.mismatches, 0, "{stats:?}");
+    assert!(stats.word_literal > 500, "{stats:?}");
+}
+
+/// The 1M-haystack run for the `-w` literal path.
+#[test]
+#[ignore = "1M haystacks, meant for --release"]
+fn word_literals_match_regex_automata_over_a_million_haystacks() {
+    let stats = run_word_differential(seed(0x5EED_0302), word_cases(1_000_000));
+    eprintln!("{stats:?}");
+    assert_eq!(stats.mismatches, 0, "{stats:?}");
+    assert!(stats.word_literal > 20_000, "{stats:?}");
 }

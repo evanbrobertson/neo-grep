@@ -1,6 +1,8 @@
 //! Before/after throughput of the custom engines on a synthetic source-code corpus.
 //!
-//! `cargo run --release -p neog_regex --example engine_throughput [megabytes]`
+//! `cargo run --release -p neog_regex --example engine_throughput [megabytes | file]`
+//!
+//! A number sets the size of the synthetic corpus. A path searches that file instead.
 //!
 //! For each pattern it counts matches window by window, the way `--count-matches` does, with
 //! the engine the selector picks and with `regex-automata` forced. Every engine must find
@@ -16,32 +18,47 @@ use neog_regex::{
 
 const WINDOW_BYTES: usize = 32 * 1024;
 
-const PATTERNS: [(&str, bool); 25] = [
-    ("ERR[0-9]{3}", false),
-    ("[A-Z]{2}-[0-9]{4}", false),
-    ("warn[0-9]{2}", true),
-    ("[0-9]{4}-[0-9]{2}-[0-9]{2}", false),
-    ("0x[0-9a-f]{8}", false),
-    ("[a-z]+@[a-z]+\\.com", false),
-    ("fn [a-z_]+\\(", false),
-    ("TODO|FIXME|XXX", false),
-    ("\\bimpl\\b", false),
-    ("^use ", false),
-    ("\\);$", false),
-    ("let (mut )?[a-z_]+ =", false),
-    ("[a-z]+_[a-z]+_[a-z]+", false),
-    ("https?://[a-z./]+", false),
-    ("[0-9]+\\.[0-9]+", false),
-    ("(foo|bar|baz)[0-9]+", false),
-    ("\\w+Error", false),
-    ("unsafe", true),
-    ("kernel", true),
-    ("s[a-z]{3}s", true),
-    ("\\s+$", false),
-    ("\"[^\"]*\"", false),
-    ("//.*TODO", false),
-    ("[A-Z][a-z]+[A-Z][a-z]+", false),
-    ("needle_that_is_never_present", false),
+/// A pattern and its flags: `i` for `-i`, `w` for `-w`.
+const PATTERNS: [(&str, &str); 39] = [
+    ("ERR[0-9]{3}", ""),
+    ("[A-Z]{2}-[0-9]{4}", ""),
+    ("warn[0-9]{2}", "i"),
+    ("[0-9]{4}-[0-9]{2}-[0-9]{2}", ""),
+    ("0x[0-9a-f]{8}", ""),
+    ("[a-z]+@[a-z]+\\.com", ""),
+    ("fn [a-z_]+\\(", ""),
+    ("TODO|FIXME|XXX", ""),
+    ("\\bimpl\\b", ""),
+    ("^use ", ""),
+    ("\\);$", ""),
+    ("let (mut )?[a-z_]+ =", ""),
+    ("[a-z]+_[a-z]+_[a-z]+", ""),
+    ("https?://[a-z./]+", ""),
+    ("[0-9]+\\.[0-9]+", ""),
+    ("(foo|bar|baz)[0-9]+", ""),
+    ("\\w+Error", ""),
+    ("unsafe", "i"),
+    ("kernel", "i"),
+    ("s[a-z]{3}s", "i"),
+    ("\\s+$", ""),
+    ("\"[^\"]*\"", ""),
+    ("//.*TODO", ""),
+    ("[A-Z][a-z]+[A-Z][a-z]+", ""),
+    ("needle_that_is_never_present", ""),
+    ("data", "w"),
+    ("error", "w"),
+    ("error", "iw"),
+    ("timeout|refused|reset", "i"),
+    ("qqqxx|zzzyy|jjjkk", "i"),
+    ("tim|ref|res", "i"),
+    ("(foo|bar|baz)_[a-z]{3,6}", ""),
+    ("(GET|POST|PUT) /api/v[0-9]/[a-z]+", ""),
+    ("connection (lost|closed)", "i"),
+    ("let mut [a-z_]+", ""),
+    ("user_id=[0-9]+", ""),
+    ("fn [a-z_]+_handler", ""),
+    ("error|warn|fatal", ""),
+    ("unsafe\\s*\\{", ""),
 ];
 
 struct Rng(u64);
@@ -214,23 +231,35 @@ fn forced_column(
 }
 
 fn main() {
-    let megabytes = std::env::args()
-        .nth(1)
-        .and_then(|arg| arg.parse().ok())
-        .unwrap_or(20);
-    let text = corpus(megabytes);
+    let arg = std::env::args().nth(1);
+    let text = match arg.as_deref() {
+        Some(path) if std::path::Path::new(path).is_file() => match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                eprintln!("{path}: {error}");
+                return;
+            }
+        },
+        other => corpus(other.and_then(|arg| arg.parse().ok()).unwrap_or(20)),
+    };
     let windows = windows(&text);
     let sample = &windows[..windows.len().min(64)];
     let sample_bytes: usize = sample.iter().map(|window| window.len()).sum();
     println!("corpus {} bytes, {} windows", text.len(), windows.len());
     println!(
-        "{:<30} {:<12} {:>8} {:>8} {:>8} {:>8} {:>8} {:>9}",
-        "pattern", "selected", "MB/s", "meta", "bitap", "dfa", "nfa", "matches"
+        "{:<30} {:<2} {:<12} {:>8} {:>8} {:>8} {:>8} {:>8} {:>9}",
+        "pattern", "fl", "selected", "MB/s", "meta", "bitap", "dfa", "nfa", "matches"
     );
-    for (pattern, ignore_case) in PATTERNS {
+    let only = std::env::args().nth(2).filter(|only| !only.is_empty());
+    let quick = std::env::args().nth(3).is_some();
+    for (pattern, flags) in PATTERNS {
+        if only.as_deref().is_some_and(|only| !pattern.contains(only)) {
+            continue;
+        }
         let cfg = SearchConfig {
             patterns: vec![pattern.to_owned()],
-            case_mode: if ignore_case {
+            word_regexp: flags.contains('w'),
+            case_mode: if flags.contains('i') {
                 CaseMode::Insensitive
             } else {
                 CaseMode::Sensitive
@@ -246,14 +275,20 @@ fn main() {
         let (fast, fast_count) = measure(&selected, &windows, text.len());
         let (slow, slow_count) = measure(&meta, &windows, text.len());
         assert_eq!(fast_count, slow_count, "{pattern}: engines disagree");
-        let bitap = forced_column(&cfg, ForcedEngine::ShortBitap, &windows, text.len());
-        let dfa = forced_column(&cfg, ForcedEngine::FlatDfa, &windows, text.len());
-        let nfa = forced_column(&cfg, ForcedEngine::BoundedNfa, sample, sample_bytes);
+        let (bitap, dfa, nfa) = if quick {
+            (String::new(), String::new(), String::new())
+        } else {
+            (
+                forced_column(&cfg, ForcedEngine::ShortBitap, &windows, text.len()),
+                forced_column(&cfg, ForcedEngine::FlatDfa, &windows, text.len()),
+                forced_column(&cfg, ForcedEngine::BoundedNfa, sample, sample_bytes),
+            )
+        };
         let name = selected
             .engine()
             .kind_name()
             .replace("ascii-case-insensitive-literal", "ascii-ci-lit");
         let row = format!("{fast:>8.0} {slow:>8.0} {bitap:>8} {dfa:>8} {nfa:>8} {fast_count:>9}");
-        println!("{pattern:<30} {name:<12} {row}");
+        println!("{pattern:<30} {flags:<2} {name:<12} {row}");
     }
 }

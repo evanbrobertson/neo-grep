@@ -16,6 +16,7 @@ use crate::lower::{Lowered, lower};
 use crate::nfa::{BoundedThompsonNfaEngine, build_thompson};
 use crate::prefilter::LinePrefilter;
 use crate::props::PatternProps;
+use crate::word::WordLiteral;
 
 /// The regex size limit `grep-regex` applies when `--regex-size-limit` is not given.
 const DEFAULT_REGEX_SIZE_LIMIT_BYTES: usize = 100 * 1024 * 1024;
@@ -204,6 +205,29 @@ fn ascii_case_insensitive_needle(hir: &Hir) -> Option<(Vec<u8>, bool)> {
     (cased && !needle.is_empty()).then_some((needle, gated))
 }
 
+/// The literal that `-w` wraps, when it is one case-sensitive ASCII literal that the engine
+/// can find without the regex.
+fn word_literal(lowered: &Lowered, props: PatternProps) -> Option<WordLiteral> {
+    if !lowered.word_wrapped || props.capture_group_count != 0 || lowered.per_pattern.len() > 1 {
+        return None;
+    }
+    let HirKind::Concat(subs) = lowered.hir.kind() else {
+        return None;
+    };
+    let [first, inner, last] = subs.as_slice() else {
+        return None;
+    };
+    let bounds = [first, last]
+        .iter()
+        .all(|hir| matches!(hir.kind(), HirKind::Look(_)));
+    if !bounds {
+        return None;
+    }
+    plain_literal(inner)
+        .filter(|needle| needle.is_ascii())
+        .map(WordLiteral::new)
+}
+
 /// Every pattern's literal bytes when the set is two or more plain literals.
 fn literal_set(lowered: &Lowered) -> Option<Vec<Vec<u8>>> {
     if lowered.per_pattern.len() < 2 || lowered.case_insensitive || lowered.wrapped {
@@ -306,6 +330,11 @@ fn choose_engine(
         return Ok(engine);
     }
     let regex = build_regex(&lowered.hir, cfg)?;
+    if let Some(word) = word_literal(lowered, props) {
+        return Ok(SearchEngine::RegexAutomata(Box::new(
+            RegexAutomataEngine::with_word(regex, word),
+        )));
+    }
     let prefilter = if props.can_match_line_term {
         None
     } else {
