@@ -1,0 +1,3 @@
+a.txt:foo bar
+a.txt:baz foo foo
+a.txt:foo end

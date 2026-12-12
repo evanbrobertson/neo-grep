@@ -67,11 +67,37 @@ pub struct StandardPrinter {
     pub(crate) repl: ReplScratch,
     pub(crate) pending: Pending,
     pub(crate) file: FileState,
-    /// The path of the file in front of every line is empty, so `write_plain` may print.
-    path_free: bool,
+    /// Which lines `write_plain` may print for the current file.
+    plain: PlainShape,
     ever_written: bool,
     bytes_printed: u64,
     started: Instant,
+}
+
+/// What a plain line of the current file looks like in front of its text, which decides whether
+/// `write_plain` may print it. Set once per file by `begin_file`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlainShape {
+    /// Lines go through the general path.
+    Off,
+    /// `[number:]text`: no path in front, because there is none or `--heading` printed it.
+    NoPath,
+    /// `path:[number:]text`, the recursive `rg pat .` shape.
+    WithPath,
+}
+
+impl PlainShape {
+    fn of(cfg: &Settings, path_present: bool) -> Self {
+        if !cfg.plain_body {
+            Self::Off
+        } else if !path_present || cfg.heading {
+            Self::NoPath
+        } else if cfg.path_terminator.is_none() {
+            Self::WithPath
+        } else {
+            Self::Off
+        }
+    }
 }
 
 /// True when `view` is the last chunk of its line. A call that sets neither flag is a whole
@@ -122,7 +148,7 @@ impl StandardPrinter {
             writes_separator: cfg.file_separator.is_some(),
             block_output: false,
             cfg,
-            path_free: false,
+            plain: PlainShape::Off,
             ever_written: false,
             bytes_printed: 0,
             started: Instant::now(),
@@ -203,6 +229,9 @@ impl StandardPrinter {
         }
         self.file.written = true;
         self.ensure_path_ready();
+        if self.plain == PlainShape::WithPath {
+            self.path.join_field(&self.cfg.field_match);
+        }
         if let Some(separator) = self
             .cfg
             .file_separator
@@ -348,23 +377,29 @@ impl StandardPrinter {
         number.filter(|_| self.cfg.line_number)
     }
 
-    /// The common case, a whole line that prints as itself after the first line of its file
-    /// has written the heading. Returns false when the line needs the general path.
+    /// The common case, a whole line that prints as `[path:][number:]line` after the first line
+    /// of its file has written the heading. Returns false when the line needs the general path.
     fn write_plain(&mut self, view: &MatchLineView<'_>, out: &mut Vec<u8>) -> bool {
         let number = match (self.cfg.line_number, view.line_number) {
             (false, _) => None,
             (true, Some(number)) => Some(number.get()),
             (true, None) => return false,
         };
-        let ready = self.cfg.plain_body
-            && self.path_free
+        let ready = self.plain != PlainShape::Off
             && self.file.written
             && self.file.binary.is_none()
             && !self.pending.active
-            && !view.is_continuation()
-            && !self.cfg.term.bytes.is_empty();
+            && !view.is_continuation();
         if !ready {
             return false;
+        }
+        if self.plain == PlainShape::WithPath {
+            assert_eq!(
+                self.path.joined().len(),
+                self.path.formatted().len() + self.cfg.field_match.len(),
+                "begin_output joined the path and the field separator"
+            );
+            out.extend_from_slice(self.path.joined());
         }
         if let Some(number) = number {
             assert!(number >= 1, "line numbers are one-based");
@@ -514,7 +549,7 @@ impl PrinterSink for StandardPrinter {
         self.file = FileState::new(target.binary_mode(self.cfg.binary_mode));
         self.path
             .begin(target, self.cfg.path_separator, self.cfg.with_filename);
-        self.path_free = !self.path.is_present() || self.cfg.heading;
+        self.plain = PlainShape::of(&self.cfg, self.path.is_present());
         self.lineno.reset();
         self.pending.active = false;
         assert_eq!(self.file.bytes, 0, "a new file starts with no output");
@@ -611,6 +646,53 @@ mod tests {
                 printer.pending.spans.capacity(),
             ),
         ]
+    }
+
+    /// Prints the lines of `foo\n` for each of `numbers` under `config`, then reports a NUL.
+    fn print_then_binary(config: &PrinterConfig, numbers: &[u64]) -> Vec<u8> {
+        let mut printer = StandardPrinter::new(config, &ContextConfig::default());
+        let mut out = Vec::new();
+        let captures = CaptureSlots::new(1);
+        printer.begin_file(&SearchTarget::explicit(Path::new("dir/f.txt")), &mut out);
+        for &number in numbers {
+            let view = MatchLineView {
+                line: b"foo\n",
+                line_number: NonZeroU64::new(number),
+                absolute_offset_bytes: FileOffset(number * 4),
+                first_span: None,
+                extra_spans: &[],
+                flags: LINE_FLAG_FINAL,
+            };
+            printer.write_match_line(&view, &captures, &mut out);
+        }
+        printer.on_binary_detected(FileOffset(99));
+        let mut stats = FileStats::started();
+        stats.record_matched_line(1);
+        printer.end_file(Some(FileOffset(99)), &stats, &mut out);
+        out
+    }
+
+    #[test]
+    fn a_binary_message_after_printed_lines_has_one_colon_after_the_path() {
+        let config = PrinterConfig {
+            with_filename: true,
+            ..PrinterConfig::default()
+        };
+        let out = print_then_binary(&config, &[1, 2]);
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.starts_with("dir/f.txt:foo\ndir/f.txt:foo\n"), "{text}");
+        assert!(text.contains("dir/f.txt: binary file matches"), "{text}");
+        assert!(!text.contains("::"), "{text}");
+        let numbered = PrinterConfig {
+            line_number: true,
+            ..config
+        };
+        let text = String::from_utf8_lossy(&print_then_binary(&numbered, &[1, 2])).into_owned();
+        assert!(
+            text.starts_with("dir/f.txt:1:foo\ndir/f.txt:2:foo\n"),
+            "{text}"
+        );
+        assert!(text.contains("dir/f.txt: binary file matches"), "{text}");
     }
 
     #[test]
