@@ -262,7 +262,8 @@ fn custom_engine(
 ) -> Result<Option<SearchEngine>, CompileError> {
     if kind == Some(ForcedEngine::RegexAutomata) {
         let regex = build_regex(&lowered.hir, cfg)?;
-        let engine = RegexAutomataEngine::new(regex);
+        let engine =
+            RegexAutomataEngine::new(regex).with_line_view(&lowered.hir, cfg.line_terminator());
         return Ok(Some(SearchEngine::RegexAutomata(Box::new(engine))));
     }
     // An explicit size limit is the user tuning `regex-automata`, and it must still trip.
@@ -332,7 +333,8 @@ fn choose_engine(
     let regex = build_regex(&lowered.hir, cfg)?;
     if let Some(word) = word_literal(lowered, props) {
         return Ok(SearchEngine::RegexAutomata(Box::new(
-            RegexAutomataEngine::with_word(regex, word),
+            RegexAutomataEngine::with_word(regex, word)
+                .with_line_view(&lowered.hir, cfg.line_terminator()),
         )));
     }
     let prefilter = if props.can_match_line_term {
@@ -341,7 +343,8 @@ fn choose_engine(
         LinePrefilter::new(&lowered.hir, cfg.line_terminator())
     };
     Ok(SearchEngine::RegexAutomata(Box::new(
-        RegexAutomataEngine::with_prefilter(regex, prefilter),
+        RegexAutomataEngine::with_prefilter(regex, prefilter)
+            .with_line_view(&lowered.hir, cfg.line_terminator()),
     )))
 }
 

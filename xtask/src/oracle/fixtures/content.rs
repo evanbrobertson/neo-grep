@@ -76,6 +76,38 @@ pub fn words_text() -> Vec<u8> {
     lines.concat()
 }
 
+/// `enc/wordinv.txt` and `enc/wordinv1.txt`: a word with a byte that is not UTF-8 right before
+/// or after it, on lines that follow other lines. `rg` decides a word boundary from the line
+/// alone, so a line that starts with such a byte never starts a word. `first` puts that
+/// line first in the file.
+pub fn invalid_word_text(first: bool) -> Vec<u8> {
+    let lines: [&[u8]; 16] = [
+        b"data\n",
+        b"\x80data\n",
+        b"data\x80\n",
+        b"x\n",
+        b"\xc3data\n",
+        b"data\xc3\n",
+        b"\xffdata\n",
+        b"data\xff\n",
+        b"y \x80data\n",
+        b"\x80\x80data\n",
+        b"\x80\x80\x80\x80data\n",
+        b"\xe2\x80data data\n",
+        b"\x80\xc3data\n",
+        b"ok data ok\n",
+        b"\x80\n\xc3\n",
+        b"\x80data",
+    ];
+    let mut text = lines.concat();
+    if first {
+        let mut start = lines[1].to_vec();
+        start.extend_from_slice(&text);
+        text = start;
+    }
+    text
+}
+
 /// `enc/fold.txt`: the two non-ASCII case folds of ASCII letters.
 pub fn wide_text() -> Vec<u8> {
     let lines = [

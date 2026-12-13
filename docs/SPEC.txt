@@ -238,7 +238,7 @@ Path-List Inputs (--in / --in0, rg 16.0.0): --in <FILE> reads newline-delimited 
 Flag Precedence & Negation: Last flag wins (-i -s, -w -x, --color=..., --heading/--no-heading). Support all short flags, clusters (-inw, -A5, -uuu), --flag=value, --flag value, --, and all --no-* negations in rg 16.0.0.
 Pattern & Path Resolution: If -e or -f is given, all positionals are paths; else first positional is pattern. If no paths/no --in, search stdin if non-TTY (matching rg /dev/null/pipe heuristics), else .. Explicit - always means stdin.
 Case Sensitivity (-s, -i, -S): -S inspects parsed HIR literal nodes (or raw chars under -F) and enables case-insensitivity only if has_any_literal && !has_uppercase_literal (\p{Lower} and \w remain case-sensitive).
-Word (-w) & Whole-Line (-x) Lowering: -x wraps as ^(?:<pattern>)$; -w wraps using regex-automata's exact (?:\b{start-half})(?:<pattern>)(?:\b{end-half}). -w and -x override each other by last-flag-wins.
+Word (-w) & Whole-Line (-x) Lowering: -x wraps as ^(?:<pattern>)$; -w wraps using regex-automata's exact (?:\b{start-half})(?:<pattern>)(?:\b{end-half}). -w and -x override each other by last-flag-wins. A line that starts with a byte that is not UTF-8 cannot start a word: rg confirms a line that holds a literal of the pattern by searching that line alone, so the Unicode boundary sees no character before the first byte (regex-automata would otherwise step back over the previous line's terminator). The engine searches such a line alone, and a pattern with no literal from the line after the last match, as rg does; -o, --json and -r take their spans from the line alone, where rg's can still see the line before.
 5.2 Exit Codes & Broken Pipe Handling (Exact rg 16.0.0 Matrix)
 Condition
 Exit Code
