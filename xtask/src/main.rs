@@ -33,8 +33,10 @@ commands:
   bench       wall-time neog vs rg on the 4 corpus presets, parity-checked
               --bin P (repeatable)  --preset NAME  --runs N  --scale N  --rg P  --filter S
               --criterion runs the Criterion benches instead; arguments after -- pass to cargo
-  build-pgo   PGO release build to target/release/neog-pgo, then BOLT when installed
-              --scale N trains on smaller corpora  --no-bolt skips the BOLT stage
+  build-pgo   PGO release build to target/<triple>/release/neog-pgo (and target/release/neog-pgo
+              for the host), then BOLT for the host when installed
+              --target T (host, or its musl twin on Linux)  --scale N trains on smaller corpora
+              --no-bolt skips the BOLT stage
   mutants     run cargo-mutants (extra arguments pass through)
 ";
 
