@@ -13,6 +13,8 @@ This directory contains the self-contained harness used to measure `neog`, `neog
 # Build neog (and the PGO binary)
 cargo build --release -p neog
 cargo xtask build-pgo
+# Another target that runs on this machine: target/<triple>/release/neog-pgo
+cargo xtask build-pgo --target x86_64-unknown-linux-musl
 
 # Run the built-in 41-case xtask benchmark suite against rg 16.0.0
 cargo xtask bench --bin target/release/neog --bin target/release/neog-pgo --runs 7

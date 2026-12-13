@@ -4,10 +4,15 @@
 //! benchmark suite and the single-thread cases of `cases::single_thread`, so every hot path
 //! writes counters. `llvm-profdata` merges them. Stage 2
 //! rebuilds with `-Cprofile-use` into `target/pgo-release` and copies the binary to
-//! `target/release/neog-pgo`. `bolt` then optionally reorders that binary after link time.
+//! `target/<triple>/release/neog-pgo`, and also to `target/release/neog-pgo` when the target is
+//! the host. `bolt` then optionally reorders the host binary after link time.
 //!
-//! Both builds pass `--target <host>`, so the flags reach only `neog` and its libraries and
-//! never the build scripts, which would otherwise write counters of their own.
+//! `--target <triple>` picks the target (default: the host). Training runs the instrumented
+//! binary, so the target must run on the build machine: the host, or the musl target of the
+//! host's architecture on Linux.
+//!
+//! Both builds pass `--target`, so the flags reach only `neog` and its libraries and never the
+//! build scripts, which would otherwise write counters of their own.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,6 +30,8 @@ pub struct Options {
     /// Divides the training corpora. 1 trains on the full presets.
     pub scale: Scale,
     pub bolt: bool,
+    /// The triple to build for. `None` is the host.
+    pub target: Option<String>,
 }
 
 /// The file name of the binary in `target/release`.
@@ -34,11 +41,19 @@ pub fn parse_options(extra: &[String]) -> Result<Options, String> {
     let mut options = Options {
         scale: Scale::FULL,
         bolt: true,
+        target: None,
     };
     let mut rest = extra.iter();
     while let Some(argument) = rest.next() {
         match argument.as_str() {
             "--no-bolt" => options.bolt = false,
+            "--target" => {
+                let triple = rest.next().ok_or("--target needs a triple")?;
+                if triple.is_empty() || triple.starts_with('-') {
+                    return Err(format!("--target needs a triple, got `{triple}`"));
+                }
+                options.target = Some(triple.clone());
+            }
             "--scale" => {
                 let text = rest.next().ok_or("--scale needs a value")?;
                 match text.parse::<u64>() {
@@ -58,6 +73,28 @@ fn host_triple(root: &Path) -> Result<String, String> {
     let host = version.lines().find_map(|line| line.strip_prefix("host: "));
     host.map(str::to_owned)
         .ok_or_else(|| String::from("`rustc -vV` names no host"))
+}
+
+/// Errors unless a binary built for `target` runs on `host`, which training needs.
+///
+/// A glibc Linux host runs the musl target of its own architecture, because musl binaries are
+/// static. Nothing else crosses: a Rosetta or qemu setup is not assumed.
+fn check_runnable(host: &str, target: &str) -> Result<(), String> {
+    let runnable = target == host || musl_twin(host).is_some_and(|twin| twin == target);
+    if runnable {
+        return Ok(());
+    }
+    Err(format!(
+        "cannot train for `{target}` on a `{host}` host: the instrumented binary has to run \
+         here. Targets that work on this host: `{host}`{}",
+        musl_twin(host).map_or(String::new(), |twin| format!(", `{twin}`")),
+    ))
+}
+
+/// The musl triple that runs on a glibc Linux `host`.
+fn musl_twin(host: &str) -> Option<String> {
+    let arch = host.strip_suffix("-unknown-linux-gnu")?;
+    Some(format!("{arch}-unknown-linux-musl"))
 }
 
 /// `llvm-profdata` of the active toolchain (the `llvm-tools` component) when installed,
@@ -105,11 +142,11 @@ fn check_llvm_match(root: &Path, profdata: &Path) -> Result<(), String> {
 /// Builds `neog` in release mode into `target_dir` with `rustflags`, and returns the binary.
 pub fn build_neog(
     root: &Path,
+    target: &str,
     target_dir: &Path,
     rustflags: &str,
     extra_env: &[(&str, &str)],
 ) -> Result<PathBuf, String> {
-    let host = host_triple(root)?;
     let mut command = Command::new("cargo");
     command
         .args([
@@ -118,7 +155,7 @@ pub fn build_neog(
             "-p",
             "neog",
             "--target",
-            &host,
+            target,
             "--target-dir",
         ])
         .arg(target_dir)
@@ -128,14 +165,14 @@ pub fn build_neog(
     for (name, value) in extra_env {
         command.env(name, value);
     }
-    println!("+ RUSTFLAGS='{rustflags}' cargo build --release -p neog --target {host}");
+    println!("+ RUSTFLAGS='{rustflags}' cargo build --release -p neog --target {target}");
     let status = command
         .status()
         .map_err(|error| format!("cannot run cargo: {error}"))?;
     if !status.success() {
         return Err(format!("cargo build failed with {status}"));
     }
-    let binary = target_dir.join(&host).join("release").join("neog");
+    let binary = target_dir.join(target).join("release").join("neog");
     assert!(binary.is_file(), "a successful build leaves the binary");
     Ok(binary)
 }
@@ -221,35 +258,49 @@ fn ensure_all(root: &Path, scale: Scale) -> Result<Vec<Corpus>, String> {
 pub fn run(root: &Path, extra: &[String]) -> Result<(), String> {
     let options = parse_options(extra)?;
     let host = host_triple(root)?;
+    let target = options.target.clone().unwrap_or_else(|| host.clone());
+    check_runnable(&host, &target)?;
     let profdata = find_profdata(root, &host)?;
     check_llvm_match(root, &profdata)?;
     println!("pgo: llvm-profdata {}", profdata.display());
-    let use_bolt = options.bolt && bolt::available(root);
+    let use_bolt = options.bolt && target == host && bolt::available(root);
     let profiles = root.join("target/pgo-profiles");
     remove_files(&profiles, "profraw")?;
     remove_files(&profiles, "profdata")?;
     let generate = format!("-Cprofile-generate={}", profiles.display());
     let gen_dir = root.join("target/pgo-gen");
-    let instrumented = build_neog(root, &gen_dir, &generate, &[])?;
+    let instrumented = build_neog(root, &target, &gen_dir, &generate, &[])?;
     let corpora = ensure_all(root, options.scale)?;
     train(&instrumented, &corpora, &[])?;
     let merged = merge_profiles(root, &profdata, &profiles)?;
-    let binary = build_pgo_release(root, &merged, use_bolt)?;
-    let released = root.join("target/release");
-    fs::create_dir_all(&released).map_err(|error| error.to_string())?;
-    let destination = released.join(BINARY_NAME);
-    fs::copy(&binary, &destination).map_err(|error| format!("copy to {BINARY_NAME}: {error}"))?;
-    println!("pgo: wrote {}", destination.display());
+    let binary = build_pgo_release(root, &target, &merged, use_bolt)?;
+    let mut destinations = vec![root.join("target").join(&target).join("release")];
+    if target == host {
+        destinations.push(root.join("target/release"));
+    }
+    for released in &destinations {
+        fs::create_dir_all(released).map_err(|error| error.to_string())?;
+        let destination = released.join(BINARY_NAME);
+        fs::copy(&binary, &destination)
+            .map_err(|error| format!("copy to {}: {error}", destination.display()))?;
+        println!("pgo: wrote {}", destination.display());
+    }
+    let destination = root.join("target/release").join(BINARY_NAME);
     if use_bolt {
         bolt::optimize(root, &destination, &corpora);
     } else {
-        println!("pgo: no BOLT (llvm-bolt missing or --no-bolt): keeping the PGO binary");
+        println!("pgo: no BOLT (llvm-bolt missing, --no-bolt or a non-host target)");
     }
     Ok(())
 }
 
 /// Stage 2. BOLT needs relocations and symbols in the input, so it changes two flags.
-fn build_pgo_release(root: &Path, merged: &Path, for_bolt: bool) -> Result<PathBuf, String> {
+fn build_pgo_release(
+    root: &Path,
+    target: &str,
+    merged: &Path,
+    for_bolt: bool,
+) -> Result<PathBuf, String> {
     let mut flags = format!(
         "-Cprofile-use={} -Cllvm-args=-pgo-warn-missing-function",
         merged.display()
@@ -260,7 +311,7 @@ fn build_pgo_release(root: &Path, merged: &Path, for_bolt: bool) -> Result<PathB
         env.push(("CARGO_PROFILE_RELEASE_STRIP", "none"));
     }
     let release_dir = root.join("target/pgo-release");
-    build_neog(root, &release_dir, &flags, &env)
+    build_neog(root, target, &release_dir, &flags, &env)
 }
 
 #[cfg(test)]
@@ -279,6 +330,7 @@ mod tests {
             Options {
                 scale: Scale::FULL,
                 bolt: true,
+                target: None,
             }
         );
         let quick = parse_options(&args(&["--scale", "20", "--no-bolt"])).unwrap();
@@ -287,8 +339,11 @@ mod tests {
             Options {
                 scale: Scale(20),
                 bolt: false,
+                target: None,
             }
         );
+        let musl = parse_options(&args(&["--target", "x86_64-unknown-linux-musl"])).unwrap();
+        assert_eq!(musl.target.as_deref(), Some("x86_64-unknown-linux-musl"));
     }
 
     #[test]
@@ -298,8 +353,32 @@ mod tests {
             &["--scale", "0"],
             &["--scale", "x"],
             &["--fast"],
+            &["--target"],
+            &["--target", "--no-bolt"],
         ] {
             assert!(parse_options(&args(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn only_targets_that_run_on_the_host_are_accepted() {
+        let gnu = "x86_64-unknown-linux-gnu";
+        assert!(check_runnable(gnu, gnu).is_ok());
+        assert!(check_runnable(gnu, "x86_64-unknown-linux-musl").is_ok());
+        assert!(check_runnable("aarch64-unknown-linux-gnu", "aarch64-unknown-linux-musl").is_ok());
+        assert!(check_runnable("aarch64-apple-darwin", "aarch64-apple-darwin").is_ok());
+        for (host, target) in [
+            (gnu, "aarch64-unknown-linux-musl"),
+            (gnu, "aarch64-apple-darwin"),
+            (gnu, "x86_64-pc-windows-msvc"),
+            ("aarch64-apple-darwin", "x86_64-unknown-linux-musl"),
+            ("x86_64-unknown-linux-musl", gnu),
+        ] {
+            let message = check_runnable(host, target).unwrap_err();
+            assert!(
+                message.contains(target) && message.contains(host),
+                "{message}"
+            );
         }
     }
 

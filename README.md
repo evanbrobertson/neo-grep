@@ -54,7 +54,13 @@ cargo build --release -p neog
 
 # Profile-guided optimized binary (target/release/neog-pgo, needs matching llvm-profdata)
 cargo xtask build-pgo
+
+# The same for another target that runs on this machine, e.g. musl on x86_64 Linux
+# (target/x86_64-unknown-linux-musl/release/neog-pgo)
+cargo xtask build-pgo --target x86_64-unknown-linux-musl
 ```
+
+The release archives (`x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-apple-darwin`) hold the profile-guided binary, built in CI with `cargo xtask build-pgo --no-bolt --target <triple>`. Run the **Release** workflow by hand with `dry_run` set to build and smoke-test all three targets and keep the archives as workflow artifacts, without a release.
 
 ## Reproducing the Benchmarks & Oracle
 

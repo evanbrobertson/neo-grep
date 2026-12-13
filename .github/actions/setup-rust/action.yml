@@ -47,7 +47,9 @@ runs:
         for c in "${list[@]}"; do [ -n "$c" ] || continue; args+=(--component "$c"); done
         IFS=', ' read -ra list <<<"$TARGETS"
         for t in "${list[@]}"; do [ -n "$t" ] || continue; args+=(--target "$t"); done
-        timeout 300 rustup toolchain install "$TOOLCHAIN" "${args[@]}"
+        # macOS runners have no `timeout`.
+        limit=$(command -v timeout || true)
+        ${limit:+$limit 300} rustup toolchain install "$TOOLCHAIN" "${args[@]}"
         rustup default "$TOOLCHAIN"
         echo "CARGO_INCREMENTAL=0" >>"$GITHUB_ENV"
         echo "CARGO_TERM_COLOR=always" >>"$GITHUB_ENV"
@@ -71,7 +73,8 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        timeout 600 cargo fetch --locked
+        limit=$(command -v timeout || true)
+        ${limit:+$limit 600} cargo fetch --locked
 
     - name: Save the cargo registry
       if: inputs.save-registry == 'true' && github.ref == 'refs/heads/main' && steps.registry.outputs.cache-hit != 'true'
@@ -130,7 +133,8 @@ runs:
         IFS=', ' read -ra list <<<"$BINS"
         for b in "${list[@]}"; do
           [ -n "$b" ] || continue
-          timeout 1200 cargo install --locked "$b"
+          limit=$(command -v timeout || true)
+          ${limit:+$limit 1200} cargo install --locked "$b"
         done
 
     - name: Save the cargo binaries
