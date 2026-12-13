@@ -59,9 +59,20 @@
 
 @font-face {
   font-family: "Space Grotesk Fallback";
-  font-weight: 400 700;
+  font-weight: 400 499;
   src: local("Arial"), local("ArialMT"), local("Liberation Sans"), local("Helvetica");
   size-adjust: 105.77%;
+  ascent-override: 93.03%;
+  descent-override: 27.61%;
+  line-gap-override: 0%;
+}
+
+/* The 600 weight (the drop description) is wider than the 400, so it gets its own bold fallback. */
+@font-face {
+  font-family: "Space Grotesk Fallback";
+  font-weight: 500 700;
+  src: local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"), local("Helvetica Bold");
+  size-adjust: 102.09%;
   ascent-override: 93.03%;
   descent-override: 27.61%;
   line-gap-override: 0%;
@@ -634,6 +645,15 @@ pre {
   box-shadow: 3px 3px 0 var(--ink), 0 0 12px rgba(255, 184, 0, 0.24);
 }
 
+a.stamp {
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+a.stamp-amber:hover {
+  background: var(--neon-amber);
+  color: var(--ink);
+}
+
 .stamp-crimson {
   color: var(--neon-crimson);
   box-shadow: 3px 3px 0 var(--ink), 0 0 12px rgba(255, 30, 86, 0.26);
@@ -675,14 +695,6 @@ pre {
   background: var(--ink);
   color: var(--neon-cyan);
   border: 2px solid var(--ink);
-}
-
-.drop-spec {
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-  font-weight: 700;
-  color: var(--ink-muted);
-  letter-spacing: 0.04em;
 }
 
 .drop-serial {
@@ -730,7 +742,8 @@ pre {
   font-size: clamp(1rem, 2vw, 1.25rem);
   font-weight: 600;
   color: #181a20;
-  max-width: 72ch;
+  /* rem, not ch: a ch is a glyph width, so the box would change size when the web font swaps in. */
+  max-width: 58rem;
 }
 
 /* 4 Headline Stat Blocks */
@@ -879,47 +892,6 @@ pre {
 
 .section-head {
   margin-bottom: clamp(24px, 3.6vw, 38px);
-}
-
-.section-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 0;
-  margin-bottom: 12px;
-  border: 2px solid var(--ink);
-  box-shadow: 3px 3px 0 var(--ink);
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.eyebrow-code {
-  padding: 4px 10px;
-  background: var(--ink);
-  color: var(--neon-cyan);
-}
-
-.eyebrow-tag {
-  padding: 4px 10px;
-  background: var(--cement-paper);
-  color: var(--ink);
-}
-
-.eyebrow-neon {
-  border-color: var(--neon-cyan);
-  box-shadow: 4px 4px 0 var(--ink), 0 0 14px rgba(0, 245, 255, 0.22);
-}
-
-.eyebrow-neon .eyebrow-code {
-  background: var(--neon-cyan);
-  color: var(--ink);
-}
-
-.eyebrow-neon .eyebrow-tag {
-  background: #0d0f14;
-  color: #ffffff;
 }
 
 .section-title {
@@ -1919,6 +1891,21 @@ pre {
   color: #d6c9cb;
 }
 
+.footer-oxabl {
+  width: fit-content;
+  padding-block: 4px;
+  text-transform: none;
+  letter-spacing: 0.04em;
+  color: #ecfeff;
+  text-decoration: underline;
+  text-decoration-color: rgba(0, 245, 255, 0.55);
+  text-underline-offset: 4px;
+}
+
+.footer-oxabl:hover {
+  color: var(--neon-cyan);
+}
+
 .footer-gh-btn {
   display: inline-flex;
   align-items: center;
@@ -1938,6 +1925,128 @@ pre {
   background: var(--neon-cyan);
   color: var(--ink);
   transform: translate(-2px, -2px);
+}
+
+/* ==========================================================================
+   POWERED BY THE OXABL-PROJECT
+   The sphere is a fixed 160 px box, so nothing moves when /sphere.js draws into it. The two corona
+   layers are baked once by the script and only rotated here, on the compositor, while the section
+   is on screen (.is-live); under prefers-reduced-motion they stand still.
+   ========================================================================== */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.oxabl-section {
+  padding: 28px 0;
+  border-bottom: var(--border-heavy);
+}
+
+.oxabl-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(16px, 4vw, 36px);
+  width: fit-content;
+  max-width: 100%;
+  margin-inline: auto;
+  color: #ecfeff;
+}
+
+.oxabl-sphere {
+  position: relative;
+  flex: 0 0 160px;
+  width: 160px;
+  height: 160px;
+}
+
+.oxabl-sphere canvas,
+.oxabl-still {
+  position: absolute;
+  inset: 0;
+  width: 160px;
+  height: 160px;
+}
+
+.oxabl-corona {
+  animation: oxabl-turn 105s linear infinite paused;
+  will-change: transform;
+}
+
+.oxabl-corona-b {
+  animation-duration: 165s;
+  animation-direction: reverse;
+}
+
+.oxabl-section.is-live .oxabl-corona {
+  animation-play-state: running;
+}
+
+@keyframes oxabl-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oxabl-corona {
+    animation: none;
+    will-change: auto;
+  }
+}
+
+.oxabl-text {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.oxabl-by {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--neon-amber);
+}
+
+.oxabl-name {
+  font-family: var(--font-display);
+  font-size: clamp(1.45rem, 4.4vw, 2.3rem);
+  line-height: 1.05;
+  color: #ecfeff;
+  text-shadow:
+    0 0 6px #ffffff,
+    0 0 16px var(--neon-cyan),
+    0 0 36px rgba(0, 245, 255, 0.55),
+    3px 3px 0 rgba(10, 4, 6, 0.92);
+  transition: color 0.12s ease;
+}
+
+.oxabl-link:hover .oxabl-name {
+  color: var(--neon-cyan);
+}
+
+@media (max-width: 520px) {
+  .oxabl-link {
+    flex-direction: column;
+    gap: 8px;
+    text-align: center;
+  }
+
+  .oxabl-text {
+    align-items: center;
+  }
 }
 
 /* ==========================================================================
