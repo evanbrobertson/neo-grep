@@ -412,6 +412,14 @@ impl Fixture {
         self.mode("pre/upper.sh", 0o755)?;
         self.put("pre/data.up", b"foo lower\nbar lower\n")?;
         self.put("pre/data.txt", b"foo plain\n")?;
+        // Fail after the output, with and without a message on standard error.
+        self.put("pre/fail-quiet.sh", b"#!/bin/sh\ncat \"$1\"\nexit 3\n")?;
+        self.mode("pre/fail-quiet.sh", 0o755)?;
+        self.put(
+            "pre/fail-loud.sh",
+            b"#!/bin/sh\ncat \"$1\"\necho oops >&2\nexit 3\n",
+        )?;
+        self.mode("pre/fail-loud.sh", 0o755)?;
         self.put("home/.config/keep", b"")
     }
 
@@ -443,9 +451,21 @@ impl Fixture {
     /// not: no data, only a skippable frame, trailing bytes, a skippable frame between two, a
     /// dictionary, a large window, a corrupt payload, and files above each size limit.
     fn build_zstd_edges(&mut self) -> Result<(), String> {
+        // Under 8 KiB of output, so that `zstd` makes at most one write to standard output before
+        // it reports trailing bytes: its output goes through stdio in blocks of 4 KiB, and the
+        // message is written between the block and the rest. A search that quits at the first
+        // match can close the pipe only after that block is out, so the message is always
+        // written, whether the next write finds the pipe open (exit 1) or closed (`SIGPIPE`),
+        // and `rg` and `neog` always report it. With two or more blocks before the message, a
+        // reader that closes after the first one kills `zstd` before it has a message, and
+        // the outcome depends on timing for `rg` too.
         let lines: Vec<u8> = (0..200)
             .flat_map(|line| format!("foo {line} alpha beta gamma\n").into_bytes())
             .collect();
+        assert!(
+            lines.len() < 8 * 1024,
+            "one block of output before the message"
+        );
         let frame = zstd_frame(&lines, &["--check"])?;
         let mut multi = zstd_frame(b"foo first\n", &["--check"])?;
         multi.extend_from_slice(&ZSTD_SKIPPABLE_FRAME);
