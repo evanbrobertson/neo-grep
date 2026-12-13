@@ -1,18 +1,26 @@
 //! Running external commands with inherited output.
 
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Runs `program args` in `directory` and fails on a non-zero exit.
+///
+/// The command's stdin is a pipe that is already closed, as on a CI runner, so a test that
+/// forgets to set its child's stdin fails here as it would on CI rather than only there.
 pub fn run_command(directory: &Path, program: &str, args: &[&str]) -> Result<(), String> {
     assert!(!program.is_empty());
     let rendered = format!("{program} {}", args.join(" "));
     println!("+ {rendered}");
-    let status = Command::new(program)
+    let mut child = Command::new(program)
         .args(args)
         .current_dir(directory)
-        .status()
+        .stdin(Stdio::piped())
+        .spawn()
         .map_err(|error| format!("cannot run `{rendered}`: {error}"))?;
+    drop(child.stdin.take());
+    let status = child
+        .wait()
+        .map_err(|error| format!("cannot wait for `{rendered}`: {error}"))?;
     if status.success() {
         Ok(())
     } else {

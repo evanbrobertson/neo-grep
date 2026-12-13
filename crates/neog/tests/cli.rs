@@ -41,7 +41,10 @@ impl Tree {
             .current_dir(&self.0)
             .env_remove("RIPGREP_CONFIG_PATH")
             .env_remove("RIPGREP_THREADS")
-            .args(args);
+            .args(args)
+            // A readable stdin makes a search with no path read stdin instead of the tree, and
+            // CI runners give the test process one.
+            .stdin(Stdio::null());
         command
     }
 
