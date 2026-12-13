@@ -1,8 +1,10 @@
 //! The text of `-h`, `--help`, and `--version`.
 
-pub const SHORT: &str = "\
-neog 0.0.0 (rg 16.0.0 compatible)
-
+pub const SHORT: &str = concat!(
+    "neog ",
+    env!("CARGO_PKG_VERSION"),
+    " (rg 16.0.0 compatible)\n",
+    "
 USAGE:
     neog [OPTIONS] PATTERN [PATH ...]
     neog [OPTIONS] -e PATTERN ... [PATH ...]
@@ -12,11 +14,14 @@ USAGE:
     command | neog [OPTIONS] PATTERN
 
 Use --help for the full list of options.
-";
+"
+);
 
-pub const LONG: &str = "\
-neog 0.0.0 (rg 16.0.0 compatible)
-
+pub const LONG: &str = concat!(
+    "neog ",
+    env!("CARGO_PKG_VERSION"),
+    " (rg 16.0.0 compatible)\n",
+    "
 neog recursively searches the current directory for lines matching a regex pattern. It takes
 the same flags as ripgrep 16.0.0 and behaves like it: it respects gitignore rules and skips
 hidden files and binary files by default.
@@ -71,10 +76,16 @@ OUTPUT OPTIONS:
 
 EXIT STATUS:
     0 when a match was found, 1 when none was, and 2 on an error.
-";
+"
+);
 
 pub fn version() -> String {
-    "neog 0.0.0 (rg 16.0.0 compatible)\n\nfeatures:-pcre2\n".to_owned()
+    concat!(
+        "neog ",
+        env!("CARGO_PKG_VERSION"),
+        " (rg 16.0.0 compatible)\n\nfeatures:-pcre2\n"
+    )
+    .to_owned()
 }
 
 pub const PCRE2_UNAVAILABLE: &str = "PCRE2 is not available in this build of neog.\n";
@@ -87,13 +98,17 @@ mod tests {
     fn help_fits_in_a_terminal() {
         for text in [SHORT, LONG] {
             assert!(text.lines().all(|line| line.len() <= 100));
-            assert!(text.starts_with("neog 0.0.0"));
+            assert!(text.starts_with(&format!("neog {} ", env!("CARGO_PKG_VERSION"))));
         }
     }
 
     #[test]
     fn version_names_the_rg_release() {
-        assert!(version().starts_with("neog 0.0.0 (rg 16.0.0 compatible)\n"));
+        let first = format!(
+            "neog {} (rg 16.0.0 compatible)\n",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert!(version().starts_with(&first));
         assert!(PCRE2_UNAVAILABLE.ends_with('\n'));
     }
 }

@@ -200,11 +200,11 @@ fn help_and_version_exit_0() {
     let tree = sample();
     let version = tree.run(&["--version"]);
     assert_eq!(version.code, 0);
-    assert!(
-        version
-            .out()
-            .starts_with("neog 0.0.0 (rg 16.0.0 compatible)\n")
+    let first = format!(
+        "neog {} (rg 16.0.0 compatible)\n",
+        env!("CARGO_PKG_VERSION")
     );
+    assert!(version.out().starts_with(&first));
     for flag in ["-h", "--help"] {
         let run = tree.run(&[flag]);
         assert_eq!(run.code, 0);
