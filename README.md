@@ -36,7 +36,7 @@ Peak RSS is the `wait4` `ru_maxrss` of the tool's own process; tools that decomp
 | `crates-65k --sort path` (parallel) | 670.6 ms | 233.7 ms (2.87×) | 216.8 ms (3.09×) | 218.2 ms (3.07×) | **22.0** / 31.8 / 30.0 MiB |
 | `crates-65k 'fn '` (128 MB out) | 135.6 ms | 108.0 ms (1.26×) | 107.5 ms (1.26×) | **104.2 ms (1.30×)** | 42.6 / **29.8** / 29.9 MiB |
 | `-z` over 40 `.gz` files in 10 dirs | 11.14 ms | 8.99 ms (1.24×) | 6.34 ms (1.76×) | 6.39 ms (1.74×) | **7.7** / 10.5 / 10.2 MiB |
-| `rg 16.0.0` oracle parity | ref | 1,005 / 1,373 (73.2%) | **1,373 / 1,373 (100%)** | **1,373 / 1,373 (100%)** | — |
+| `rg 16.0.0` oracle parity | ref | 1,005 / 1,379 (72.9%) | **1,379 / 1,379 (100%)** | **1,379 / 1,379 (100%)** | — |
 
 The same code on `cargo xtask bench` (the built-in 41-case suite, 7 runs) puts the case totals at 1,606 ms for `rg`, 413 ms for `neog` (3.89×) and 374 ms for `neog-pgo` (4.30×), and every case is faster than `rg` on both.
 

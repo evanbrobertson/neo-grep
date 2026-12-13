@@ -1491,22 +1491,22 @@
   ],
   "parityMatrix": {
     "oracle": {
-      "total": 1373,
+      "total": 1379,
       "neog": {
-        "strictPass": 1373,
+        "strictPass": 1379,
         "strictPct": 100,
-        "funcPass": 1373,
+        "funcPass": 1379,
         "funcPct": 100,
         "stderrOnlyDiffs": 0,
         "funcDiffs": 0
       },
       "bgrep": {
         "strictPass": 1005,
-        "strictPct": 73.2,
+        "strictPct": 72.9,
         "funcPass": 1113,
-        "funcPct": 81.1,
+        "funcPct": 80.7,
         "stderrOnlyDiffs": 108,
-        "funcDiffs": 260
+        "funcDiffs": 266
       }
     },
     "rows": [
@@ -1518,11 +1518,11 @@
         },
         "neog": {
           "status": "yes",
-          "text": "1,373 / 1,373 (100.0%)"
+          "text": "1,379 / 1,379 (100.0%)"
         },
         "bgrep": {
           "status": "partial",
-          "text": "1,005 / 1,373 (73.2%)"
+          "text": "1,005 / 1,379 (72.9%)"
         }
       },
       {
@@ -1533,11 +1533,11 @@
         },
         "neog": {
           "status": "yes",
-          "text": "1,373 / 1,373 (100.0%)"
+          "text": "1,379 / 1,379 (100.0%)"
         },
         "bgrep": {
           "status": "partial",
-          "text": "1,113 / 1,373 (81.1%)"
+          "text": "1,113 / 1,379 (80.7%)"
         }
       },
       {
@@ -1582,7 +1582,7 @@
         },
         "bgrep": {
           "status": "no",
-          "text": "No (13 oracle diffs)"
+          "text": "No (19 oracle diffs)"
         }
       },
       {
