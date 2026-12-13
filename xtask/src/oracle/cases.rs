@@ -9,6 +9,7 @@ mod output;
 mod parallel_cases;
 mod patterns;
 mod regressions;
+mod split;
 
 use crate::oracle::parallel::Shape;
 
@@ -213,6 +214,7 @@ pub fn all() -> Vec<Case> {
     cases.extend(errors::cases());
     cases.extend(parallel_cases::cases());
     cases.extend(regressions::cases());
+    cases.extend(split::cases());
     cases.extend(fuzz::cases());
     assert!(!cases.is_empty());
     cases

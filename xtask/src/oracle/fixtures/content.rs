@@ -76,6 +76,38 @@ pub fn words_text() -> Vec<u8> {
     lines.concat()
 }
 
+/// `enc/wordinv.txt` and `enc/wordinv1.txt`: a word with a byte that is not UTF-8 right before
+/// or after it, on lines that follow other lines. `rg` decides a word boundary from the line
+/// alone, so a line that starts with such a byte never starts a word. `first` puts that
+/// line first in the file.
+pub fn invalid_word_text(first: bool) -> Vec<u8> {
+    let lines: [&[u8]; 16] = [
+        b"data\n",
+        b"\x80data\n",
+        b"data\x80\n",
+        b"x\n",
+        b"\xc3data\n",
+        b"data\xc3\n",
+        b"\xffdata\n",
+        b"data\xff\n",
+        b"y \x80data\n",
+        b"\x80\x80data\n",
+        b"\x80\x80\x80\x80data\n",
+        b"\xe2\x80data data\n",
+        b"\x80\xc3data\n",
+        b"ok data ok\n",
+        b"\x80\n\xc3\n",
+        b"\x80data",
+    ];
+    let mut text = lines.concat();
+    if first {
+        let mut start = lines[1].to_vec();
+        start.extend_from_slice(&text);
+        text = start;
+    }
+    text
+}
+
 /// `enc/fold.txt`: the two non-ASCII case folds of ASCII letters.
 pub fn wide_text() -> Vec<u8> {
     let lines = [
@@ -164,6 +196,81 @@ pub fn fuzz_file(index: usize) -> Vec<u8> {
         bytes.insert(at, 0);
     }
     bytes
+}
+
+/// Where the lines of `split_text` end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitEndings {
+    Lf,
+    /// `\r\n` on two lines in three, `\n` on the rest.
+    Mixed,
+}
+
+/// A file of 3 MiB and a few lines, big enough that `neog` searches it in chunks on several
+/// threads. Words, a counter on every line, `needle_N` on one line in five, and no terminator
+/// after the last line. Equal arguments give equal bytes.
+pub fn split_text(endings: SplitEndings) -> Vec<u8> {
+    const WORDS: [&str; 9] = [
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "error",
+        "data",
+        "timeout",
+        "caf\u{e9}",
+        "x",
+    ];
+    let mut rng = Rng::new(0x5B11_7000);
+    let mut text = Vec::with_capacity(3 * 1024 * 1024 + 256);
+    let mut line = 0_usize;
+    while text.len() < 3 * 1024 * 1024 {
+        for _ in 0..rng.below(9) {
+            text.extend_from_slice(rng.pick(&WORDS).as_bytes());
+            text.push(b' ');
+        }
+        if rng.chance(20) {
+            text.extend_from_slice(format!("needle_{}", rng.below(1000)).as_bytes());
+        }
+        text.extend_from_slice(format!(" {line}").as_bytes());
+        let crlf = endings == SplitEndings::Mixed && !line.is_multiple_of(3);
+        text.extend_from_slice(if crlf { b"\r\n" } else { b"\n" });
+        line += 1;
+    }
+    text.extend_from_slice(b"the last line has needle_7 and no terminator");
+    text
+}
+
+/// Where `long_line_text` puts its NUL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NulAt {
+    Middle,
+    NearEnd,
+}
+
+/// About 3 MiB of lines of 100 KB to 700 KB, `needle` in most of them, and one NUL. `rg`'s line
+/// buffer grows to hold such a line and keeps its size, so it reads the NUL with many lines
+/// at once, and fewer lines come before the binary message than with the 64 KiB windows.
+pub fn long_line_text(nul: NulAt) -> Vec<u8> {
+    let mut rng = Rng::new(0x10C0_0000);
+    let mut text = Vec::with_capacity(3 * 1024 * 1024 + 700 * 1024);
+    while text.len() < 3 * 1024 * 1024 {
+        let length = 100 * 1024 + rng.below(600 * 1024);
+        let filler = *rng.pick(b"qwe");
+        let at = text.len();
+        text.resize(at + length, filler);
+        if rng.chance(80) {
+            let place = at + rng.below(length - 8);
+            text[place..place + 6].copy_from_slice(b"needle");
+        }
+        text.push(b'\n');
+    }
+    let nul_at = match nul {
+        NulAt::Middle => text.len() / 2,
+        NulAt::NearEnd => text.len() - 100,
+    };
+    text[nul_at] = 0;
+    text
 }
 
 /// A deterministic file for the parallel tree: `lines` lines, `foo` on the even ones.

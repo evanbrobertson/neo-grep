@@ -87,6 +87,10 @@ pub(crate) struct State {
 
 const _: () = assert!(size_of::<State>() <= 128);
 
+/// Bytes of unread data in which a line terminator shows that the data is lines, not one long
+/// run, so a NUL in it is found when its window is cut.
+const LINE_HEAD_BYTES: usize = 4096;
+
 /// A scan-buffer index as the `u32` the state keeps.
 pub(crate) fn buffer_index(index: usize) -> u32 {
     match u32::try_from(index) {
@@ -162,6 +166,8 @@ pub(crate) struct Core<'a, E, P, O, const COUNT_LINES: bool> {
     pub joins_blocks: bool,
     /// What the chunk search needs beyond the engine, unset for a worker's own loops.
     pub split_env: Option<SplitEnv<'a>>,
+    /// The start of the window being searched and the end of what `rg` has read for it.
+    pub read_range: (usize, usize),
 }
 
 impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E, P, O, C> {
@@ -199,6 +205,7 @@ impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core
             counts_empty_end,
             joins_blocks,
             split_env: None,
+            read_range: (0, 0),
         }
     }
 
@@ -207,6 +214,7 @@ impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core
         if self.try_split(feed)? {
             return Ok(());
         }
+        feed.watch_nul(self.st.binary_mode != BinaryMode::Text);
         loop {
             if self.st.stop {
                 return Ok(());
@@ -222,7 +230,12 @@ impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core
                     }
                     feed.consumed = end;
                 }
-                Window::NeedMore => self.refill(feed)?,
+                Window::NeedMore => {
+                    if self.quits_on_pending_nul(feed) {
+                        return Ok(());
+                    }
+                    self.refill(feed)?;
+                }
             }
         }
     }
@@ -242,6 +255,33 @@ impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core
         }
         feed.decline_split();
         Ok(false)
+    }
+
+    /// Under `Quit`, ends the search when the part of a line read so far holds a NUL. `rg`
+    /// looks for NUL in every read, so a file of binary data without a line terminator stops
+    /// at its first read, where waiting for the line to end would read all of the file.
+    fn quits_on_pending_nul(&mut self, feed: &Feed<'_, '_>) -> bool {
+        if self.st.binary_mode != BinaryMode::Quit
+            || feed.filled == feed.consumed
+            || feed.first_fill_pending()
+        {
+            return false;
+        }
+        // Lines of text are sniffed whole when their window is cut, so look only where a line
+        // goes on past the first few KiB.
+        let pending = &feed.buf[feed.consumed..feed.filled];
+        let head = &pending[..pending.len().min(LINE_HEAD_BYTES)];
+        if memchr::memchr(self.plan.line_term, head).is_some() {
+            return false;
+        }
+        let Some(found) = self.find_nul(feed.buf, feed.consumed, feed.filled) else {
+            // The next look starts after these bytes.
+            self.st.clean = (buffer_index(feed.consumed), buffer_index(feed.filled));
+            return false;
+        };
+        self.st.binary_offset.set(self.st.abs_base + found as u64);
+        self.st.stop = true;
+        true
     }
 
     fn refill(&mut self, feed: &mut Feed<'_, '_>) -> Result<(), SearchError> {
@@ -275,6 +315,7 @@ impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core
         assert!(start < end && end <= sniff_end && sniff_end <= buf.len());
         self.st.window_end_abs = self.st.abs_base + self.read_end(buf, start, end) as u64;
         self.st.window_start_abs = self.st.abs_base + start as u64;
+        self.read_range = (start, sniff_end);
         if self.sniff(buf, start, sniff_end) {
             return Ok(());
         }

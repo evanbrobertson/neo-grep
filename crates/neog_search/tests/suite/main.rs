@@ -10,6 +10,8 @@ mod fastpaths;
 #[cfg(test)]
 mod prefetch;
 #[cfg(test)]
+mod printer;
+#[cfg(test)]
 mod split;
 #[cfg(test)]
 mod support;

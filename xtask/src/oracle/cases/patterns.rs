@@ -239,10 +239,40 @@ fn stdin_patterns() -> Vec<Case> {
     ]
 }
 
+/// `-w` on lines that hold a byte that is not UTF-8 right before or after the word, for each
+/// way an engine finds a match: a literal, a line prefilter, and no literal at all.
+fn word_after_invalid() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for file in ["enc/wordinv.txt", "enc/wordinv1.txt"] {
+        for pattern in ["data", "d.ta", "da\\w+", "\\w+", "(data|ok)", "\\bdata"] {
+            for flags in [
+                &["-w", "-n"][..],
+                &["-w", "-c"],
+                &["-w", "-o"],
+                &["-w", "--json"],
+                &["-w", "-v", "-n"],
+                &["-w", "-r", "[$0]"],
+            ] {
+                let mut args = flags.to_vec();
+                args.extend([pattern, file]);
+                cases.push(Case::new("wordinv", &args));
+            }
+        }
+        cases.push(Case::new("wordinv", &["-w", "-i", "-n", "data", file]));
+        cases.push(Case::new("wordinv", &["-w", "-l", "data", file]));
+        cases.push(Case::new(
+            "wordinv",
+            &["-w", "--no-unicode", "-n", "data", file],
+        ));
+    }
+    cases
+}
+
 pub fn cases() -> Vec<Case> {
     let mut cases = fixed_and_case();
     cases.extend(boundaries());
     cases.extend(word_literals());
+    cases.extend(word_after_invalid());
     cases.extend(syntax());
     cases.extend(multiline());
     cases.extend(replacements());

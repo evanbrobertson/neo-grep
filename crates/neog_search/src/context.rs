@@ -143,8 +143,31 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
             1
         };
         self.stats.record_matched_line(counted);
-        self.stop_at(end);
+        let read_to = self.read_to_after(buf, end);
+        self.stop_at(read_to);
         true
+    }
+
+    /// How far `rg` has read when the search stops at the line that ends at `end`. Under `-v`
+    /// it takes the run of lines that do not match as one step, so it has read to the end of
+    /// the next line that matches, or to the end of its buffer when none does.
+    fn read_to_after(&mut self, buf: &[u8], end: usize) -> usize {
+        let plan = self.plan;
+        // A pattern with `\A` or `\z` takes `rg`'s slow loop, which goes on line by line.
+        if !plan.invert() || plan.text_anchors() || plan.passthru() || plan.searches_regions() {
+            return end;
+        }
+        // `rg` searches the lines of its buffer, which ends at the last terminator it read,
+        // and that can be a NUL it turned into one.
+        let (from, read_end) = self.read_range;
+        let buffer_end = memchr::memrchr(plan.line_term, &buf[from..read_end])
+            .map_or(end, |last| (from + last + 1).max(end));
+        let rest = &buf[end..buffer_end];
+        self.engine.begin_window(rest, self.scratch);
+        match self.engine.find_line_hit(rest, 0, self.scratch) {
+            Some(hit) => line_end_after(buf, end + hit.start, buffer_end, plan.line_term),
+            None => buffer_end,
+        }
     }
 
     /// Under `--binary`, a printer that wants to stop refuses its first context line once NUL

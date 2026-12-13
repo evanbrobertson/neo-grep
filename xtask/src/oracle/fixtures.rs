@@ -10,9 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub mod content;
 
 use content::{
-    FUZZ_FILES, LONG_LINE_BYTES, MANY_LINES, ZIP_NUL_OFFSETS, ZSTD_DICTIONARY_FRAME,
-    ZSTD_SKIPPABLE_FRAME, fuzz_file, noisy_foo_lines, nul_file, parallel_file, utf8_text,
-    utf16_text, wide_text, words_text, zip_nul_file,
+    FUZZ_FILES, LONG_LINE_BYTES, MANY_LINES, NulAt, SplitEndings, ZIP_NUL_OFFSETS,
+    ZSTD_DICTIONARY_FRAME, ZSTD_SKIPPABLE_FRAME, fuzz_file, invalid_word_text, long_line_text,
+    noisy_foo_lines, nul_file, parallel_file, split_text, utf8_text, utf16_text, wide_text,
+    words_text, zip_nul_file,
 };
 
 /// Files that are made unreadable (mode 000) and the directory that is made untraversable.
@@ -191,6 +192,8 @@ impl Fixture {
         self.put("enc/latin1.txt", b"caf\xe9 foo\nna\xefve foo\nplain foo\n")?;
         self.put("enc/fold.txt", &wide_text())?;
         self.put("enc/words.txt", &words_text())?;
+        self.put("enc/wordinv.txt", &invalid_word_text(false))?;
+        self.put("enc/wordinv1.txt", &invalid_word_text(true))?;
         self.put(
             "enc/crlf.txt",
             b"foo one\r\nfoo two\nbar three\r\nfoo four\r\n\r\nend\n",
@@ -223,7 +226,41 @@ impl Fixture {
         ] {
             self.put(&format!("nul/{name}.dat"), &nul_file(offset))?;
         }
-        self.put("nul/only.dat", b"binary\0foo\nfoo again\n")
+        self.put("nul/only.dat", b"binary\0foo\nfoo again\n")?;
+        // Binary data with no line terminator for hundreds of KiB, so the search must decide
+        // from a partial line.
+        self.put("nulnt/zeros.dat", &vec![0; 700 * 1024])?;
+        self.put("longnul/mid.txt", &long_line_text(NulAt::Middle))?;
+        self.put("longnul/end.txt", &long_line_text(NulAt::NearEnd))?;
+        // Short files whose NUL turns into a line end in the middle of lines that `-v` shows.
+        self.put(
+            "invnul/needles.txt",
+            &[
+                b"needle a\n".repeat(10),
+                b"nee\0dle\n".to_vec(),
+                b"needle b\n".repeat(10),
+            ]
+            .concat(),
+        )?;
+        self.put(
+            "invnul/plain.txt",
+            &[
+                b"x a\n".repeat(10),
+                b"xx\0xx\n".to_vec(),
+                b"x b\n".repeat(10),
+            ]
+            .concat(),
+        )?;
+        self.put("invnul/tail.txt", b"foo\nbar\nba\0z")?;
+        self.put("invnul/first.txt", b"x\0x\nfoo\nbar\n")?;
+        let mut text = b"foo".to_vec();
+        text.resize(300 * 1024, b'x');
+        text.extend_from_slice(b"\0foo after");
+        self.put("nulnt/text_nul.dat", &text)?;
+        let mut lines = b"foo first\n".to_vec();
+        lines.resize(lines.len() + 300 * 1024, b'x');
+        lines.extend_from_slice(b"\0foo after\n");
+        self.put("nulnt/line_nul.dat", &lines)
     }
 
     fn build_ignore_trees(&self) -> Result<(), String> {
@@ -301,6 +338,8 @@ impl Fixture {
         ]
         .concat();
         self.put("long/single.txt", &line)?;
+        self.put("big/lf.txt", &split_text(SplitEndings::Lf))?;
+        self.put("big/mixed.txt", &split_text(SplitEndings::Mixed))?;
         let big = [
             b"first line\n".to_vec(),
             vec![b'x'; 70_000],

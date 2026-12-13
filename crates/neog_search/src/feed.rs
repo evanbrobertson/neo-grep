@@ -98,6 +98,12 @@ pub(crate) struct Feed<'a, 'r> {
     grow_limit_bytes: usize,
     eof: bool,
     wait_full: bool,
+    /// How many bytes `rg`'s line buffer can hold. It reads that much past the last line it
+    /// handed out, and triples when a line fills it, and it never shrinks.
+    read_bytes: usize,
+    /// A NUL ends what `rg` reads at a time as a line terminator does, because `rg` either
+    /// converts it to one or stops there.
+    nul_ends_read: bool,
     started: bool,
     first_window: bool,
     /// The input still owes the short first fill `rg` sees: its first full read ends at
@@ -181,6 +187,8 @@ impl<'a, 'r> Feed<'a, 'r> {
             grow_limit_bytes: MAX_LINE_BYTES,
             eof: false,
             wait_full,
+            read_bytes: BINARY_SNIFF_WINDOW_BYTES,
+            nul_ends_read: false,
             started: false,
             first_window: true,
             short_first_fill,
@@ -463,39 +471,62 @@ impl<'a, 'r> Feed<'a, 'r> {
         if self.filled < FIRST_READ_BYTES {
             return None;
         }
-        let end = memrchr(term, &self.buf[..FIRST_READ_BYTES])? + 1;
+        let first = &self.buf[..FIRST_READ_BYTES];
+        let last_term = memrchr(term, first);
+        let last_nul = if self.nul_ends_read {
+            memrchr(0, first)
+        } else {
+            None
+        };
+        let end = last_term.max(last_nul)? + 1;
         Some(Window::Ready(0, end, FIRST_READ_BYTES))
+    }
+
+    /// True while the short first read `rg` makes of this input has not been searched, so the
+    /// bytes the buffer holds beyond it are not yet read as far as `rg` is concerned.
+    pub fn first_fill_pending(&self) -> bool {
+        self.short_first_fill
+    }
+
+    /// Tells the feed that the file is searched for NUL, so a NUL ends a read of `rg` as a
+    /// line terminator does.
+    pub fn watch_nul(&mut self, on: bool) {
+        self.nul_ends_read = on;
     }
 
     /// Decides which window the buffer can hand out next.
     pub fn window(&mut self, term: u8) -> Window {
-        let window = self.next_window(term);
+        let (window, read_bytes) = self.next_window(term);
         if let Window::Ready(_, _, sniff_end) = window {
             self.first_window = false;
             self.short_first_fill &= sniff_end < self.first_fill_bytes;
+            self.read_bytes = read_bytes;
         }
         window
     }
 
-    fn next_window(&self, term: u8) -> Window {
+    /// The window and the size of `rg`'s line buffer once it is cut.
+    fn next_window(&self, term: u8) -> (Window, usize) {
         let avail = self.filled - self.consumed;
         assert!(self.consumed <= self.filled && self.filled <= self.buf.len());
         if self.first_window {
             if let Some(window) = self.leading_window(term) {
-                return window;
+                return (window, self.read_bytes);
             }
         }
         if avail == 0 {
-            return if self.eof {
+            let window = if self.eof {
                 Window::Done
             } else {
                 Window::NeedMore
             };
+            return (window, self.read_bytes);
         }
-        if self.wait_full && !self.eof && avail < BINARY_SNIFF_WINDOW_BYTES {
-            return Window::NeedMore;
+        let mut read_bytes = self.read_bytes;
+        let mut candidate = self.consumed + avail.min(read_bytes);
+        if self.wait_full && !self.eof && avail < read_bytes {
+            return (Window::NeedMore, read_bytes);
         }
-        let mut candidate = self.consumed + avail.min(BINARY_SNIFF_WINDOW_BYTES);
         if self.short_first_fill && self.filled > self.first_fill_bytes {
             assert!(self.abs_base == 0 && self.consumed < self.first_fill_bytes);
             let first_fill = self.first_fill_bytes;
@@ -505,6 +536,32 @@ impl<'a, 'r> Feed<'a, 'r> {
                 candidate = candidate.min(first_fill);
             }
         }
+        // A line that fills `rg`'s buffer makes it read on into a buffer three times as big.
+        // The bytes of one read are sniffed together, and the buffer stays that big.
+        while self.wait_full && !self.ends_in_read(term, self.consumed, candidate) {
+            let bigger = read_bytes.saturating_mul(3).min(self.grow_limit_bytes);
+            if candidate == self.filled && self.eof || bigger == read_bytes {
+                break;
+            }
+            if !self.eof && self.filled < self.consumed + bigger {
+                return (Window::NeedMore, read_bytes);
+            }
+            read_bytes = bigger;
+            candidate = self.filled.min(self.consumed + read_bytes);
+        }
+        (self.cut_window(term, candidate), read_bytes)
+    }
+
+    /// True when the bytes `rg` read in `[from, to)` hold a line terminator, or a NUL that it
+    /// turns into one or stops at.
+    fn ends_in_read(&self, term: u8, from: usize, to: usize) -> bool {
+        let read = &self.buf[from..to];
+        memchr(term, read).is_some() || (self.nul_ends_read && memchr(0, read).is_some())
+    }
+
+    /// The window that ends at the last terminator before `candidate`, or at the first one
+    /// after it.
+    fn cut_window(&self, term: u8, candidate: usize) -> Window {
         if candidate == self.filled && self.eof {
             return Window::Ready(self.consumed, self.filled, self.filled);
         }
@@ -1063,5 +1120,64 @@ mod tests {
         assert_eq!(feed.window(b'\n'), Window::NeedMore);
         feed.read_more().unwrap();
         assert_eq!(feed.window(b'\n'), Window::Ready(101, 108, 108));
+    }
+
+    #[test]
+    fn a_line_longer_than_the_read_makes_every_later_read_bigger() {
+        // `rg` reads 64 KiB, and a line that fills that makes its buffer three times as big
+        // and read on. The buffer keeps that size, so later windows are as big.
+        let path = std::env::temp_dir().join(format!("neog-feed-grow-{}", std::process::id()));
+        let mut data = vec![b'a'; 150_000];
+        data.push(b'\n');
+        data.extend_from_slice(&vec![b'b'; 100][..99]);
+        data.push(b'\n');
+        data.extend(std::iter::repeat_n(b'c', 400_000));
+        data.push(b'\n');
+        std::fs::write(&path, &data).unwrap();
+        let (mut scan, mut stage) = buffers();
+        let file = std::fs::File::open(&path).unwrap();
+        let mut feed = Feed::new(
+            (&mut scan, &mut stage),
+            Source::File(file),
+            EncodingPlan::Raw,
+            None,
+        );
+        let window = |feed: &mut Feed<'_, '_>| loop {
+            match feed.window(b'\n') {
+                Window::NeedMore => feed.read_more().unwrap(),
+                other => break other,
+            }
+        };
+        // The first read is 64 KiB with no terminator, so the buffer grows to 192 KiB.
+        assert_eq!(window(&mut feed), Window::Ready(0, 150_101, 196_608));
+        feed.consumed = 150_101;
+        // The last line is 400,000 bytes: the buffer grows to 576 KiB, and keeps that size.
+        assert_eq!(window(&mut feed), Window::Ready(150_101, 550_102, 550_102));
+        assert_eq!(feed.read_bytes, 589_824);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_nul_in_a_read_ends_it_like_a_terminator_when_it_is_watched() {
+        let path = std::env::temp_dir().join(format!("neog-feed-nul-{}", std::process::id()));
+        let mut data = vec![b'a'; 100_000];
+        data[30_000] = 0;
+        data.push(b'\n');
+        data.extend_from_slice(b"tail\n");
+        std::fs::write(&path, &data).unwrap();
+        for (watching, read_bytes) in [(false, 196_608), (true, 65_536)] {
+            let (mut scan, mut stage) = buffers();
+            let file = std::fs::File::open(&path).unwrap();
+            let source = Source::File(file);
+            let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
+            feed.watch_nul(watching);
+            while feed.window(b'\n') == Window::NeedMore {
+                feed.read_more().unwrap();
+            }
+            // Without the watch, the first 64 KiB holds no terminator, so `rg` reads on. With
+            // it, the NUL in them ends the read, and the buffer keeps its size.
+            assert_eq!(feed.read_bytes, read_bytes, "watching: {watching}");
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 }

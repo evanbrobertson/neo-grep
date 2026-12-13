@@ -15,3 +15,7 @@ memchr.workspace = true
 bytecount.workspace = true
 encoding_rs.workspace = true
 rustix.workspace = true
+
+[dev-dependencies]
+neog_flags.workspace = true
+neog_printer.workspace = true

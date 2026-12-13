@@ -65,6 +65,11 @@ const PROBE_COSTLY_NANOS: u128 = 32_000;
 /// Most threads that split one file, so the chunks in flight stay a few MiB.
 const MAX_THREADS: usize = 8;
 
+/// Threads that search a file whose output the workers could not format themselves. Each one
+/// holds the lines of a chunk it recorded, and the searching thread replaying them is the
+/// slow side.
+const REPLAY_THREADS: usize = 2;
+
 /// The chunks and pieces being passed from the workers to the searching thread.
 struct Queue {
     /// The next chunk a worker may take.
@@ -230,7 +235,8 @@ enum Phase {
     Finished,
     /// The sequential loop must search the file.
     Decline,
-    /// The held output is full and chunks remain.
+    /// The held output is full, or a worker's own formatting of a chunk was too large, and
+    /// chunks remain.
     Overflow,
 }
 
@@ -287,12 +293,21 @@ struct Take {
     watch: Watch,
     stage: Option<ChunkStager>,
     pass: Pass,
+    /// A chunk was too large to format in the worker, so the rest is recorded and replayed.
+    replay: bool,
 }
 
 /// Bytes of output held for a file whose NUL check is not done. A search whose output stays
 /// under it reads the file once. A smaller limit keeps less in memory and sends more files to
-/// the second read of the rest.
+/// the second read of the rest. The check comes after a chunk is kept, and a chunk keeps at
+/// most `MAX_PIECE_OUTPUT_BYTES`, so the stager holds less than the sum of the two.
 const MAX_STAGED_BYTES: usize = 8 * 1024 * 1024;
+
+/// The stager holds this many times the estimated output, at least `MIN_STAGED_BYTES`.
+const STAGED_MARGIN: u64 = 4;
+
+/// The least the stager is allowed to hold, so a file with little output stages all of it.
+const MIN_STAGED_BYTES: usize = 1024 * 1024;
 
 /// True when some byte of `file` from chunk `first` on holds a NUL. Several threads read the
 /// chunk-sized ranges.
@@ -414,16 +429,24 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         self.looks_costly(first)
     }
 
-    /// True when the output of the whole file is not expected to pass what the stager holds,
-    /// judging by the matching lines of the first bytes. Without the probe the answer is yes, and
-    /// a file that proves it wrong is handled when the stager fills.
-    fn fits_the_stager(&mut self, first: &[u8], len: u64, per_line: u64) -> bool {
+    /// How many bytes the stager may hold, or `None` when the output of the whole file is not
+    /// expected to fit `MAX_STAGED_BYTES`, judging by the matching lines of the first bytes.
+    /// The limit is a few times the estimate, so a file that is denser than its first bytes
+    /// look fills the stager early and takes the second pass, instead of holding the most.
+    /// Without the probe the limit is the most, and a file that proves it wrong is handled
+    /// when the stager fills.
+    fn staged_limit(&mut self, first: &[u8], len: u64, per_line: u64) -> Option<usize> {
         if !self.plan.split_probe() {
-            return true;
+            return Some(MAX_STAGED_BYTES);
         }
         let sampled = self.sample_output(first);
         let inverted = self.mode == Mode::InvertBulk;
-        sampled.output_estimate(len, per_line, inverted) <= MAX_STAGED_BYTES as u64
+        let estimate = sampled.output_estimate(len, per_line, inverted);
+        if estimate > MAX_STAGED_BYTES as u64 {
+            return None;
+        }
+        let margin = usize::try_from(estimate.saturating_mul(STAGED_MARGIN)).unwrap_or(usize::MAX);
+        Some(margin.clamp(MIN_STAGED_BYTES, MAX_STAGED_BYTES))
     }
 
     /// Finds the matching lines of the whole lines in `first`, and what they are worth.
@@ -472,7 +495,12 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         // Output that comes as bytes can be held back until the file is clean. Output the
         // printer formats from recorded lines cannot: it would keep every chunk.
         let bytes_out = direct.is_some() || self.mode == Mode::InvertBulk;
-        let fits = prints && bytes_out && self.fits_the_stager(feed.first_bytes(), len, per_line);
+        let limit = if prints && bytes_out {
+            self.staged_limit(feed.first_bytes(), len, per_line)
+        } else {
+            None
+        };
+        let fits = limit.is_some();
         if !fits {
             // Written by the workers, a file's lines pass through two more copies than the
             // printer's own. That pays only when the output is small.
@@ -503,8 +531,9 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
                 nul: !text && !prescan,
                 first_match: self.quit_on_first,
             },
-            stage: hold.then(|| ChunkStager::new(MAX_STAGED_BYTES)),
+            stage: limit.filter(|_| hold).map(ChunkStager::new),
             pass: Pass::default(),
+            replay: false,
         };
         match self.search_chunks(&job, threads, take)? {
             Verdict::Done => {
@@ -534,15 +563,27 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         mut take: Take,
     ) -> Result<Verdict, SearchError> {
         let mut phase = self.run_pass(job, threads, &mut take)?;
-        if phase == Phase::Overflow {
-            let first = take.pass.next;
-            if rest_has_nul(job.file, job.len, first, threads)? {
-                return Ok(Verdict::Declined);
+        // A pass that ends in an overflow is followed by one that streams, and by one that
+        // replays when a chunk was too large to format. Nothing else ends in an overflow.
+        for _ in 0..2 {
+            if phase != Phase::Overflow {
+                break;
             }
-            self.report_held(&mut take)?;
-            take.watch.nul = false;
-            phase = self.run_pass(&job.streaming(), threads, &mut take)?;
+            if take.stage.is_some() {
+                if rest_has_nul(job.file, job.len, take.pass.next, threads)? {
+                    return Ok(Verdict::Declined);
+                }
+                self.report_held(&mut take)?;
+                take.watch.nul = false;
+            }
+            phase = if take.replay {
+                let replayed = job.replayed();
+                self.run_pass(&replayed, threads.min(REPLAY_THREADS), &mut take)?
+            } else {
+                self.run_pass(&job.streaming(), threads, &mut take)?
+            };
         }
+        assert_ne!(phase, Phase::Overflow);
         if phase != Phase::Finished {
             return Ok(Verdict::Declined);
         }
@@ -584,6 +625,11 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
             };
             if let Some(phase) = Self::screen(&mut piece, take)? {
                 return Ok(phase);
+            }
+            if piece.overflow {
+                // Nothing of this chunk was taken: the next pass searches it again.
+                take.replay = true;
+                return Ok(Phase::Overflow);
             }
             let lines_before = take.pass.lines;
             take.pass.add(&piece);
