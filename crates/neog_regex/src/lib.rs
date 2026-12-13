@@ -8,8 +8,11 @@
 //! case reads the pattern's literals, a line-oriented pattern may not match the line
 //! terminator, `\A` and `\z` become line anchors, and `-w` and `-x` wrap the HIR.
 //!
-//! Selection order, first exact fit wins: one literal (`memmem`), one ASCII literal ignoring
-//! case, a literal set (Aho-Corasick), a fixed-length run of byte classes
+//! Selection order, first exact fit wins: a set of literals ignoring ASCII case, found by
+//! the Teddy search of `neog_sys` (the pattern is an alternation of words, such as
+//! `timeout|refused|reset` or `connection (lost|closed)` under `-i`, and no literal is
+//! shorter than three bytes), one literal (`memmem`), one ASCII literal ignoring case, a
+//! literal set (Aho-Corasick), a fixed-length run of byte classes
 //! (`ShortBitapEngine`), a bounded pattern whose start state jumps to a rare byte
 //! (`FlatTableDfaEngine`), and `regex-automata` for everything else. `compile_forced` builds
 //! any custom engine on request, with `BoundedThompsonNfaEngine`, which only the DFA's

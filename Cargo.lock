@@ -573,6 +573,7 @@ dependencies = [
  "aho-corasick",
  "memchr",
  "neog_common",
+ "neog_sys",
  "pulp",
  "regex-automata",
  "regex-syntax",
@@ -596,6 +597,9 @@ dependencies = [
 [[package]]
 name = "neog_sys"
 version = "0.0.0"
+dependencies = [
+ "neog_common",
+]
 
 [[package]]
 name = "neog_walk"

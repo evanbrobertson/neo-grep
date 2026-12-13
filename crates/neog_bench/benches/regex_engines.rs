@@ -61,7 +61,13 @@ fn count_with(compiled: &CompiledEngine, haystack: &[u8], scratch: &mut SearchSc
 
 fn engines(criterion: &mut Criterion) {
     let haystack = haystack();
-    let cases: [(&str, &[&str], &str); 6] = [
+    // The vector Teddy search is x86-64 only; elsewhere the regex engine takes the set.
+    let folded = if cfg!(target_arch = "x86_64") {
+        "multi-literal"
+    } else {
+        "regex-automata"
+    };
+    let cases: [(&str, &[&str], &str); 7] = [
         ("literal", &["ERROR", "x"], "single-literal"),
         (
             "ignore_case_literal",
@@ -79,6 +85,11 @@ fn engines(criterion: &mut Criterion) {
             "regex_alternation",
             &["ERR[A-Z]+|reset by", "x"],
             "regex-automata",
+        ),
+        (
+            "ignore_case_alternation",
+            &["-i", "timeout|refused|reset", "x"],
+            folded,
         ),
     ];
     let mut group = criterion.benchmark_group("engine_scan_1mib");

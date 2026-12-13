@@ -9,7 +9,8 @@ use std::process::ExitCode;
 
 use neog_common::{CaseMode, SearchConfig};
 use neog_regex::{
-    CompiledEngine, EngineOps, ForcedEngine, SearchEngine, SearchScratch, compile_forced,
+    CompiledEngine, EngineOps, ForcedEngine, SearchEngine, SearchScratch, compile_engine,
+    compile_forced,
 };
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 
@@ -44,6 +45,22 @@ fn build(pattern: &str, ignore_case: bool, kind: ForcedEngine) -> CompiledEngine
     }
 }
 
+fn selected(pattern: &str, ignore_case: bool) -> CompiledEngine {
+    let cfg = SearchConfig {
+        patterns: vec![pattern.to_owned()],
+        case_mode: if ignore_case {
+            CaseMode::Insensitive
+        } else {
+            CaseMode::Sensitive
+        },
+        ..SearchConfig::default()
+    };
+    match compile_engine(&cfg) {
+        Ok(compiled) => compiled,
+        Err(error) => panic!("{pattern} should compile: {error}"),
+    }
+}
+
 fn count<E: EngineOps>(engine: &E, scratch: &mut SearchScratch, hay: &[u8]) -> u64 {
     engine.begin_window(hay, scratch);
     let (mut at, mut found) = (0, 0);
@@ -66,6 +83,7 @@ fn count_with(compiled: &CompiledEngine, scratch: &mut SearchScratch, hay: &[u8]
         SearchEngine::ShortBitap(e) => count(&**e, scratch, hay),
         SearchEngine::CustomFlatDfa(e) => count(&**e, scratch, hay),
         SearchEngine::CustomBoundedNfa(e) => count(&**e, scratch, hay),
+        SearchEngine::MultiLiteral(e) => count(&**e, scratch, hay),
         other => panic!("unexpected engine {}", other.kind_name()),
     }
 }
@@ -91,6 +109,14 @@ fn counter_sees_allocations() -> bool {
     let change = region.change();
     drop(probe);
     change.allocations >= 1
+}
+
+/// Prints the verdict of one check and returns true when it passed.
+fn report(name: &str, calls: usize, matches: u64) -> bool {
+    let passed = calls == 0 && matches > 0;
+    let verdict = if passed { "pass" } else { "FAIL" };
+    println!("alloc_hot_path: {verdict} {name} ({calls} allocator calls, {matches} matches)");
+    passed
 }
 
 fn main() -> ExitCode {
@@ -140,17 +166,18 @@ fn main() -> ExitCode {
             ForcedEngine::BoundedNfa,
         ),
     ];
+    // The engine the selector picks for a set of words that ignores case: Teddy where the
+    // machine has it, and the regex engine elsewhere, which this check does not cover.
+    let teddy = selected("TODO|FIXME|XXX|caf", true);
     let mut failed = false;
+    if matches!(teddy.engine(), SearchEngine::MultiLiteral(_)) {
+        let (calls, matches) = measure(&teddy, &hay);
+        failed |= !report("teddy -i set", calls, matches);
+    }
     for (name, pattern, ignore_case, kind) in checks {
         let compiled = build(pattern, ignore_case, kind);
         let (calls, matches) = measure(&compiled, &hay);
-        let verdict = if calls == 0 && matches > 0 {
-            "pass"
-        } else {
-            "FAIL"
-        };
-        failed |= verdict == "FAIL";
-        println!("alloc_hot_path: {verdict} {name} ({calls} allocator calls, {matches} matches)");
+        failed |= !report(name, calls, matches);
     }
     if failed {
         return ExitCode::FAILURE;
