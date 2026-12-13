@@ -34,6 +34,7 @@ jobs:
       - run: node --check site/data.js
       - run: node --check site/app.js
       - run: node site/check-no-literals.mjs
+      - run: node site/check-assets.mjs
 
   tigerstyle:
     name: TigerStyle & Clippy

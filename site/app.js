@@ -167,6 +167,9 @@
     if (!container) return;
     container.innerHTML = '';
 
+    var panel = document.getElementById('bench-chart');
+    if (panel) panel.setAttribute('aria-labelledby', 'tab-' + state.tabId);
+
     data.tabs.forEach(function (tab, idx) {
       var isActive = tab.id === state.tabId;
       var btn = el('button', 'tab-btn' + (isActive ? ' active' : ''), tab.label);
@@ -781,9 +784,23 @@
     });
   }
 
+  /* ---- 8. SCROLLING NAV ---- */
+
+  // On a phone the nav scrolls inside its own row. Chrome leaves a half-visible link where it is
+  // when it takes focus, so bring the whole link into view.
+  function bindNavFocus() {
+    var links = document.querySelectorAll('.top-nav a');
+    links.forEach(function (link) {
+      link.addEventListener('focus', function () {
+        link.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      });
+    });
+  }
+
   /* ---- INIT ---- */
 
   function init() {
+    bindNavFocus();
     var data = window.NEON_BENCH_DATA;
     if (!data || !Array.isArray(data.tabs)) return;
 

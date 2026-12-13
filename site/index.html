@@ -11,12 +11,13 @@
   <meta property="og:title" content="NEON SYSTEMS // DROP 01 — neo-grep (neog)">
   <meta property="og:description" content="The future is Neon. Drop 01: neo-grep (neog), a TigerStyle drop-in ripgrep 16.0.0 replacement, safe Rust by default, with full oracle parity.">
   <title>NEON SYSTEMS // DROP 01 — neo-grep (neog)</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=JetBrains+Mono:wght@400;500;700;800&family=Space+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css">
-  <script src="data.js" defer></script>
-  <script src="app.js" defer></script>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="/fonts/archivo-black.cc61dbd5.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/jetbrains-mono.8babcd6a.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/assets/brick-wall.33cf69be.avif" as="image" type="image/avif" fetchpriority="high">
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/data.js" defer></script>
+  <script src="/app.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#drop-01">Skip to content</a>
@@ -24,7 +25,7 @@
   <!-- 1. TOP INDUSTRIAL UTILITY BAR -->
   <header class="top-bar">
     <div class="top-bar-inner">
-      <a class="brand-mark" href="#top" aria-label="Neon Systems Home">
+      <a class="brand-mark" href="#top">
         <span class="brand-dot" aria-hidden="true"></span>
         <span class="brand-text">NEON SYSTEMS</span>
         <span class="brand-divider" aria-hidden="true">//</span>
@@ -155,7 +156,7 @@
 
         <div id="bench-summary" class="summary-strip" aria-live="polite"></div>
 
-        <div id="bench-chart" class="bench-chart" aria-live="polite"></div>
+        <div id="bench-chart" class="bench-chart" role="tabpanel" aria-live="polite"></div>
 
         <div id="bench-note" class="bench-note" aria-live="polite"></div>
 
@@ -241,7 +242,7 @@
               1,379 <span class="score-denom">/ 1,379</span>
             </div>
             <div class="score-meter" role="progressbar" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100" aria-label="neog oracle parity 100 percent">
-              <div class="score-meter-fill fill-lime" style="width: 100%;"></div>
+              <div class="score-meter-fill fill-lime meter-100"></div>
             </div>
             <p class="score-caption">
               Every differential oracle and seeded CLI fuzz case matches <code>rg 16.0.0</code> byte for byte.
@@ -270,8 +271,8 @@
               </div>
             </div>
             <div class="score-meter" role="progressbar" aria-valuenow="72.9" aria-valuemin="0" aria-valuemax="100" aria-label="bgrep strict oracle parity 72.9 percent">
-              <div class="score-meter-fill fill-amber" style="width: 72.9%;"></div>
-              <div class="score-meter-fill fill-amber-soft" style="width: 7.8%;"></div>
+              <div class="score-meter-fill fill-amber meter-72-9"></div>
+              <div class="score-meter-fill fill-amber-soft meter-7-8"></div>
             </div>
             <p class="score-caption">
               Same harness: 374 strict mismatches, 266 of them in stdout or exit code.
@@ -279,7 +280,7 @@
           </div>
         </div>
 
-        <div id="parity-matrix" class="parity-matrix"></div>
+        <div id="parity-matrix" class="parity-matrix" role="region" aria-label="Feature matrix" tabindex="0"></div>
       </div>
     </section>
 
