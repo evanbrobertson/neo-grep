@@ -519,6 +519,10 @@ fn plain_named() -> Recorder {
     plain_with("dir/f.txt:", false, b'\n')
 }
 
+/// A path in front of every line, long enough that a chunk of short lines would write many
+/// times its size.
+const LONG_PREFIX: &str = "a/directory/of/some/depth/with/a/long/name/in/it/and/a/file/name.txt:";
+
 /// Bytes `end_file` of the test printer appends after the lines.
 const END_MARK: usize = 5;
 
@@ -654,6 +658,83 @@ fn a_nul_with_staged_output_sends_the_file_to_the_sequential_loop() {
         text.binary_mode = BinaryMode::Text;
         assert_eq!(direct_agrees(&text, &path, false, plain_named), 1, "{name}");
     }
+}
+
+/// Searches `path` with one thread and with `THREADS`, requires the same bytes, and requires
+/// that the printer formatted lines itself: the workers could not write all of them, and the
+/// rest of the file went through the replay. Returns how many files the second run split.
+fn overflow_agrees(
+    cfg: &SearchConfig,
+    path: &PathBuf,
+    implicit: bool,
+    recorder: fn() -> Recorder,
+) -> u64 {
+    let one = run_file_threads(cfg, path, implicit, (1, recorder()));
+    let many = run_file_threads(cfg, path, implicit, (THREADS, recorder()));
+    let (x, y) = (&one.collector.written, &many.collector.written);
+    let first = x.iter().zip(y).position(|(p, q)| p != q);
+    assert!(
+        x == y,
+        "{path:?}: output of {} and {} bytes differs at {first:?}",
+        x.len(),
+        y.len()
+    );
+    assert_eq!(
+        outcome(&one).counts[..4],
+        outcome(&many).counts[..4],
+        "{path:?}"
+    );
+    assert!(
+        many.recorder.fused_calls > 0,
+        "{path:?}: nothing was replayed"
+    );
+    let sequential = one.recorder.fused_calls;
+    assert!(many.recorder.fused_calls <= sequential, "{path:?}");
+    // What the workers wrote and what the printer wrote are all of the output.
+    assert!(
+        many.recorder.accounted <= (y.len() - END_MARK) as u64,
+        "{path:?}"
+    );
+    many.split_files
+}
+
+fn long_prefix() -> Recorder {
+    plain_with(LONG_PREFIX, false, b'\n')
+}
+
+#[test]
+fn a_chunk_that_writes_much_more_than_it_reads_goes_through_the_printer() {
+    // About 37,000 lines of 7 bytes in a chunk, each with a 70-byte prefix: 2.7 MiB of output
+    // for 256 KiB of file, past what one chunk may hold.
+    let data = b"needle\n".repeat(3 * 1024 * 1024 / 7 + 1);
+    let path = write("prefix-heavy", &data);
+    let cfg = config(&["needle"]);
+    assert_eq!(overflow_agrees(&cfg, &path, false, long_prefix), 1);
+    // Staged under `Quit`, and written as it comes under `-a`.
+    assert_eq!(overflow_agrees(&cfg, &path, true, long_prefix), 1);
+    let mut text = config(&["needle"]);
+    text.binary_mode = BinaryMode::Text;
+    assert_eq!(overflow_agrees(&text, &path, false, long_prefix), 1);
+}
+
+#[test]
+fn a_chunk_that_writes_too_much_after_the_stager_filled_goes_through_the_printer() {
+    // Lines the workers write whole until the stager fills, then a dense tail of short ones.
+    let mut data = chatty();
+    data.extend_from_slice(&b"needle\n".repeat(2 * 1024 * 1024 / 7));
+    let path = write("prefix-heavy-tail", &data);
+    let cfg = config(&["needle|abcdefghij"]);
+    assert_eq!(overflow_agrees(&cfg, &path, true, long_prefix), 1);
+}
+
+#[test]
+fn a_nul_after_a_chunk_that_wrote_too_much_sends_the_file_to_the_sequential_loop() {
+    let mut data = b"needle\n".repeat(3 * 1024 * 1024 / 7 + 1);
+    let last = data.len() - 2;
+    data[last] = 0;
+    let path = write("prefix-heavy-nul", &data);
+    let cfg = config(&["needle"]);
+    assert_eq!(direct_agrees(&cfg, &path, true, long_prefix), 0);
 }
 
 /// Output of more than the stager holds, which every line of this file produces. Each line

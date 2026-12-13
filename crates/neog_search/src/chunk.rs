@@ -28,6 +28,12 @@ use crate::prefetch::read_full_at;
 /// Bytes of file one chunk owns, before it is stretched to whole lines.
 pub(crate) const CHUNK_BYTES: usize = READ_CHUNK_BYTES;
 
+/// Most bytes a worker writes for one chunk when it formats the lines itself. A chunk of short
+/// matching lines behind a long path writes the path once per line, so its output can be many
+/// times the chunk, and every piece in flight would hold that much. A chunk past the limit is
+/// marked and its output dropped, and the file goes on through the printer's own replay.
+pub(crate) const MAX_PIECE_OUTPUT_BYTES: usize = 8 * CHUNK_BYTES;
+
 /// One matching line a worker recorded: where it is in the chunk and which spans it has.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Event {
@@ -57,6 +63,19 @@ impl Recorded {
         self.events.clear();
         self.spans.clear();
         self.slots.clear();
+    }
+
+    /// Gives back the memory of lists that grew past what a spare piece should keep.
+    fn shrink_retained(&mut self) {
+        fn trim<T>(list: &mut Vec<T>) {
+            let cap = RETAIN_BUFFER_CAP_BYTES / std::mem::size_of::<T>();
+            if list.capacity() > cap {
+                list.shrink_to(cap / 4);
+            }
+        }
+        trim(&mut self.events);
+        trim(&mut self.spans);
+        trim(&mut self.slots);
     }
 }
 
@@ -188,14 +207,36 @@ impl PrinterSink for Recorder {
     fn finish(&mut self, _total: &neog_common::SearchStats, _out: &mut Vec<u8>) {}
 }
 
-/// A sink that keeps what the bulk `-v` copy flushes, so the output stays in order.
-#[derive(Default)]
+/// A sink that keeps what the bulk `-v` copy and the workers' own formatting flush, so the
+/// output stays in order. It refuses what would pass `limit_bytes` in all.
 struct KeepSink {
     output: Vec<u8>,
+    limit_bytes: usize,
+    overflowed: bool,
+}
+
+impl KeepSink {
+    fn new(limit_bytes: usize) -> Self {
+        Self {
+            output: Vec::new(),
+            limit_bytes,
+            overflowed: false,
+        }
+    }
+
+    /// True when `more` bytes fit under the limit. A refusal is remembered.
+    fn admits(&mut self, more: usize) -> bool {
+        let fits = self.output.len().saturating_add(more) <= self.limit_bytes;
+        self.overflowed |= !fits;
+        fits
+    }
 }
 
 impl OutputSink for KeepSink {
     fn flush_chunk(&mut self, out: &mut Vec<u8>) -> std::io::Result<()> {
+        if !self.admits(out.len()) {
+            return Err(std::io::ErrorKind::OutOfMemory.into());
+        }
         self.output.append(out);
         Ok(())
     }
@@ -222,8 +263,11 @@ pub(crate) struct Piece {
     pub lines: u64,
     pub stats: FileStats,
     pub rec: Recorded,
-    /// What the bulk `-v` copy wrote.
+    /// What the bulk `-v` copy or the worker's own formatting wrote.
     pub output: Vec<u8>,
+    /// The worker's own formatting passed `MAX_PIECE_OUTPUT_BYTES`, so the chunk is not
+    /// searched and holds nothing.
+    pub overflow: bool,
     pub failure: Option<SearchError>,
 }
 
@@ -240,6 +284,13 @@ impl Piece {
             self.buf.truncate(2 * CHUNK_BYTES);
             self.buf.shrink_to(2 * CHUNK_BYTES);
         }
+        // The same goes for what a chunk of very many short matching lines recorded.
+        self.output.clear();
+        self.rec.clear();
+        if self.output.capacity() > RETAIN_BUFFER_CAP_BYTES {
+            self.output.shrink_to(CHUNK_BYTES);
+        }
+        self.rec.shrink_retained();
     }
 
     fn reset(&mut self, index: usize) {
@@ -252,6 +303,7 @@ impl Piece {
         self.stats = FileStats::started();
         self.rec.clear();
         self.output.clear();
+        self.overflow = false;
         self.failure = None;
     }
 }
@@ -305,6 +357,15 @@ impl<'a, E: EngineOps + Sync> Job<'a, E> {
         }
     }
 
+    /// The same job for chunks that no longer need a look for NUL and that the printer
+    /// formats itself.
+    pub fn replayed(&self) -> Job<'a, E> {
+        Job {
+            direct: None,
+            ..self.streaming()
+        }
+    }
+
     /// Allocates one worker's state.
     pub fn worker(&self) -> Worker {
         let mut scratch = SearchScratch::new(self.compiled);
@@ -316,7 +377,11 @@ impl<'a, E: EngineOps + Sync> Job<'a, E> {
                 rec: Recorded::default(),
                 direct: self.direct.cloned(),
             },
-            sink: KeepSink::default(),
+            sink: KeepSink::new(if self.direct.is_some() {
+                MAX_PIECE_OUTPUT_BYTES
+            } else {
+                usize::MAX
+            }),
             output: Vec::new(),
             spans: Vec::new(),
             records: Vec::new(),
@@ -449,6 +514,7 @@ impl<'a, E: EngineOps + Sync> Job<'a, E> {
         captures.clear();
         recorder.rec.clear();
         sink.output.clear();
+        sink.overflowed = false;
         let body = &piece.buf[piece.skip..piece.skip + piece.len];
         let out = Out {
             output,
@@ -473,6 +539,11 @@ impl<'a, E: EngineOps + Sync> Job<'a, E> {
         if C {
             piece.lines = core.chunk_lines(body);
         }
+        if sink.overflowed || (searched.is_ok() && !sink.admits(output.len())) {
+            piece.overflow = true;
+            sink.output.clear();
+            return Ok(());
+        }
         searched?;
         std::mem::swap(&mut piece.rec, &mut recorder.rec);
         if sink.output.is_empty() {
@@ -490,6 +561,37 @@ impl<'a, E: EngineOps + Sync> Job<'a, E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sink_refuses_output_past_its_limit_and_remembers() {
+        let mut sink = KeepSink::new(10);
+        assert!(sink.flush_chunk(&mut b"123456".to_vec()).is_ok());
+        assert!(!sink.overflowed);
+        assert!(sink.flush_chunk(&mut b"12345".to_vec()).is_err());
+        assert!(sink.overflowed);
+        assert_eq!(sink.output, b"123456");
+        assert!(sink.admits(4));
+        assert!(!sink.admits(5));
+    }
+
+    #[test]
+    fn a_spare_piece_gives_back_output_and_records_that_grew_large() {
+        let mut piece = Piece::default();
+        piece.output.resize(RETAIN_BUFFER_CAP_BYTES + 1, 1);
+        piece.rec.events.reserve(RETAIN_BUFFER_CAP_BYTES);
+        piece.shrink_retained();
+        assert!(piece.output.capacity() <= RETAIN_BUFFER_CAP_BYTES);
+        assert!(
+            piece.rec.events.capacity() * std::mem::size_of::<Event>() <= RETAIN_BUFFER_CAP_BYTES
+        );
+        let mut small = Piece::default();
+        small.output.reserve(CHUNK_BYTES);
+        small.shrink_retained();
+        assert!(
+            small.output.capacity() >= CHUNK_BYTES,
+            "a small buffer is kept"
+        );
+    }
 
     #[test]
     fn a_line_is_measured_from_its_own_start() {
