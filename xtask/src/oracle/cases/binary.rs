@@ -138,6 +138,72 @@ fn nul_without_terminator() -> Vec<Case> {
     cases
 }
 
+/// Lines longer than `rg`'s buffer, with a NUL: how many lines come before the binary
+/// message depends on how far `rg` has read, which grows with the line.
+fn long_lines_with_nul() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for file in ["longnul/mid.txt", "longnul/end.txt"] {
+        for args in [
+            &["-n", "needle"][..],
+            &["-c", "needle"],
+            &["-H", "-o", "needle"],
+            &["-v", "-c", "needle"],
+            &["-v", "-n", "[qwe]{300}"],
+            &["--stats", "-c", "needle"],
+            &["--stats", "-v", "needle"],
+            &["--stats", "-n", "needle"],
+            &["-a", "-c", "needle"],
+        ] {
+            let mut full = args.to_vec();
+            full.push(file);
+            cases.push(Case::new("nul-long-line", &full).no_mmap());
+        }
+        let walked = [
+            "--sort",
+            "path",
+            "-n",
+            "needle",
+            "longnul",
+            "-g",
+            &file[8..],
+        ];
+        cases.push(Case::new("nul-long-line", &walked).no_mmap());
+        let stats = [
+            "--sort",
+            "path",
+            "--stats",
+            "needle",
+            "longnul",
+            "-g",
+            &file[8..],
+        ];
+        cases.push(Case::new("nul-long-line", &stats).no_mmap());
+    }
+    // `-v` stops at the first line it shows once NUL is known, and has read to the end of the
+    // next line that matches, or of its buffer.
+    for file in [
+        "invnul/needles.txt",
+        "invnul/plain.txt",
+        "invnul/tail.txt",
+        "invnul/first.txt",
+    ] {
+        for args in [
+            &["--stats", "-v", "needle"][..],
+            &["--stats", "-v", "-n", "needle"],
+            &["--stats", "-v", "-A1", "needle"],
+            &["--stats", "-v", "-m1", "needle"],
+            &["--stats", "-v", "x"],
+            &["-v", "-c", "needle"],
+            &["--stats", "needle"],
+        ] {
+            let mut full = args.to_vec();
+            full.push(file);
+            cases.push(Case::new("nul-invert", &full).no_mmap());
+        }
+    }
+    cases
+}
+
 fn stdin_binary() -> Vec<Case> {
     let mut cases = Vec::new();
     for (_, offset) in NUL_FILES {
@@ -171,6 +237,7 @@ pub fn cases() -> Vec<Case> {
     cases.extend(implicit_and_explicit());
     cases.extend(binary_flags());
     cases.extend(nul_without_terminator());
+    cases.extend(long_lines_with_nul());
     cases.extend(stdin_binary());
     cases.extend(proc_version());
     cases

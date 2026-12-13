@@ -241,6 +241,38 @@ pub fn split_text(endings: SplitEndings) -> Vec<u8> {
     text
 }
 
+/// Where `long_line_text` puts its NUL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NulAt {
+    Middle,
+    NearEnd,
+}
+
+/// About 3 MiB of lines of 100 KB to 700 KB, `needle` in most of them, and one NUL. `rg`'s line
+/// buffer grows to hold such a line and keeps its size, so it reads the NUL with many lines
+/// at once, and fewer lines come before the binary message than with the 64 KiB windows.
+pub fn long_line_text(nul: NulAt) -> Vec<u8> {
+    let mut rng = Rng::new(0x10C0_0000);
+    let mut text = Vec::with_capacity(3 * 1024 * 1024 + 700 * 1024);
+    while text.len() < 3 * 1024 * 1024 {
+        let length = 100 * 1024 + rng.below(600 * 1024);
+        let filler = *rng.pick(b"qwe");
+        let at = text.len();
+        text.resize(at + length, filler);
+        if rng.chance(80) {
+            let place = at + rng.below(length - 8);
+            text[place..place + 6].copy_from_slice(b"needle");
+        }
+        text.push(b'\n');
+    }
+    let nul_at = match nul {
+        NulAt::Middle => text.len() / 2,
+        NulAt::NearEnd => text.len() - 100,
+    };
+    text[nul_at] = 0;
+    text
+}
+
 /// A deterministic file for the parallel tree: `lines` lines, `foo` on the even ones.
 pub fn parallel_file(index: usize, lines: usize) -> Vec<u8> {
     let rows: Vec<String> = (1..=lines)

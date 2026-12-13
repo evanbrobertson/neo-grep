@@ -166,6 +166,8 @@ pub(crate) struct Core<'a, E, P, O, const COUNT_LINES: bool> {
     pub joins_blocks: bool,
     /// What the chunk search needs beyond the engine, unset for a worker's own loops.
     pub split_env: Option<SplitEnv<'a>>,
+    /// The start of the window being searched and the end of what `rg` has read for it.
+    pub read_range: (usize, usize),
 }
 
 impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'a, E, P, O, C> {
@@ -203,6 +205,7 @@ impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core
             counts_empty_end,
             joins_blocks,
             split_env: None,
+            read_range: (0, 0),
         }
     }
 
@@ -211,6 +214,7 @@ impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core
         if self.try_split(feed)? {
             return Ok(());
         }
+        feed.watch_nul(self.st.binary_mode != BinaryMode::Text);
         loop {
             if self.st.stop {
                 return Ok(());
@@ -311,6 +315,7 @@ impl<'a, E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core
         assert!(start < end && end <= sniff_end && sniff_end <= buf.len());
         self.st.window_end_abs = self.st.abs_base + self.read_end(buf, start, end) as u64;
         self.st.window_start_abs = self.st.abs_base + start as u64;
+        self.read_range = (start, sniff_end);
         if self.sniff(buf, start, sniff_end) {
             return Ok(());
         }
