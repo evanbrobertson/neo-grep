@@ -28,6 +28,13 @@ use crate::prefetch::read_full_at;
 /// Bytes of file one chunk owns, before it is stretched to whole lines.
 pub(crate) const CHUNK_BYTES: usize = READ_CHUNK_BYTES;
 
+/// What a chunk first reads past its range to find the end of its last line. A line is usually
+/// far shorter, so reading another whole chunk would copy twice the file from the page cache.
+/// Each further read doubles, up to a chunk.
+const TAIL_READ_BYTES: usize = 4096;
+
+const _: () = assert!(TAIL_READ_BYTES.is_power_of_two() && TAIL_READ_BYTES <= CHUNK_BYTES);
+
 /// Most bytes a worker writes for one chunk when it formats the lines itself. A chunk of short
 /// matching lines behind a long path writes the path once per line, so its output can be many
 /// times the chunk, and every piece in flight would hold that much. A chunk past the limit is
@@ -425,8 +432,8 @@ impl<'a, E: EngineOps + Sync> Job<'a, E> {
         let hi = (lo + CHUNK_BYTES as u64).min(self.len);
         let from = lo.saturating_sub(1);
         let want = usize::try_from(hi - from).unwrap_or(usize::MAX);
-        if piece.buf.len() < want {
-            piece.buf.resize(want, 0);
+        if piece.buf.len() < want + TAIL_READ_BYTES {
+            piece.buf.resize(want + TAIL_READ_BYTES, 0);
         }
         let read =
             read_full_at(self.file, &mut piece.buf[..want], from).map_err(SearchError::Read)?;
@@ -466,14 +473,15 @@ impl<'a, E: EngineOps + Sync> Job<'a, E> {
         // No terminator follows from here on, so the line the chunk ends in starts after the
         // last terminator of the bytes read so far, and a line's length is measured from there.
         let line_start = last_line_start(&piece.buf[..valid], term, skip);
+        let mut step = TAIL_READ_BYTES;
         loop {
             let old = valid;
-            if piece.buf.len() < old + CHUNK_BYTES {
-                piece.buf.resize(old + CHUNK_BYTES, 0);
+            if piece.buf.len() < old + step {
+                piece.buf.resize(old + step, 0);
             }
             let got = read_full_at(
                 self.file,
-                &mut piece.buf[old..old + CHUNK_BYTES],
+                &mut piece.buf[old..old + step],
                 from + old as u64,
             )
             .map_err(SearchError::Read)?;
@@ -481,12 +489,13 @@ impl<'a, E: EngineOps + Sync> Job<'a, E> {
             if let Some(found) = memchr(term, &piece.buf[old..valid]) {
                 return Ok(old + found + 1);
             }
-            if got < CHUNK_BYTES {
+            if got < step {
                 return Ok(valid);
             }
             if valid - line_start > MAX_LINE_BYTES {
                 return Err(SearchError::LineTooLong);
             }
+            step = (step * 2).min(CHUNK_BYTES);
         }
     }
 
