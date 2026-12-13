@@ -1,6 +1,7 @@
 //! `neog_search`: the per-file search loop.
 //!
-//! `WorkerContext::search_target` reads one file through a 256 KiB buffer, sniffs each
+//! `WorkerContext::search_target` reads one file through a 256 KiB buffer (its first read asks
+//! for one 64 KiB window when nothing reads the file ahead), sniffs each
 //! 64 KiB window for NUL, searches it in 32 KiB sub-windows, and hands lines to a
 //! `PrinterSink`. The loop is generic over the engine, the printer, and the sink, so a
 //! search makes no dynamic calls and, once the worker is built, no allocations.
@@ -21,7 +22,7 @@
 //!
 //! Mapping a large file instead of reading it was measured (files of 20, 50 and 500 MiB searched
 //! in chunks) and dropped: once a chunk read stops copying twice the file, a mapping is within
-//! 3% of `pread`, takes about the page faults the copy costs, and keeps the file resident
+//! 5% of `pread` on the smaller files and 10% slower on 500 MiB, and it keeps the file resident
 //! unless every chunk is dropped after its search. The chunk search therefore stays in safe code.
 //!
 //! The search follows `rg 16.0.0` (`grep-searcher`): context, `-m`, `--passthru`,
