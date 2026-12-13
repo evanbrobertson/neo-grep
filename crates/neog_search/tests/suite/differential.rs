@@ -6,7 +6,7 @@ use std::path::Path;
 use neog_common::{BinaryMode, CaseMode, EncodingMode, LineKind, SearchConfig};
 
 use crate::support::oracle::{self, Line, Report};
-use crate::support::{Recorder, Run, run_file_threads, scratch};
+use crate::support::{Recorder, Run, run_file_threads, run_file_unread_ahead, scratch};
 
 /// Builds a config from a subset of `rg` flags.
 pub fn config_from(args: &[&str]) -> SearchConfig {
@@ -119,7 +119,26 @@ pub fn diff_threads(
     data: &[u8],
     mode: (bool, usize),
 ) -> Option<String> {
-    let (implicit, threads) = mode;
+    diff_mode(name, rg_args, data, (mode.0, mode.1, false))
+}
+
+/// Like `diff`, with the file read as a search of a tree reads it: nothing reads it ahead.
+pub fn diff_unread_ahead(
+    name: &str,
+    rg_args: &[&str],
+    data: &[u8],
+    implicit: bool,
+) -> Option<String> {
+    diff_mode(name, rg_args, data, (implicit, 1, true))
+}
+
+fn diff_mode(
+    name: &str,
+    rg_args: &[&str],
+    data: &[u8],
+    mode: (bool, usize, bool),
+) -> Option<String> {
+    let (implicit, threads, unread_ahead) = mode;
     let dir = scratch(name);
     let file = dir.join("f.txt");
     std::fs::write(&file, data).unwrap();
@@ -131,7 +150,11 @@ pub fn diff_threads(
         oracle::run_rg(rg_args, &file)
     };
     let cfg = config_from(rg_args);
-    let run = run_file_threads(&cfg, &file, implicit, (threads, Recorder::default()));
+    let run = if unread_ahead {
+        run_file_unread_ahead(&cfg, &file, implicit)
+    } else {
+        run_file_threads(&cfg, &file, implicit, (threads, Recorder::default()))
+    };
     let mut mine = to_report(&run);
     mine.has_end = report.has_end;
     if !report.has_end {
@@ -384,7 +407,13 @@ fn check_all(name: &str, sets: &[&[&str]], inputs: &[(String, Vec<u8>)], implici
             if let Some(message) = diff(&unique, args, data, implicit) {
                 failures.push(format!("input {label}\n{message}"));
             }
-            checked += 1;
+            let unique = format!("{unique}_tree");
+            if let Some(message) = diff_unread_ahead(&unique, args, data, implicit) {
+                failures.push(format!(
+                    "input {label} (first read of one window)\n{message}"
+                ));
+            }
+            checked += 2;
         }
     }
     let first: Vec<&str> = failures.iter().take(5).map(String::as_str).collect();

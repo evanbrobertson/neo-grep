@@ -356,6 +356,28 @@ pub fn run_file_threads(
     }
 }
 
+/// Like `run_file`, as a search of a tree runs it: nothing reads the file ahead, so the first read
+/// of the file is one window of `rg`.
+pub fn run_file_unread_ahead(cfg: &SearchConfig, file: &Path, implicit: bool) -> Run {
+    let mut recorder = Recorder::default();
+    let (engine, mut context) = worker(cfg);
+    let mut runner = SearchRunner::new(cfg, &engine).expect("runner");
+    runner.set_allow_prefetch(false);
+    let target = if implicit {
+        SearchTarget::walked(file, None)
+    } else {
+        SearchTarget::explicit(file)
+    };
+    let mut collector = Collector::default();
+    let result = context.search_target(&runner, target, &mut recorder, &mut collector);
+    Run {
+        recorder,
+        collector,
+        result,
+        split_files: runner.split_files(),
+    }
+}
+
 /// A scratch directory under the target directory, one per test name.
 pub fn scratch(name: &str) -> std::path::PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))

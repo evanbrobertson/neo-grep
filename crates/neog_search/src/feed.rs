@@ -123,6 +123,9 @@ pub(crate) struct Feed<'a, 'r> {
     probe: Probe,
     /// Set by the probe when the file is large enough for the chunk search to take it.
     split_len: Option<u64>,
+    /// The first read was cut to `FIRST_READ_BYTES`, so the sequential read-ahead hint, which
+    /// goes with a first read that fills the buffer, is still owed.
+    hint_owed: bool,
 }
 
 /// The sizes at which a file changes how it is read. A file is not asked for its size
@@ -149,6 +152,12 @@ const GROW_SLACK_BYTES: usize = MIN_FREE_BYTES;
 /// this many bytes. Past it the buffer doubles, so a short long line in a huge file does not
 /// allocate the rest of the file.
 const LONG_LINE_JUMP_BYTES: usize = 16 * 1024 * 1024;
+
+/// What the first read of a plain file asks for when no helper thread and no chunk search can
+/// take the file over: one of `rg`'s read windows. A search that ends at its first match, as `-l`
+/// and `-q` do, then copies 64 KiB of a file that matches early instead of 256 KiB, and a longer
+/// file is read on from there.
+const FIRST_READ_BYTES: usize = BINARY_SNIFF_WINDOW_BYTES;
 
 /// What `rg -z` reads before the rest of a file that no decompressor claims: it peeks the
 /// first 8 bytes to look for a compression magic number and hands them out on their own.
@@ -203,6 +212,7 @@ impl<'a, 'r> Feed<'a, 'r> {
                 split_bytes: None,
             },
             split_len: None,
+            hint_owed: false,
         }
     }
 
@@ -652,12 +662,16 @@ impl<'a, 'r> Feed<'a, 'r> {
 
     fn raw_read(&mut self) -> Result<(), SearchError> {
         self.grow_if_full()?;
-        let want = self
+        let mut want = self
             .free()
             .min(usize::try_from(self.budget_bytes).unwrap_or(usize::MAX));
         if want == 0 {
             self.eof = true;
             return Ok(());
+        }
+        if self.cuts_first_read() {
+            want = want.min(FIRST_READ_BYTES);
+            self.hint_owed = true;
         }
         let start = self.filled;
         let count = self
@@ -668,11 +682,25 @@ impl<'a, 'r> Feed<'a, 'r> {
         self.budget_bytes -= count as u64;
         self.raw_pos += count as u64;
         self.eof = count == 0 || self.budget_bytes == 0;
-        if start == 0 && count == READ_CHUNK_BYTES && self.consumed == 0 {
+        let filled_first = start == 0 && count == READ_CHUNK_BYTES && self.consumed == 0;
+        if filled_first || (self.hint_owed && self.raw_pos >= READ_CHUNK_BYTES as u64) {
+            self.hint_owed = false;
             advise_sequential(&self.source);
             self.probe_size();
         }
         Ok(())
+    }
+
+    /// True for the first read of a plain file that nothing will read ahead or split, and that
+    /// is searched as it comes: no decoder, no multiline, no short first fill.
+    fn cuts_first_read(&self) -> bool {
+        self.raw_pos == 0
+            && self.filled == 0
+            && self.wait_full
+            && !self.short_first_fill
+            && self.decoder.is_none()
+            && self.probe.prefetch_bytes.is_none()
+            && self.probe.split_bytes.is_none()
     }
 
     fn first_read(&mut self) -> Result<(), SearchError> {
@@ -1092,13 +1120,38 @@ mod tests {
     }
 
     #[test]
+    fn the_first_read_of_a_plain_file_is_one_window_unless_something_takes_the_file_over() {
+        let data = long_line(READ_CHUNK_BYTES * 3);
+        let path = temp_file("firstread", &data);
+        for (probe, expected) in [(false, FIRST_READ_BYTES), (true, READ_CHUNK_BYTES)] {
+            let (mut scan, mut stage) = buffers();
+            let source = Source::File(File::open(&path).unwrap());
+            let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
+            if probe {
+                feed.allow_split(1);
+            }
+            feed.read_more().unwrap();
+            assert_eq!(feed.filled, expected, "probe {probe}");
+            // The rest of the buffer is filled by the reads after it, to the same bytes.
+            while feed.free() >= MIN_FREE_BYTES && !feed.eof {
+                feed.read_more().unwrap();
+            }
+            assert_eq!(feed.filled, READ_CHUNK_BYTES, "probe {probe}");
+            assert!(feed.buf[..feed.filled] == data[..READ_CHUNK_BYTES]);
+        }
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
     fn a_line_longer_than_the_jump_limit_still_doubles() {
         let data = long_line(LONG_LINE_JUMP_BYTES);
         let path = temp_file("jump", &data);
         let (mut scan, mut stage) = buffers();
         let source = Source::File(File::open(&path).unwrap());
         let mut feed = Feed::new((&mut scan, &mut stage), source, EncodingPlan::Raw, None);
-        feed.read_more().unwrap();
+        while feed.free() >= MIN_FREE_BYTES {
+            feed.read_more().unwrap();
+        }
         feed.grow_if_full().unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(feed.buf.len(), 2 * READ_CHUNK_BYTES);
