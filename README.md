@@ -46,8 +46,6 @@ Full raw measurements (66 cases, three tools, with min/max) are stored in [bench
 
 ## Build & Install
 
-Requires Rust 1.88+ (Edition 2024).
-
 ```sh
 # Release binary: profile-guided, fat LTO, one codegen unit
 # (writes target/release/neog-pgo, needs matching llvm-profdata)
