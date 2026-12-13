@@ -6,7 +6,7 @@
 //! is.
 
 use std::cell::RefCell;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -373,10 +373,15 @@ pub enum Unpacked {
 
 impl Unpacked {
     /// Starts decompressing `path`. Any failure means the decompressor is unusable.
+    ///
+    /// Only a regular file is decoded in process. A decode error sends the file to the tool,
+    /// which opens the path again, and a FIFO or a device has nothing left for it: the tool
+    /// would wait for ever for a writer. So anything else goes to the tool at once, without
+    /// being opened here.
     pub fn open(tool: Tool, path: &Path) -> io::Result<Self> {
-        let owned = path.to_path_buf();
-        match tool {
-            Tool::Gzip => {
+        let regular = fs::metadata(path).ok().filter(fs::Metadata::is_file);
+        match (tool, regular) {
+            (Tool::Gzip, Some(_)) => {
                 // An unreadable file goes to the real tool, which words the error.
                 let Ok(file) = File::open(path) else {
                     return ChildReader::decompress(tool, path).map(Self::Child);
@@ -385,15 +390,17 @@ impl Unpacked {
                 let decoder = flate2::read::MultiGzDecoder::new(file);
                 Ok(Self::Gzip {
                     decoder,
-                    path: owned,
+                    path: path.to_path_buf(),
                 })
             }
-            Tool::Zstd => Self::open_zstd(path),
+            (Tool::Zstd, Some(metadata)) if metadata.len() <= ZSTD_IN_PROCESS_MAX_FILE_BYTES => {
+                Self::open_zstd(path)
+            }
             _ => ChildReader::decompress(tool, path).map(Self::Child),
         }
     }
 
-    /// Decodes `path` in process when it is small and plain, else runs the `zstd` child. The
+    /// Decodes the small, regular file `path` in process, else runs the `zstd` child. The
     /// child, not an error, is the answer to anything the decoder rejects, so that `zstd` words
     /// the error and writes whatever it writes before it fails.
     fn open_zstd(path: &Path) -> io::Result<Self> {
@@ -401,10 +408,6 @@ impl Unpacked {
         let Ok(file) = File::open(path) else {
             return child();
         };
-        match file.metadata() {
-            Ok(metadata) if metadata.len() <= ZSTD_IN_PROCESS_MAX_FILE_BYTES => {}
-            _ => return child(),
-        }
         let file = BufReader::with_capacity(DECODE_BUFFER_BYTES, file);
         match DecodedZstd::decode(file) {
             Ok(decoded) => Ok(Self::Zstd(decoded)),

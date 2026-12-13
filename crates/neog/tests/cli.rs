@@ -964,6 +964,81 @@ fn search_zip_reports_an_unreadable_gzip_file_like_the_tool() {
     );
 }
 
+/// Runs `-z needle name` on a FIFO that a writer fills once with `data`. A search that opens
+/// the FIFO twice, once itself and once through the tool, waits for a second writer for ever,
+/// so the run has a watchdog. Returns the run's stdout, stderr and status.
+#[cfg(unix)]
+fn zip_search_of_a_fifo(label: &str, name: &str, data: &[u8]) -> Run {
+    use std::time::{Duration, Instant};
+    let tree = Tree::new(label);
+    let fifo = tree.0.join(name);
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let writer = std::thread::spawn({
+        let (fifo, data) = (fifo.clone(), data.to_vec());
+        move || fs::write(fifo, data).ok()
+    });
+    let (out, err) = (tree.0.join("out.txt"), tree.0.join("err.txt"));
+    let mut child = tree
+        .command(&["-z", "needle", name])
+        .stdout(fs::File::create(&out).unwrap())
+        .stderr(fs::File::create(&err).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            // Lets a decompressor that waits for a writer finish.
+            drop(fs::OpenOptions::new().write(true).open(&fifo));
+            panic!("the search of {name} did not finish");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    writer.join().unwrap();
+    Run {
+        stdout: fs::read(out).unwrap(),
+        stderr: fs::read_to_string(err).unwrap(),
+        code: status.code().unwrap(),
+    }
+}
+
+/// `rg` starts the tool on a FIFO and shows what the tool says.
+#[cfg(unix)]
+#[test]
+fn search_zip_of_a_fifo_with_trailing_bytes_goes_to_the_zstd_tool() {
+    let mut data = zstd(b"alpha needle\n", true);
+    data.extend_from_slice(b"garbage");
+    let run = zip_search_of_a_fifo("zstfifo", "pipe.zst", &data);
+    assert_eq!(run.out(), "alpha needle\n");
+    let rule = "-".repeat(79);
+    assert_eq!(
+        run.stderr,
+        format!("neog: pipe.zst: \n{rule}\nzstd: pipe.zst: unsupported format\n{rule}\n")
+    );
+    assert_eq!(run.code, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_of_a_fifo_with_trailing_bytes_goes_to_the_gzip_tool() {
+    let mut data = gzip(b"alpha needle\n");
+    data.extend_from_slice(b"garbage");
+    let run = zip_search_of_a_fifo("gzfifo", "pipe.gz", &data);
+    assert_eq!(run.out(), "alpha needle\n");
+    let rule = "-".repeat(79);
+    let message = "gzip: pipe.gz: decompression OK, trailing garbage ignored";
+    assert_eq!(
+        run.stderr,
+        format!("neog: pipe.gz: \n{rule}\n{message}\n{rule}\n")
+    );
+    assert_eq!(run.code, 2);
+}
+
 #[cfg(unix)]
 #[test]
 fn pre_runs_the_command_with_the_path_and_searches_its_output() {
