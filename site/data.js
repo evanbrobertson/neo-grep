@@ -704,7 +704,7 @@
       "label": "Compressed (-z) & -j1 Regex",
       "shortLabel": "-z & -j1 PROOF",
       "subtitle": "40 .zst/.gz files (tree vs flat dir) + the -j1 vs -j12 single-thread regex proof",
-      "note": "Compressed input: .gz and small .zst files are decoded in process; larger or unusual .zst files go through a `zstd` child process. (1) .gz: neog-pgo takes 6.30 ms on the tree and 6.61 ms on the flat directory against rg's 10.98 ms/11.22 ms and bgrep's 8.87 ms/42.58 ms. (2) .zst: neog-pgo takes 10.27 ms on the tree and 10.54 ms flat against rg's 11.62 ms/11.48 ms; in the 10-subdir tree bgrep is 1.9× faster (5.47 ms), while on the flat directory it takes 21.86 ms. (3) At -j1 on 20 MiB regex-stress neog-pgo beats bgrep on 2/3 patterns (ticket, long-token). icase-alt goes to bgrep by a hair. At -j12 bgrep leads on ticket, icase-alt, so its default-threaded lead there comes from chunking the file across threads.",
+      "note": "Compressed input: .gz and small .zst files are decoded in process; larger or unusual .zst files go through a `zstd` child process. (1) .gz: neog-pgo takes 6.30 ms on the tree and 6.61 ms on the flat directory against rg's 10.98 ms/11.22 ms and bgrep's 8.87 ms/42.58 ms. (2) .zst: neog-pgo takes 10.27 ms on the tree and 10.54 ms flat against rg's 11.62 ms/11.48 ms; in the 10-subdir tree bgrep is 1.9× faster (5.47 ms), while on the flat directory it takes 21.86 ms. (3) At -j1 on 20 MiB regex-stress neog-pgo beats bgrep on 2/3 patterns (ticket, long-token). icase-alt goes to bgrep by a hair. At the default thread count bgrep leads on ticket and icase-alt.",
       "rows": [
         {
           "name": "tree zst-40 -z 'fn '",
@@ -917,7 +917,7 @@
       "label": "All 25 Regex Stress",
       "shortLabel": "ALL 25 REGEX",
       "subtitle": "All 25 regex-stress patterns on 20 MiB stress.txt · 100% exact parity · Both beat rg 25/25",
-      "note": "All 25 regex patterns match rg 16.0.0 byte-for-byte. Both bgrep (139.49 ms total, 2.21× geomean) and neog-pgo (138.76 ms total, 2.05× geomean) beat rg (320.62 ms) 25/25. Peak RSS: rg 26.0 MiB, bgrep 6.6 MiB, neog-pgo 12.4 MiB on average (patterns that split the file across threads sit near 14 MiB). bgrep wins 21/25 head to head via 12-thread single-file chunking; neog-pgo wins inner-literal, hash8, ctor, long-token; on long-token ([A-Za-z0-9]{40,}) it is well ahead at 5.92 ms vs bgrep's 15.26 ms and rg's 36.98 ms (6.24×).",
+      "note": "All 25 regex patterns match rg 16.0.0 byte-for-byte. Both bgrep (139.49 ms total, 2.21× geomean) and neog-pgo (138.76 ms total, 2.05× geomean) beat rg (320.62 ms) 25/25. Peak RSS: rg 26.0 MiB, bgrep 6.6 MiB, neog-pgo 12.4 MiB on average (patterns that split the file across threads sit near 14 MiB). bgrep wins 21/25 head to head: both tools split the file across threads, and bgrep's matcher is faster on the case-insensitive and alternation patterns and touches less memory per search, since it does not hold output back to reproduce rg's binary-file cutoff exactly; neog-pgo wins inner-literal, hash8, ctor, long-token; on long-token ([A-Za-z0-9]{40,}) it is well ahead at 5.92 ms vs bgrep's 15.26 ms and rg's 36.98 ms (6.24×).",
       "rows": [
         {
           "name": "err-code",
