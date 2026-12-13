@@ -1,10 +1,10 @@
 Engineering Specification: rgx — A 1:1 Byte-Identical, TigerStyle Ripgrep Rebuild in Safe Rust
-Status: Final 1.0 (Converged — 0 P0 / 0 P1 Across 8 Independent Convergence Gate Audits) Language: Rust (Edition 2024, #![forbid(unsafe_code)] on every crate) Methodology: TigerStyle (TigerBeetle) + oxabl CPU-Bound Data-Oriented Design + Modern Mechanical Sympathy Reference Oracle: BurntSushi/ripgrep 16.0.0 (tag 16.0.0, commit 669cb4c755db20b26c3af3d923c042ae224c7496, released 2026-11-22)
+Status: Final 1.0 (Converged — 0 P0 / 0 P1 Across 8 Independent Convergence Gate Audits) Language: Rust (Edition 2024, #![forbid(unsafe_code)] on every crate except neog_sys, the one crate that may hold unsafe) Methodology: TigerStyle (TigerBeetle) + oxabl CPU-Bound Data-Oriented Design + Modern Mechanical Sympathy Reference Oracle: BurntSushi/ripgrep 16.0.0 (tag 16.0.0, commit 669cb4c755db20b26c3af3d923c042ae224c7496, released 2026-11-22)
 1. Mission, Invariants, and Reference Oracle Contract
 rgx is a clean-room Rust reimplementation of ripgrep (rg) engineered to be 1:1 behaviorally identical, byte-for-byte with upstream rg 16.0.0 while pushing throughput and latency to hardware limits through Data-Oriented Design (DoD), pipeline fusion, L1-cache-resident sub-windowing, upfront memory allocation, zero-allocation hot paths, safe runtime SIMD multiversioning, Fat LTO, PGO, and BOLT.
 1.1 Priority Order (Non-Negotiable)
 Following TigerStyle and oxabl/docs/TIGER_STYLE.md, every design trade-off is resolved in strict priority order:
-Safety & Correctness: Byte-identical output and exit codes against upstream rg 16.0.0, zero unsafe code in every crate, zero panics on valid or adversarial inputs, explicit bounds on every loop/queue/buffer, and high assertion density.
+Safety & Correctness: Byte-identical output and exit codes against upstream rg 16.0.0, unsafe code only in the neog_sys crate (every block documented and guarded), zero panics on valid or adversarial inputs, explicit bounds on every loop/queue/buffer, and high assertion density.
 Performance: Mechanical sympathy for the OS, cache hierarchy (L1i/L1d/L2/L3), branch predictor, SIMD units (AVX-512/AVX2/NEON), and LLVM optimizer.
 Developer Experience: Clean 70-line functions, explicit naming with units last, zero technical debt, and self-contained cargo xtask verification.
 1.2 The Byte-Identical Oracle Contract
@@ -13,7 +13,7 @@ Deterministic modes (single file, stdin, --sort, --sortr, -j 1, --files sorted):
 Parallel unsorted mode (-j N with N > 1): The set of per-file output blocks MUST be byte-identical to upstream rg 16.0.0, and lines from two different files MUST NEVER interleave within a file's output block.
 Any divergence from upstream rg 16.0.0 is a P0 correctness bug, not an acceptable optimization trade-off.
 1.3 Explicit Scope, unsafe Policy, and Vetted Safe-API Dependencies
-Workspace unsafe Policy: #![forbid(unsafe_code)] is enforced strictly across every crate of the workspace (including rgx_bench and xtask), and `cargo xtask tigerstyle` rejects any `unsafe` block.
+Workspace unsafe Policy: #![forbid(unsafe_code)] is enforced strictly across every crate of the workspace (including rgx_bench and xtask) except one leaf crate, neog_sys, where all unsafe lives for measured speed. Safe code is preferred: an unsafe change stays only if it beats the best safe variant. neog_sys exports a safe API only (no `pub unsafe fn`), depends on std and neog_common at most (plus an external crate its change names), and does not inherit the workspace lints: it keeps its own [lints] tables, which hold every [workspace.lints.clippy] entry at the same level plus undocumented_unsafe_blocks = "deny", multiple_unsafe_ops_per_block = "deny", and unsafe_op_in_unsafe_fn = "deny", and its root carries #![deny(unsafe_op_in_unsafe_fn)]. Each unsafe block does one operation, has a `// SAFETY:` comment directly above it that names the invariant, and has assert!s just before it that check the invariant at run time (assertions stay on in release). SIMD paths detect the CPU feature at run time and fall back to safe code. Differential tests compare each unsafe path with the safe path. Only neog_search, neog_regex, neog_printer, and neog may depend on neog_sys. `cargo xtask tigerstyle` rejects `unsafe` outside neog_sys, any `unsafe` block, fn, or impl in neog_sys without a `// SAFETY:` comment on the line(s) directly above it, any `pub unsafe fn`, a neog_sys manifest that inherits the workspace lints or lacks an entry above, a crate other than neog_sys that does not carry #![forbid(unsafe_code)], and a dependency on neog_sys from a crate that is not listed.
 Vetted External Safe-API Crates: memchr, regex-automata, regex-syntax, aho-corasick, encoding_rs, pulp (safe runtime AVX-512/AVX2/NEON dispatch), bytecount (safe SIMD popcount), itoa, crossbeam-deque (lock-free Chase-Lev work-stealing), rustix (safe Linux getdents64/openat/fadvise wrappers), mimalloc (rgx binary only), and stats_alloc (rgx_bench/tests/alloc_budget.rs only).
 --mmap / --no-mmap: Accepted as valid CLI flags for 1:1 CLI compatibility, but --mmap operates as a safe no-op using the buffered IoArena reader (because mmap over mutable files is inherently unsafe due to concurrent truncation SIGBUS UB). The oracle runs rg --no-mmap when testing mid-file NUL-byte boundaries past 64 KiB where upstream --mmap intentionally skips binary checks.
 Area
@@ -325,7 +325,7 @@ cargo xtask ci
 Runs fmt --check, tigerstyle, test --workspace ([profile.test] unwind), alloc-budget (sequential), and oracle.
 Yes (PR Gate)
 cargo xtask tigerstyle
-Runs cargo clippy with strict TigerStyle lints, verifies 0 warnings, 0 unsafe blocks, 0 ad-hoc #[allow] attributes, 100-col line lengths, and const size assertions.
+Runs cargo clippy with strict TigerStyle lints, verifies 0 warnings, unsafe only in neog_sys and only with a `// SAFETY:` comment (no pub unsafe fn), the neog_sys lint tables and dependents boundary, 0 ad-hoc #[allow] attributes, 100-col line lengths, and const size assertions.
 Yes (PR Gate)
 cargo xtask oracle
 Runs the full differential test suite comparing rgx vs pinned rg 16.0.0 byte-for-byte.
@@ -374,7 +374,7 @@ regex-stress (20 MiB mixed source code, 25 diverse regexes): Measures ACCEL DFA 
 8. Agent Swarm Execution Plan (Parallel Milestones & Ownership)
 Milestone 0: Scaffold & Frozen Contracts (1 Agent — Blocking Foundation)
 Deliverables: Cargo workspace, root Cargo.toml (TigerStyle lints + Fat LTO), clippy.toml, rustfmt.toml (max_width = 100), pinned rg 16.0.0 (669cb4c755db20b26c3af3d923c042ae224c7496) in xtask/src/oracle.rs, complete frozen rgx_common (all newtypes, CachePadded<T>, limits, LUTs incl. BYTE_FREQ_RANK, IoArena, PathScratch, exact WalkConfig/SearchConfig/PrinterConfig, SearchTarget, WalkVisitor/WalkControl, SearchFastPath, effective_binary_mode, MatchSpan, MatchLineView, MatchBatchView, LineMatchRecord + flag constants, CaptureSlots, ReplacementTemplate, fused PrinterSink trait (incl. on_binary_detected/stop_after_binary_match, all methods ≤ 5 args), OutputSink, FileStats, SearchStats, Diagnostic, Severity, ErrorSink), xtask skeleton, rgx_bench/tests/alloc_budget.rs (harness = false).
-Exit Gate: cargo xtask ci passes on empty skeleton; unsafe_code = "forbid", 70-line / 5-arg limits, and all const size/Copy assertions verified active.
+Exit Gate: cargo xtask ci passes on empty skeleton; unsafe_code = "forbid" (workspace lints; neog_sys has its own tables), 70-line / 5-arg limits, and all const size/Copy assertions verified active.
 Milestone 1: Fully Decoupled Parallel Core Subsystems (4 Agents Concurrently)
 Agent A (rgx_flags): Table-driven CLI parser (const FLAGS: &[FlagSpec]), RIPGREP_CONFIG_PATH, RIPGREP_THREADS, --in/--in0, -G/--glob-not, --max-bytes, LowArgs → rgx_common configs, full precedence unit tests.
 Agent B (rgx_ignore + rgx_walk): Lock-free Arc<IgnoreNode> tiered matcher ((entry_name, is_dir) basename fast path with transitive has_path_rules, .git file support, POSIX bracket classes, invalid-UTF-8 resilience), Chase-Lev crossbeam-deque parallel walker, walker-owned Linux rustix getdents64/d_type/openat/O_NOATIME (immediate same-file EPERM retry) + zero negative ignore probes on downward child traversal (with full startup upward ancestor walk; safe std::fs fallback on macOS/Windows), --in/--in0, --files, --sort.
@@ -394,7 +394,7 @@ Agent I (rgx_regex Custom Engines): Implement pulp pure-ASCII sub-window detecto
 Agent J (fuzz + Differential Verification): Run 10M+ differential fuzz iterations (rgx_regex vs regex-automata vs rg 16.0.0) and cargo xtask mutants on rgx_regex and rgx_search.
 Exit Gate: Zero fuzzing discrepancies, 100% xtask oracle parity, verified instruction-count speedup on regex-stress.
 Agent PR Checklist (Mandatory Before Every Merge)
-Zero unsafe blocks anywhere in workspace crates.
+Zero unsafe blocks outside neog_sys; every unsafe block in neog_sys has a `// SAFETY:` comment, run-time assertions for its invariant, and a differential test against the safe path.
 Every modified/new function is ≤ 70 lines and ≤ 5 arguments; crate averages ≥ 2 assertions per non-trivial function (assert! preferred over debug_assert!).
 Every high-frequency struct has compile-time size_of, align_of, and Copy assertions.
 cargo xtask tigerstyle passes with 0 warnings and 0 ad-hoc #[allow] annotations.
