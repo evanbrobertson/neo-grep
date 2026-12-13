@@ -10,6 +10,7 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::thread::{Builder, JoinHandle};
 
 use neog_common::{GlobPattern, SearchConfig, SearchTarget};
 use neog_ignore::Glob;
@@ -215,11 +216,18 @@ fn sniff(path: &Path) -> Option<Tool> {
 
 /// The output of a child process, as a reader. At the end of the output the exit status is
 /// checked, and a failure becomes a read error that carries the child's standard error.
+///
+/// The standard error is drained by a thread from the start, as in `rg`, so a child that
+/// writes a lot of it never blocks, and `close` waits for the exit status alone.
 pub struct ChildReader {
     child: Child,
     /// `None` once `close` has dropped it.
     stdout: Option<ChildStdout>,
+    /// The thread that reads the standard error to its end. `None` once it has been joined.
+    stderr: Option<JoinHandle<Vec<u8>>>,
     failure_prefix: String,
+    /// Set when a read returned no bytes, so the child had written all it had to write.
+    eof: bool,
     checked: bool,
 }
 
@@ -501,20 +509,41 @@ impl Unpacked {
 
 /// The message `rg` shows for a child's standard error, which it trims first.
 fn framed(stderr: &str) -> String {
-    format!("\n{RULE}\n{}\n{RULE}", stderr.trim())
+    let text = stderr.trim();
+    if text.is_empty() {
+        return "<stderr is empty>".to_owned();
+    }
+    format!("\n{RULE}\n{text}\n{RULE}")
 }
 
 impl ChildReader {
     fn spawn(mut command: Command, failure_prefix: String) -> io::Result<Self> {
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn()?;
-        let Some(stdout) = child.stdout.take() else {
+        let (Some(stdout), Some(mut pipe)) = (child.stdout.take(), child.stderr.take()) else {
+            child.kill().ok();
+            child.wait().ok();
             return Err(io::Error::other("the child has no standard output"));
+        };
+        let drain = Builder::new().spawn(move || {
+            let mut stderr = Vec::new();
+            pipe.read_to_end(&mut stderr).ok();
+            stderr
+        });
+        let stderr = match drain {
+            Ok(handle) => handle,
+            Err(error) => {
+                child.kill().ok();
+                child.wait().ok();
+                return Err(error);
+            }
         };
         Ok(Self {
             child,
             stdout: Some(stdout),
+            stderr: Some(stderr),
             failure_prefix,
+            eof: false,
             checked: false,
         })
     }
@@ -549,36 +578,40 @@ impl ChildReader {
     }
 
     /// Waits for the child and turns a failure into an error that carries its standard error.
-    /// With `forgive_signal`, a child that a signal ended has failed for no fault of its own.
-    fn check_exit(&mut self, forgive_signal: bool) -> io::Result<()> {
-        let mut stderr = Vec::new();
-        if let Some(mut pipe) = self.child.stderr.take() {
-            pipe.read_to_end(&mut stderr).ok();
-        }
+    ///
+    /// This is `rg`'s rule. When the output was not read to its end, a failed child that wrote
+    /// nothing to standard error is taken to have died of the closed pipe, which has no
+    /// portable test: `SIGPIPE` leaves no exit code, and a tool may exit with its own code
+    /// when its write fails. A failed child that did write has a message to show, whether or
+    /// not a signal ended it.
+    fn check_exit(&mut self, prefix: &str) -> io::Result<()> {
         let status = self.child.wait()?;
-        if status.success() || (forgive_signal && status.code().is_none()) {
+        let Some(drain) = self.stderr.take() else {
+            return Ok(());
+        };
+        if status.success() {
+            return Ok(());
+        }
+        let stderr = drain.join().unwrap_or_default();
+        if !self.eof && stderr.is_empty() {
             return Ok(());
         }
         let text = String::from_utf8_lossy(&stderr);
-        Err(io::Error::other(format!(
-            "{}{}",
-            self.failure_prefix,
-            framed(&text)
-        )))
+        Err(io::Error::other(format!("{prefix}{}", framed(&text))))
     }
 
     /// Ends the read before the output is over, as `rg` does when a search stops early (`-l`,
     /// `-q`, `-m`). The pipe is closed, so a child with more to write stops, and the child is
-    /// waited for. A child that failed on its own (a damaged file, trailing bytes) still
-    /// reports its error, which a child that the closed pipe stopped does not: it dies of
-    /// `SIGPIPE`, so it has no exit code.
+    /// waited for. A child that failed on its own (a damaged file, trailing bytes) reports its
+    /// error, without the failure prefix, which `rg` adds only to the error of a read. A child
+    /// that the closed pipe stopped has written none.
     pub fn close(&mut self) -> io::Result<()> {
         if self.checked {
             return Ok(());
         }
         self.checked = true;
         drop(self.stdout.take());
-        self.check_exit(true)
+        self.check_exit("")
     }
 }
 
@@ -589,8 +622,10 @@ impl Read for ChildReader {
         };
         let count = stdout.read(buffer)?;
         if count == 0 && !buffer.is_empty() && !self.checked {
+            self.eof = true;
             self.checked = true;
-            self.check_exit(false)?;
+            let prefix = std::mem::take(&mut self.failure_prefix);
+            self.check_exit(&prefix)?;
         }
         Ok(count)
     }
@@ -682,8 +717,55 @@ mod tests {
         let mut first = [0_u8; 2];
         reader.read_exact(&mut first).unwrap();
         let error = reader.close().unwrap_err();
-        assert_eq!(error.to_string(), format!("failed: \n{RULE}\noops\n{RULE}"));
+        assert_eq!(error.to_string(), format!("\n{RULE}\noops\n{RULE}"));
         assert!(reader.close().is_ok(), "the error comes once");
+    }
+
+    #[test]
+    fn a_child_with_no_message_is_a_framed_read_error_at_the_end_of_the_output() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo line; exit 3"]);
+        let mut reader = ChildReader::spawn(command, "failed: ".to_owned()).unwrap();
+        let error = reader.read_to_end(&mut Vec::new()).unwrap_err();
+        assert_eq!(error.to_string(), "failed: <stderr is empty>");
+    }
+
+    #[test]
+    fn a_child_that_the_closed_pipe_stopped_after_it_wrote_to_stderr_reports() {
+        // The message is out before the output is, so the read cannot end before it. The child
+        // then writes until the closed pipe kills it with `SIGPIPE`: it has no exit code, and
+        // still has an error to show.
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            "echo oops >&2; echo line; while :; do echo more; done",
+        ]);
+        let mut reader = ChildReader::spawn(command, "failed: ".to_owned()).unwrap();
+        let mut first = [0_u8; 2];
+        reader.read_exact(&mut first).unwrap();
+        let error = reader.close().unwrap_err();
+        assert_eq!(error.to_string(), format!("\n{RULE}\noops\n{RULE}"));
+    }
+
+    #[test]
+    fn a_child_that_failed_with_no_message_is_forgiven_when_the_read_ends_early() {
+        // A tool whose write to the closed pipe fails can exit with a code of its own.
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo line; exit 3"]);
+        let mut reader = ChildReader::spawn(command, "failed: ".to_owned()).unwrap();
+        let mut first = [0_u8; 2];
+        reader.read_exact(&mut first).unwrap();
+        assert!(reader.close().is_ok());
+    }
+
+    #[test]
+    fn a_child_that_writes_a_lot_to_stderr_does_not_block() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "head -c 1000000 /dev/zero >&2; echo fine"]);
+        let mut reader = ChildReader::spawn(command, String::new()).unwrap();
+        let mut sink = Vec::new();
+        reader.read_to_end(&mut sink).unwrap();
+        assert_eq!(sink, b"fine\n");
     }
 
     #[test]

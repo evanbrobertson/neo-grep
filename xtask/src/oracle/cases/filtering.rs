@@ -329,6 +329,23 @@ fn symlinks() -> Vec<Case> {
     )
 }
 
+/// A failed preprocessor is an error when its output is read to the end, with `<stderr is
+/// empty>` for no message. A search that quits at the first match forgives a child that failed
+/// silently, and reports one that wrote a message, without the failure prefix.
+fn failing_preprocessors() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for script in ["fail-quiet.sh", "fail-loud.sh"] {
+        let pre = format!("@ROOT@/pre/{script}");
+        for flags in [&[][..], &["-l"], &["-m1"]] {
+            let mut args = vec!["--pre", &pre];
+            args.extend(flags);
+            args.extend(["foo", "pre/data.txt"]);
+            cases.push(Case::new("pre", &args));
+        }
+    }
+    cases
+}
+
 fn preprocessors() -> Vec<Case> {
     let pre = "@ROOT@/pre/upper.sh";
     batch(
@@ -477,6 +494,7 @@ pub fn cases() -> Vec<Case> {
     cases.extend(ignore_trees());
     cases.extend(symlinks());
     cases.extend(preprocessors());
+    cases.extend(failing_preprocessors());
     cases.extend(compressed());
     cases
 }
