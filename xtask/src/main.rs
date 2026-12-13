@@ -27,7 +27,7 @@ usage: cargo xtask <command>
 
 commands:
   ci          fmt --check, tigerstyle, test --workspace, alloc-budget, oracle
-  tigerstyle  clippy -D warnings plus the unsafe, allow, line-length, and lint-inheritance rules
+  tigerstyle  clippy -D warnings plus the unsafe (neog_sys only), allow, line-length, and lint rules
   oracle      differential suite: neog vs pinned rg (--release, --filter S, --list, -v)
               NEOG_ORACLE_BIN=/path replaces the binary under test
   bench       wall-time neog vs rg on the 4 corpus presets, parity-checked

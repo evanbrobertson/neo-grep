@@ -1,0 +1,45 @@
+[package]
+name = "neog_sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# The only crate that may hold `unsafe`, so it keeps its own lint tables instead of
+# `[lints] workspace = true`. `cargo xtask tigerstyle` checks that the clippy table still
+# holds every `[workspace.lints.clippy]` entry.
+[lints.rust]
+unused_must_use = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+too_many_lines = "deny"
+too_many_arguments = "deny"
+unwrap_used = "deny"
+expect_used = "warn"
+let_underscore_must_use = "deny"
+cast_possible_truncation = "deny"
+cast_sign_loss = "deny"
+cast_possible_wrap = "deny"
+disallowed_methods = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+large_types_passed_by_value = "warn"
+large_enum_variant = "warn"
+fn_params_excessive_bools = "warn"
+collapsible_if = "allow"
+collapsible_else_if = "allow"
+struct_excessive_bools = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+# Rust 1.100 pedantic lint; conflicts with `len_zero` inside `const assert!` and forces noisy `[] as [T; 0]` casts.
+assert_is_empty = "allow"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[dependencies]
