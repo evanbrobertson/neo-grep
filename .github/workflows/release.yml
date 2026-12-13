@@ -11,6 +11,13 @@ on:
           upload again. Empty: run release-please / verify build only.
         required: false
         default: ""
+      dry_run:
+        description: >-
+          Build and smoke-test every target and upload the archives as workflow
+          artifacts. No release-please, no tag, no release upload.
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -19,6 +26,7 @@ permissions:
 jobs:
   release-please:
     name: Release Please
+    if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     concurrency:
       group: release-please
@@ -37,9 +45,11 @@ jobs:
   build-binaries:
     name: Build Release Binary (${{ matrix.target }})
     needs: release-please
+    # `!cancelled()` lets the job run when release-please is skipped by `dry_run`.
     if: >-
-      ${{ (github.event_name == 'push' && needs.release-please.outputs.neog_released == 'true')
-      || (github.event_name == 'workflow_dispatch' && inputs.tag != '') }}
+      ${{ !cancelled() && (
+      (github.event_name == 'push' && needs.release-please.outputs.neog_released == 'true')
+      || (github.event_name == 'workflow_dispatch' && (inputs.dry_run || inputs.tag != ''))) }}
     strategy:
       fail-fast: false
       matrix:
@@ -61,6 +71,8 @@ jobs:
           ref: ${{ inputs.tag }}
       - uses: ./.github/actions/setup-rust
         with:
+          # `build-pgo` merges profiles with the toolchain's own `llvm-profdata`.
+          components: llvm-tools
           targets: ${{ matrix.target }}
       - name: Install musl tools (Linux musl target)
         if: matrix.target == 'x86_64-unknown-linux-musl'
@@ -69,23 +81,42 @@ jobs:
         # release-please bumps `[workspace.package] version` and leaves the lock file behind.
         # This touches the workspace crates only; every dependency stays as locked.
         run: cargo update --workspace
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }} -p neog
+      - name: Build release binary (profile-guided)
+        # Fat LTO, one codegen unit and PGO: the binary the benchmarks publish. It trains on
+        # corpora xtask generates, then writes target/<triple>/release/neog-pgo.
+        run: cargo xtask build-pgo --no-bolt --target ${{ matrix.target }}
       - name: Smoke test binary
-        run: target/${{ matrix.target }}/release/neog --version
+        shell: bash
+        env:
+          BINARY: target/${{ matrix.target }}/release/neog-pgo
+        run: |
+          set -euo pipefail
+          "$BINARY" --version
+          printf 'alpha\nneedle\nomega\n' > smoke.txt
+          [ "$("$BINARY" -c needle smoke.txt)" = 1 ]
+          ls -l "$BINARY"
       - name: Package archive and checksum
         shell: bash
         env:
-          TAG: ${{ inputs.tag || needs.release-please.outputs.neog_tag }}
+          TAG: ${{ inputs.tag || needs.release-please.outputs.neog_tag || 'dry-run' }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
           mkdir -p dist "dist/neog-${TAG}-${TARGET}"
-          cp "target/${TARGET}/release/neog" "dist/neog-${TAG}-${TARGET}/neog"
+          cp "target/${TARGET}/release/neog-pgo" "dist/neog-${TAG}-${TARGET}/neog"
           cp README.md "dist/neog-${TAG}-${TARGET}/README.md"
           tar -czf "dist/neog-${TAG}-${TARGET}.tar.gz" -C dist "neog-${TAG}-${TARGET}"
           (cd dist && sha256sum "neog-${TAG}-${TARGET}.tar.gz" > "neog-${TAG}-${TARGET}.tar.gz.sha256")
+      - name: Upload workflow artifact (dry run)
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: neog-dry-run-${{ matrix.target }}
+          path: dist/*.tar.gz*
+          retention-days: 7
+          if-no-files-found: error
       - name: Upload release assets
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
