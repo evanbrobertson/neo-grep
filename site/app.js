@@ -167,6 +167,9 @@
     if (!container) return;
     container.innerHTML = '';
 
+    var panel = document.getElementById('bench-chart');
+    if (panel) panel.setAttribute('aria-labelledby', 'tab-' + state.tabId);
+
     data.tabs.forEach(function (tab, idx) {
       var isActive = tab.id === state.tabId;
       var btn = el('button', 'tab-btn' + (isActive ? ' active' : ''), tab.label);

@@ -1,0 +1,14 @@
+# Cloudflare Workers Static Assets headers (this file is not served).
+# Rules that match one path add their headers together, and a header set twice is joined with a
+# comma, so Cache-Control sits only on the fingerprinted paths. Everything else keeps the
+# platform default (`public, max-age=0, must-revalidate` with an ETag), which suits the HTML, CSS
+# and JS: they keep their names.
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Cross-Origin-Opener-Policy: same-origin
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
