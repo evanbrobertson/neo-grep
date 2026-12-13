@@ -21,7 +21,7 @@
       "id": "suite41",
       "label": "41-Case Suite Summary",
       "shortLabel": "41-CASE SUITE",
-      "subtitle": "Full neo-grep 41-case stress suite · Piped stdout · 100% exact/sorted parity across all 41 cases",
+      "subtitle": "41 cases · piped stdout",
       "summaryStats": {
         "totalCases": 41,
         "bgrepTotalMs": 615.24,
@@ -37,7 +37,7 @@
         "neogWinsVsRg": 41,
         "neogWinsHead": 37
       },
-      "note": "Both neog and bgrep 0.1.7 beat ripgrep 16.0.0 on all 41/41 cases with 100% byte/line parity. neog wins the 41-case grand total at 408.41 ms (3.99× vs rg), ahead of bgrep's 615.24 ms (2.65×). It takes the total of every corpus: tiny-tree (72.17 ms vs bgrep's 86.04 ms), dense-match (138.39 ms vs 287.26 ms), huge-sparse (90.72 ms vs 102.10 ms) and regex-stress (107.13 ms vs 139.84 ms), and leads the 41-case geomean (2.74× vs bgrep's 2.19×). bgrep wins 4 of 41 cases head to head (all of them in regex-stress); neog wins 37.",
+      "note": "neog is faster than rg on all 41 cases (3.99× overall) and faster than bgrep on 37 of them (bgrep: 2.65× overall). The four cases bgrep wins are regex patterns that each finish in under 1 ms.",
       "rows": [
         {
           "name": "tiny-tree (5 cases)",
@@ -125,8 +125,8 @@
       "id": "denseHuge",
       "label": "Dense & 500 MiB",
       "shortLabel": "DENSE & 500 MiB",
-      "subtitle": "All 7 dense-match (50 MiB) + 4 huge-sparse (500 MiB) + single-threaded dense-50m -j1",
-      "note": "On 500 MiB huge-sparse, neog (7.6 MiB RSS) and bgrep (6.1 MiB) stream bounded buffers for a 66×–83× memory cut vs rg's 506 MiB mmap. On the 50 MiB dense log neog searches the file in chunks on several threads, so its RSS is 7.7–15.6 MiB against rg's 55.9 MiB. neog crushes dense --json (61.39 ms, 10.76× vs rg, 3.13× faster than bgrep) and --count-matches (4.77 ms, 12.55× vs rg), and wins 7 of 7 dense cases head to head against bgrep. On huge-sparse neog wins all four cases (literal, -i, -l, -c) and bgrep wins none, by 1-19%. At -j1 on the dense log neog takes 25.97 ms against bgrep's 26.42 ms.",
+      "subtitle": "50 MiB dense log, 500 MiB sparse file, one -j1 run",
+      "note": "neog is faster than rg and bgrep on every dense-match and huge-sparse case. On the 500 MiB file it peaks at 7.6 MiB where rg maps 506 MiB; on the 50 MiB dense log it uses more than bgrep (7.7–15.6 MiB) because it searches in chunks on several threads.",
       "rows": [
         {
           "name": "dense-match plain",
@@ -326,8 +326,8 @@
       "id": "tinyTree",
       "label": "50k-File Tree",
       "shortLabel": "50K-FILE TREE",
-      "subtitle": "50,000-file directory walk & search · neog wins 5/5 wall time and 4/5 peak RSS",
-      "note": "neog sweeps all 5/5 cases on the 50,000-file tree, led by --files at 4.10 ms (3.39× faster than rg's 13.91 ms and 1.58× faster than bgrep's 6.49 ms). Average peak RSS is 6.3 MiB for neog, 6.3 MiB for bgrep and 8.4 MiB for rg; neog_walk's traversal is allocation-budgeted (+2 heap allocations per 1,000 walked files).",
+      "subtitle": "50,000-file directory walk and search",
+      "note": "neog is fastest on all 5 cases, with its largest lead on --files (3.39× vs rg, 1.58× vs bgrep). Its peak memory is about the same as bgrep's.",
       "rows": [
         {
           "name": "tiny-tree literal",
@@ -415,8 +415,8 @@
       "id": "realRust",
       "label": "Real Rust Trees",
       "shortLabel": "REAL RUST TREES",
-      "subtitle": "rust-3.9k (76 MiB) + crates-65k (1.22 GiB) · searches over real Rust source trees",
-      "note": "On real Rust trees neog is ahead of bgrep 0.1.7 on 4 of the 8 'fn ', -l, -c and 3-way-alt cases; bgrep leads rust-3.9k literal 'fn ', rust-3.9k -l fn, rust-3.9k -c fn, rust-3.9k 3-way alt by 1-6% (under 1 ms each). --sort path: neog sorts in parallel behind a bounded reorder window, 218.16 ms on crates-65k against bgrep's 233.69 ms and rg's 670.63 ms (3.07× vs rg), and 13.20 ms on rust-3.9k (2.69× vs rg, 1.15× faster than bgrep's 15.22 ms). The cost is memory: 10.6 MiB on rust-3.9k (rg: 6.1, bgrep: 13.1) and 30.0 MiB on crates-65k (rg: 22.0, bgrep: 31.8). neog uses lower peak RSS than bgrep on 4/6 rust-3.9k cases and beats it on --files across both repos (1.97 ms & 13.11 ms) and stays 100% byte-identical on crates-65k \\w{5} at 85.7 MiB RSS, where bgrep leaked +6,539 extra lines from binary NUL-containing test fixtures (at 126.0 MiB RSS). On \\w{5}, which has no literal to skip with, neog takes 0.99× of rg's time (674.64 ms vs 679.70 ms). crates-65k is a fixed copy of ~/.cargo/registry/src (78,310 files, 1.22 GiB) that every tool searched.",
+      "subtitle": "rust-3.9k (76 MiB) and crates-65k (1.22 GiB)",
+      "note": "neog is faster than rg on all 13 cases. bgrep is 1–6% faster on four short rust-3.9k searches (under 1 ms each), and on crates-65k \\w{5} it prints 6,539 extra lines from binary files that rg and neog do not. Parallel --sort path uses more memory than rg's single-threaded sort.",
       "rows": [
         {
           "name": "rust-3.9k literal 'fn '",
@@ -632,8 +632,8 @@
       "id": "compressed",
       "label": "Compressed (-z) & -j1 Regex",
       "shortLabel": "-z & -j1 REGEX",
-      "subtitle": "40 .zst/.gz files (tree vs flat dir) + 3 regex patterns at -j1 and at the default thread count",
-      "note": "Compressed input: .gz files and .zst files of up to 2 MiB compressed and 2 MiB decoded are decoded in process (flate2, and libzstd for .zst); larger or unusual .zst files go through a `zstd` child process. (1) .gz: neog takes 6.39 ms on the tree and 6.74 ms on the flat directory against rg's 11.14 ms/11.25 ms and bgrep's 8.99 ms/42.51 ms. (2) .zst: neog takes 4.06 ms on the tree and 4.40 ms flat against rg's 11.68 ms/11.67 ms and bgrep's 5.55 ms/22.25 ms. (3) At -j1 on 20 MiB regex-stress neog beats bgrep on 3/3 patterns (ticket, icase-alt, long-token). At the default thread count (-j12) neog leads bgrep on 3/3 (ticket, icase-alt, long-token).",
+      "subtitle": "40 .gz and .zst files, flat and in a tree; 3 regex patterns at -j1 and -j12",
+      "note": "neog is faster than rg and bgrep on every compressed-input search (.gz and .zst, flat and in a tree) and on all three regex patterns at -j1 and at the default thread count. It decodes .gz and .zst files up to 2 MiB in process; larger .zst files go through a zstd child process.",
       "rows": [
         {
           "name": "tree zst-40 -z 'fn '",
@@ -823,8 +823,8 @@
       "id": "regex25",
       "label": "All 25 Regex Stress",
       "shortLabel": "ALL 25 REGEX",
-      "subtitle": "All 25 regex-stress patterns on 20 MiB stress.txt · 100% exact parity · Both beat rg 25/25",
-      "note": "All 25 regex patterns match rg 16.0.0 byte-for-byte. Both bgrep (139.84 ms total, 2.13× geomean) and neog (107.13 ms total, 2.58× geomean) beat rg (312.57 ms) 25/25. Peak RSS: rg 26.0 MiB, bgrep 6.6 MiB, neog 11.4 MiB on average (patterns that split the file across threads sit between 8.7 and 16.8 MiB). neog wins 21/25 head to head; bgrep wins icase-warning, word-data, email, todo-comment by 3-12% (under 1 ms each); on long-token ([A-Za-z0-9]{40,}) neog is well ahead at 4.59 ms vs bgrep's 15.23 ms and rg's 36.53 ms (7.96×).",
+      "subtitle": "25 regex patterns on a 20 MiB file",
+      "note": "neog is faster than rg on all 25 patterns (2.58× geomean) and faster than bgrep on 21. bgrep wins four patterns by 3–12%, each under 1 ms. neog's largest lead is on long-token, where it is 3.32× faster than bgrep.",
       "rows": [
         {
           "name": "err-code",
@@ -1235,8 +1235,8 @@
       "workload": "500 MiB single file · rare needle",
       "rg": 506,
       "bgrep": 6.1,
-      "callout": "66×–83× less than rg",
-      "note": "Bounded streaming buffers eliminate rg's 506 MiB mmap RSS spike.",
+      "callout": "66× less than rg",
+      "note": "rg memory-maps the file; neog and bgrep stream it.",
       "winner": "bgrep",
       "neog": 7.6
     },
@@ -1245,8 +1245,8 @@
       "workload": "50 MiB log · 145 MB JSON output",
       "rg": 56,
       "bgrep": 5.7,
-      "callout": "4.9× less RSS · 10.8× faster",
-      "note": "neog cuts RSS 4.9× vs rg while running 3.1× faster than bgrep; it searches the file in chunks on several threads, so its buffers cost more than bgrep's.",
+      "callout": "4.9× less than rg",
+      "note": "neog buffers more than bgrep because it searches in chunks on several threads.",
       "winner": "bgrep",
       "neog": 11.5
     },
@@ -1255,8 +1255,8 @@
       "workload": "50,000-file directory walk",
       "rg": 9.2,
       "bgrep": 6.4,
-      "callout": "Lowest RSS + fastest (4.10 ms)",
-      "note": "neog_walk holds +2 heap allocs per 1,000 walked files.",
+      "callout": "Lowest RSS",
+      "note": "+2 heap allocations per 1,000 walked files.",
       "winner": "neog",
       "neog": 6.2
     },
@@ -1266,7 +1266,7 @@
       "rg": 6.1,
       "bgrep": 13.1,
       "callout": "1.2× lower than bgrep",
-      "note": "Parallel --sort buffers out-of-order results in a bounded window; rg's single-threaded sort stays lowest.",
+      "note": "Parallel sort buffers results in a bounded window; rg's single-threaded sort uses least.",
       "winner": "neog",
       "neog": 10.6
     },
@@ -1275,8 +1275,8 @@
       "workload": "78,310 files · 1.22 GiB Rust registry",
       "rg": 42.6,
       "bgrep": 29.8,
-      "callout": "Level with bgrep · 1.4× less than rg",
-      "note": "neog and bgrep peak within 0.1 MiB of each other on standard parallel searches of this tree; rg peaks at 43 MiB.",
+      "callout": "Level with bgrep",
+      "note": "neog and bgrep peak at the same level on parallel searches of this tree.",
       "winner": "bgrep",
       "neog": 29.9
     },
@@ -1285,8 +1285,8 @@
       "workload": "78,310 files · ~1.8 GB output",
       "rg": 141.6,
       "bgrep": 126,
-      "callout": "1.7× less than rg · 1.5× less than bgrep",
-      "note": "neog stays 100% parity-exact while bgrep leaked +6,539 binary lines.",
+      "callout": "1.5× less than bgrep",
+      "note": "bgrep also prints extra lines from binary files.",
       "winner": "neog",
       "neog": 85.7
     }
@@ -1301,7 +1301,7 @@
         "libc.so.6",
         "libm.so.6"
       ],
-      "notes": "Omits CJK encoding tables (~700 KB) & unwind tables; separate baseline binary needed for pre-AVX2 CPUs.",
+      "notes": "Omits the CJK encoding tables; needs an AVX2 CPU.",
       "cls": "bgrep",
       "featured": false
     },
@@ -1314,7 +1314,7 @@
         "libc.so.6",
         "libgcc_s.so.1"
       ],
-      "notes": "The binary the release archives ship, built with fat LTO, one codegen unit and profile-guided optimization (cargo xtask build-pgo --no-bolt). Full WHATWG/CJK encoding_rs + runtime CPUID SIMD dispatch + in-process gzip and zstd (libzstd, C); 6% smaller than rg, 862 KiB larger than bgrep. unsafe only in neog_sys (4 SIMD blocks); #![forbid(unsafe_code)] in every other crate.",
+      "notes": "Fat LTO, one codegen unit, profile-guided (cargo xtask build-pgo --no-bolt). Full encoding tables, runtime SIMD dispatch, in-process gzip and zstd. 6% smaller than rg.",
       "cls": "neog",
       "featured": true
     },
@@ -1328,7 +1328,7 @@
         "libgcc_s.so.1",
         "libpcre2-8.so.0"
       ],
-      "notes": "Dynamically links system libpcre2-8; uses unsafe SIMD intrinsics and mmap.",
+      "notes": "Links libpcre2-8 dynamically.",
       "cls": "rg",
       "featured": false
     }
@@ -1355,44 +1355,14 @@
     },
     "rows": [
       {
-        "feature": "Strict Oracle (stdout + stderr + exit)",
-        "rg": {
-          "status": "yes",
-          "text": "Reference (16.0.0)"
-        },
-        "neog": {
-          "status": "yes",
-          "text": "1,379 / 1,379 (100.0%)"
-        },
-        "bgrep": {
-          "status": "partial",
-          "text": "1,005 / 1,379 (72.9%)"
-        }
-      },
-      {
-        "feature": "Functional Parity (stdout + exit code)",
-        "rg": {
-          "status": "yes",
-          "text": "Reference (16.0.0)"
-        },
-        "neog": {
-          "status": "yes",
-          "text": "1,379 / 1,379 (100.0%)"
-        },
-        "bgrep": {
-          "status": "partial",
-          "text": "1,113 / 1,379 (80.7%)"
-        }
-      },
-      {
         "feature": "Memory Safety (unsafe / C)",
         "rg": {
           "status": "no",
-          "text": "No (unsafe SIMD / mmap)"
+          "text": "No (unsafe SIMD, mmap)"
         },
         "neog": {
           "status": "partial",
-          "text": "Partial (4 SIMD unsafe blocks in neog_sys, forbid elsewhere; C: mimalloc, libzstd)"
+          "text": "Partial (4 unsafe SIMD blocks; C: mimalloc, libzstd)"
         },
         "bgrep": {
           "status": "yes",
@@ -1403,15 +1373,15 @@
         "feature": "Full WHATWG / CJK Encodings",
         "rg": {
           "status": "yes",
-          "text": "Yes (encoding_rs)"
+          "text": "Yes"
         },
         "neog": {
           "status": "yes",
-          "text": "Yes (full WHATWG + CJK)"
+          "text": "Yes"
         },
         "bgrep": {
           "status": "no",
-          "text": "No (omits CJK ~700 KB)"
+          "text": "No (omits CJK)"
         }
       },
       {
@@ -1433,30 +1403,30 @@
         "feature": "-z Compressed Formats",
         "rg": {
           "status": "yes",
-          "text": "7 formats (subproc)"
+          "text": "7 formats (subprocess)"
         },
         "neog": {
           "status": "yes",
-          "text": "7 formats (.gz, .zst up to 2 MiB in-process; rest subproc)"
+          "text": "7 formats (.gz, .zst in process)"
         },
         "bgrep": {
           "status": "partial",
-          "text": ".gz / .zst only (in-process)"
+          "text": ".gz, .zst only"
         }
       },
       {
         "feature": "-P PCRE2 (Lookaround & Backrefs)",
         "rg": {
           "status": "yes",
-          "text": "Yes (libpcre2-8)"
+          "text": "Yes"
         },
         "neog": {
           "status": "no",
-          "text": "Deferred (Phase 2)"
+          "text": "Deferred"
         },
         "bgrep": {
           "status": "yes",
-          "text": "Yes (pure safe Blood)"
+          "text": "Yes"
         }
       },
       {
@@ -1467,26 +1437,26 @@
         },
         "neog": {
           "status": "yes",
-          "text": "Yes (bounded reorder window)"
+          "text": "Yes (bounded window)"
         },
         "bgrep": {
           "status": "yes",
-          "text": "Yes (bounded frontier)"
+          "text": "Yes"
         }
       },
       {
         "feature": "Parallel Single-File Search",
         "rg": {
           "status": "no",
-          "text": "No (mmap, 1 thread)"
+          "text": "No (1 thread)"
         },
         "neog": {
           "status": "yes",
-          "text": "Yes (split by file size, up to 6 threads)"
+          "text": "Yes (up to 6 threads)"
         },
         "bgrep": {
           "status": "yes",
-          "text": "Yes (128–256 KiB chunks)"
+          "text": "Yes"
         }
       },
       {
@@ -1497,7 +1467,7 @@
         },
         "neog": {
           "status": "yes",
-          "text": "0/search, +2/1k walk files"
+          "text": "0 per search, +2 per 1,000 walked files"
         },
         "bgrep": {
           "status": "partial",

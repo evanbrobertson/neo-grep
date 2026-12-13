@@ -67,9 +67,9 @@
 
           <div class="stencil-stamps" aria-label="Engineering specifications">
             <span class="stamp stamp-cyan">DROP 01</span>
-            <span class="stamp stamp-lime">UNSAFE: 1 CRATE</span>
-            <span class="stamp stamp-amber">1,379/1,379 ORACLE</span>
-            <span class="stamp stamp-crimson">3.99× VS RG 16</span>
+            <span class="stamp stamp-lime">SAFE RUST</span>
+            <span class="stamp stamp-amber">TIGERSTYLE</span>
+            <span class="stamp stamp-crimson">DROP-IN RG 16</span>
           </div>
         </div>
 
@@ -83,7 +83,7 @@
           <div class="drop-slab-header">
             <div class="drop-kicker">
               <span class="drop-tag">DROP 01</span>
-              <span class="drop-spec">SYS-SPEC // RUST EDITION 2024 // UNSAFE ONLY IN NEOG_SYS (4 BLOCKS)</span>
+              <span class="drop-spec">SYS-SPEC // RUST</span>
             </div>
             <span class="drop-serial">NS-001-NEOG</span>
           </div>
@@ -93,7 +93,7 @@
               neo-grep <span class="drop-cmd">(neog)</span>
             </h2>
             <p class="drop-subtitle">
-              Drop-in ripgrep 16.0.0 replacement. Safe Rust by default: unsafe confined to 4 SIMD blocks in one crate. 100% oracle parity. Built TigerStyle.
+              Drop-in ripgrep 16.0.0 replacement. Safe Rust by default: unsafe is confined to 4 SIMD blocks in one crate.
             </p>
           </div>
 
@@ -101,22 +101,22 @@
             <div class="hero-stat-card stat-cyan">
               <div class="hero-stat-value">3.99×</div>
               <div class="hero-stat-label">41-CASE SUITE VS <code>rg 16.0</code></div>
-              <div class="hero-stat-meta">408.4 ms vs 1,631.3 ms · 41/41 wins</div>
+              <div class="hero-stat-meta">408.4 ms vs 1,631.3 ms</div>
             </div>
             <div class="hero-stat-card stat-lime">
               <div class="hero-stat-value">10.76×</div>
               <div class="hero-stat-label">DENSE <code>--json</code> VS <code>rg</code></div>
-              <div class="hero-stat-meta">3.13× vs bgrep · 145 MB piped output</div>
+              <div class="hero-stat-meta">3.13× vs bgrep</div>
             </div>
             <div class="hero-stat-card stat-amber">
               <div class="hero-stat-value">7.6 MiB</div>
               <div class="hero-stat-label">PEAK RSS ON 500 MiB FILE</div>
-              <div class="hero-stat-meta">vs rg 506 MiB · 66× lower memory</div>
+              <div class="hero-stat-meta">rg: 506 MiB</div>
             </div>
             <div class="hero-stat-card stat-crimson">
               <div class="hero-stat-value">1,379 / 1,379</div>
               <div class="hero-stat-label">EXACT <code>rg 16.0</code> PARITY</div>
-              <div class="hero-stat-meta">stdout, stderr &amp; exit codes byte-identical</div>
+              <div class="hero-stat-meta">stdout, stderr and exit code</div>
             </div>
           </div>
 
@@ -181,7 +181,7 @@
             MEMORY &amp; FOOTPRINT // FLAT STREAMING RSS
           </h2>
           <p class="section-lead-brick">
-            Bounded buffers replace <code>mmap</code> address-space spikes. Zero hot-path heap churn, full WHATWG/CJK encoding tables, and runtime SIMD dispatch inside a compact stripped binary.
+            Streaming buffers instead of <code>mmap</code>, in a compact stripped binary.
           </p>
         </div>
 
@@ -244,7 +244,7 @@
               <div class="score-meter-fill fill-lime" style="width: 100%;"></div>
             </div>
             <p class="score-caption">
-              Byte-identical <strong>stdout</strong>, <strong>stderr</strong>, and <strong>exit codes</strong> across every differential oracle and seeded CLI fuzz case against <code>rg 16.0.0</code>.
+              Every differential oracle and seeded CLI fuzz case matches <code>rg 16.0.0</code> byte for byte.
             </p>
           </div>
 
@@ -274,7 +274,7 @@
               <div class="score-meter-fill fill-amber-soft" style="width: 7.8%;"></div>
             </div>
             <p class="score-caption">
-              Measured on the exact same 1,379-case <code>rg 16.0.0</code> differential harness: 374 strict mismatches (266 stdout/exit mismatches).
+              Same harness: 374 strict mismatches, 266 of them in stdout or exit code.
             </p>
           </div>
         </div>
@@ -313,7 +313,7 @@
               </button>
             </div>
             <p class="code-slab-desc">
-              Builds the release binary with fat LTO, one codegen unit and profile-guided optimization, and writes it to <code>target/release/neog-pgo</code>. <code>cargo build --release -p neog</code> is a quicker build for development.
+              Builds the release binary (fat LTO, one codegen unit, profile-guided) to <code>target/release/neog-pgo</code>. <code>cargo build --release -p neog</code> is a quicker development build.
             </p>
             <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo xtask build-pgo</code></pre>
           </article>
@@ -329,7 +329,7 @@
               </button>
             </div>
             <p class="code-slab-desc">
-              Auto-generates synthetic corpora in <code>target/bench-corpus/</code> and verifies byte-for-byte parity on every single benchmark case.
+              Generates the corpora in <code>target/bench-corpus/</code> and checks every case against <code>rg</code> byte for byte.
             </p>
             <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo xtask bench --bin target/release/neog-pgo --runs 7</code></pre>
           </article>
@@ -345,7 +345,7 @@
               </button>
             </div>
             <p class="code-slab-desc">
-              Runs <code>rg</code>, <code>bgrep</code> and <code>neog</code> head-to-head with piped stdout and kernel <code>wait4</code> peak RSS capture.
+              Runs <code>rg</code>, <code>bgrep</code> and <code>neog</code> head-to-head: piped stdout, kernel <code>wait4</code> peak RSS.
             </p>
             <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> python3 bench/compare_rivals.py</code></pre>
           </article>
@@ -361,7 +361,7 @@
               </button>
             </div>
             <p class="code-slab-desc">
-              Enforces <code>rustfmt</code>, TigerStyle lints (<code>unsafe</code> only in <code>neog_sys</code>, each block with a <code>// SAFETY:</code> comment), unit tests, allocation budgets, and the complete <code>rg 16.0.0</code> oracle.
+              Runs <code>rustfmt</code>, the TigerStyle lints, unit tests, allocation budgets and the full <code>rg 16.0.0</code> oracle.
             </p>
             <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo xtask ci</code></pre>
           </article>
@@ -375,7 +375,7 @@
     <div class="container footer-inner">
       <div class="footer-brand">
         <span class="footer-sign">NEON SYSTEMS // THE FUTURE IS NEON // DROP 01: NEO-GREP</span>
-        <span class="footer-sub">UNSAFE ONLY IN ONE CRATE · TIGERSTYLE ARCHITECTURE · 100% RG 16.0.0 PARITY</span>
+        <span class="footer-sub">A TIGERSTYLE REIMPLEMENTATION OF RIPGREP 16.0.0</span>
       </div>
       <div class="footer-links">
         <a class="footer-gh-btn" href="https://github.com/evanbrobertson/neo-grep" target="_blank" rel="noopener noreferrer">

@@ -311,16 +311,16 @@
     var verdictSub;
     if (isSuite41) {
       verdictVal = s.neogTotal <= s.bgrepTotal ? 'neog #1' : 'neog not #1';
-      verdictSub = fmtMs(s.neogTotal) + ' vs ' + fmtMs(s.bgrepTotal) + ' · 100% parity (' + s.caseCount + '/' + s.caseCount + ')';
+      verdictSub = fmtMs(s.neogTotal) + ' vs ' + fmtMs(s.bgrepTotal);
     } else if (s.diffCount > 0) {
       verdictVal = '1 PARITY DIFF';
       verdictSub = bgrepDiffText(tab);
     } else if (s.neogWinsHead === s.caseCount) {
       verdictVal = 'neog ' + s.neogWinsHead + '/' + s.caseCount + ' SWEEP';
-      verdictSub = 'Beats both rg & bgrep on every case · 100% parity';
+      verdictSub = 'Beats rg and bgrep on every case';
     } else {
       verdictVal = 'neog ' + s.neogWinsHead + ' · bgrep ' + s.bgrepWinsHead;
-      verdictSub = 'Head-to-head wins (' + s.caseCount + ' cases) · 100% parity';
+      verdictSub = 'Head-to-head wins (' + s.caseCount + ' cases)';
     }
 
     container.appendChild(makeKpiCard('HEAD-TO-HEAD / PARITY', verdictVal, verdictSub));
