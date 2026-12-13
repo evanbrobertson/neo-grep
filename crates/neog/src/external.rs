@@ -275,10 +275,12 @@ impl DecodedZstd {
         decoder.set_max_window_size(ZSTD_WINDOW_MAX_BYTES);
         let mut bytes = SPARE_OUTPUT.with(|spare| std::mem::take(&mut *spare.borrow_mut()));
         bytes.clear();
-        let result = decode_frames(&mut source, &mut decoder, &mut bytes);
+        // A file that was given up is the odd one: its window may be 8 MiB and its output is up
+        // to a cap and a block. The next file is probably ordinary, so on an error the thread
+        // keeps neither buffer.
+        decode_frames(&mut source, &mut decoder, &mut bytes)?;
         SPARE_DECODER.with(|spare| *spare.borrow_mut() = Some(decoder));
-        let output = Self { bytes, position: 0 };
-        result.map(|()| output)
+        Ok(Self { bytes, position: 0 })
     }
 }
 
@@ -311,19 +313,24 @@ fn decode_frames<R: BufRead>(
         if decoder.content_size() > ZSTD_IN_PROCESS_MAX_CONTENT_BYTES {
             return Err(io::Error::other("the frame declares too much output"));
         }
-        loop {
-            let finished = decoder
-                .decode_blocks(&mut *source, BlockDecodingStrategy::UptoBlocks(1))
-                .map_err(io::Error::other)?;
-            decoder
-                .collect_to_writer(&mut *out)
-                .map_err(io::Error::other)?;
-            if out.len() as u64 > ZSTD_IN_PROCESS_MAX_CONTENT_BYTES {
-                return Err(io::Error::other("the file decodes to too much output"));
-            }
-            if finished {
-                break;
-            }
+        // `ruzstd` keeps a window's worth of bytes back before it hands any out, so the output
+        // collected so far is no measure of the work done: a frame with an 8 MiB window and no
+        // declared size would decode 8 MiB before the cap tripped. The strategy stops decoding
+        // after the first block that passes the cap, so the work is the cap plus one block.
+        let cap = usize::try_from(ZSTD_IN_PROCESS_MAX_CONTENT_BYTES).unwrap_or(usize::MAX);
+        assert!(out.len() <= cap, "an earlier frame went over the cap");
+        let budget = (cap - out.len()).saturating_add(1);
+        let finished = decoder
+            .decode_blocks(&mut *source, BlockDecodingStrategy::UptoBytes(budget))
+            .map_err(io::Error::other)?;
+        if !finished {
+            return Err(io::Error::other("the file decodes to too much output"));
+        }
+        decoder
+            .collect_to_writer(&mut *out)
+            .map_err(io::Error::other)?;
+        if out.len() as u64 > ZSTD_IN_PROCESS_MAX_CONTENT_BYTES {
+            return Err(io::Error::other("the file decodes to too much output"));
         }
         let stored = decoder.get_checksum_from_data();
         if stored.is_some_and(|stored| Some(stored) != decoder.get_calculated_checksum()) {
@@ -528,6 +535,8 @@ impl Drop for ChildReader {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Stdio;
+
     use super::*;
 
     fn glob(pattern: &str) -> GlobPattern {
@@ -601,5 +610,47 @@ mod tests {
         let mut sink = Vec::new();
         reader.read_to_end(&mut sink).unwrap();
         assert_eq!(sink, b"fine\n");
+    }
+
+    /// `zstd` output of `text` compressed from a pipe, so the frame declares no size.
+    fn zstd_piped(text: Vec<u8>, level: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut child = Command::new("zstd")
+            .args(["-q", "-c", level])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || input.write_all(&text).unwrap());
+        let packed = child.wait_with_output().unwrap().stdout;
+        writer.join().unwrap();
+        packed
+    }
+
+    #[test]
+    fn a_frame_with_a_big_window_and_no_size_is_given_up_after_about_the_cap() {
+        // About 20 MiB of text in a few hundred bytes, with the 8 MiB window of `-19`.
+        let text = b"hit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".repeat(400_000);
+        let packed = zstd_piped(text, "-19");
+        assert!(packed.len() < 4 * 1024);
+        let mut decoder = FrameDecoder::new();
+        decoder.set_max_window_size(ZSTD_WINDOW_MAX_BYTES);
+        let mut out = Vec::new();
+        let result = decode_frames(&mut &packed[..], &mut decoder, &mut out);
+        assert!(result.is_err(), "the file decodes to far more than the cap");
+        // A block is at most 128 KiB, so the cap is passed after three.
+        let blocks = decoder.blocks_decoded();
+        assert!(blocks <= 4, "decoded {blocks} blocks before it gave up");
+    }
+
+    #[test]
+    fn a_frame_that_fits_is_decoded_whatever_its_window() {
+        let text = b"hit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".repeat(2_000);
+        let packed = zstd_piped(text.clone(), "-19");
+        let mut decoded = DecodedZstd::decode(&packed[..]).unwrap();
+        let mut bytes = Vec::new();
+        decoded.read_to_end(&mut bytes).unwrap();
+        assert!(bytes == text);
     }
 }
