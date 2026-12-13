@@ -1126,7 +1126,7 @@ mod tests {
     fn a_line_longer_than_the_read_makes_every_later_read_bigger() {
         // `rg` reads 64 KiB, and a line that fills that makes its buffer three times as big
         // and read on. The buffer keeps that size, so later windows are as big.
-        let path = std::env::temp_dir().join(format!("neog-feed-grow-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("neog-feed-long-read-{}", std::process::id()));
         let mut data = vec![b'a'; 150_000];
         data.push(b'\n');
         data.extend_from_slice(&vec![b'b'; 100][..99]);
