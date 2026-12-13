@@ -179,29 +179,33 @@ pre {
 /* Cursors: a chunky arrow with a hard pink offset shadow, and a matching hand for anything that
    clicks. 32 px, hotspot on the tip (arrow 1 1, hand 12 1). The plain list is the fallback; the
    second declaration adds 1x/2x PNGs wherever image-set() is understood in `cursor`, and is
-   dropped as a whole where it is not. SVG goes first because it is sharp at any pixel ratio. */
-html {
-  cursor: url("/assets/cursor-arrow.7dc048d8.svg") 1 1, url("/assets/cursor-arrow.62869099.png") 1 1, auto;
-  cursor: url("/assets/cursor-arrow.7dc048d8.svg") 1 1, image-set(url("/assets/cursor-arrow.62869099.png") 1x, url("/assets/cursor-arrow-2x.8324ed29.png") 2x) 1 1, auto;
-}
+   dropped as a whole where it is not. SVG goes first because it is sharp at any pixel ratio.
+   Only a fine pointer with hover gets them: a phone never shows a cursor, so it does not fetch four
+   files before its first paint. */
+@media (hover: hover) and (pointer: fine) {
+  html {
+    cursor: url("/assets/cursor-arrow.7dc048d8.svg") 1 1, url("/assets/cursor-arrow.62869099.png") 1 1, auto;
+    cursor: url("/assets/cursor-arrow.7dc048d8.svg") 1 1, image-set(url("/assets/cursor-arrow.62869099.png") 1x, url("/assets/cursor-arrow-2x.8324ed29.png") 2x) 1 1, auto;
+  }
 
-a[href],
-button,
-summary,
-select,
-label[for],
-[role="button"],
-[role="tab"] {
-  cursor: url("/assets/cursor-hand.97150400.svg") 12 1, url("/assets/cursor-hand.aac39cd0.png") 12 1, pointer;
-  cursor: url("/assets/cursor-hand.97150400.svg") 12 1, image-set(url("/assets/cursor-hand.aac39cd0.png") 1x, url("/assets/cursor-hand-2x.a3e2ed64.png") 2x) 12 1, pointer;
-}
+  a[href],
+  button,
+  summary,
+  select,
+  label[for],
+  [role="button"],
+  [role="tab"] {
+    cursor: url("/assets/cursor-hand.97150400.svg") 12 1, url("/assets/cursor-hand.aac39cd0.png") 12 1, pointer;
+    cursor: url("/assets/cursor-hand.97150400.svg") 12 1, image-set(url("/assets/cursor-hand.aac39cd0.png") 1x, url("/assets/cursor-hand-2x.a3e2ed64.png") 2x) 12 1, pointer;
+  }
 
-/* Code and form text keep the text cursor. */
-code,
-pre,
-input:not([type="button"], [type="checkbox"], [type="radio"], [type="range"], [type="submit"]),
-textarea {
-  cursor: text;
+  /* Code and form text keep the text cursor. */
+  code,
+  pre,
+  input:not([type="button"], [type="checkbox"], [type="radio"], [type="range"], [type="submit"]),
+  textarea {
+    cursor: text;
+  }
 }
 
 :focus-visible {
