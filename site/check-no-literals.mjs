@@ -13,7 +13,7 @@ const lines = readFileSync(path, 'utf8').split('\n');
 const figure = /\b\d+\.\d+\s*(?:ms|MiB|KiB|GiB|MB|×|x|%)|\b\d+\.\d{2}\b/g;
 // Seven to ten hex digits with a digit and a letter in them: a short commit hash.
 const hash = /\b(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,10}\b/g;
-// A bare decimal assigned to a statistic: `avgPgoRss: 7.7`.
+// A bare decimal assigned to a statistic: `avgNeogRss: 7.7`.
 const statistic = /\b(?:avg|total|geomean)\w*\s*:\s*\d+\.\d+/gi;
 
 const found = [];

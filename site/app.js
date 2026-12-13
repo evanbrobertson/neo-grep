@@ -70,53 +70,52 @@
         rgTotal: s.rgTotalMs,
         bgrepTotal: s.bgrepTotalMs,
         neogTotal: s.neogTotalMs,
-        pgoTotal: s.pgoTotalMs,
-        pgoRatio: s.pgoVsRg,
+        neogRatio: s.neogVsRg,
         bgrepRatio: s.bgrepVsRg,
-        pgoGeomean: s.pgoGeomean,
+        neogGeomean: s.neogGeomean,
         bgrepGeomean: s.bgrepGeomean,
-        pgoWinsVsRg: s.pgoWinsVsRg,
+        neogWinsVsRg: s.neogWinsVsRg,
         bgrepWinsVsRg: s.bgrepWinsVsRg,
-        pgoWinsHead: s.pgoWinsHead,
+        neogWinsHead: s.neogWinsHead,
         bgrepWinsHead: s.bgrepWinsHead,
         diffCount: s.diffCount,
         avgRgRss: totalRow.rgRss,
         avgBgrepRss: totalRow.bgrepRss,
-        avgPgoRss: totalRow.pgoRss,
+        avgNeogRss: totalRow.neogRss,
         rssSampleCount: totalRow.caseCount
       };
     }
 
     var rgTotal = 0;
     var bgrepTotal = 0;
-    var pgoTotal = 0;
-    var pgoRatios = [];
+    var neogTotal = 0;
+    var neogRatios = [];
     var bgrepRatios = [];
-    var pgoWinsVsRg = 0;
+    var neogWinsVsRg = 0;
     var bgrepWinsVsRg = 0;
-    var pgoWinsHead = 0;
+    var neogWinsHead = 0;
     var bgrepWinsHead = 0;
     var diffCount = 0;
     var rgRssSum = 0;
     var bgrepRssSum = 0;
-    var pgoRssSum = 0;
+    var neogRssSum = 0;
     var rssCount = 0;
 
     rows.forEach(function (r) {
       rgTotal += r.rgMs;
       bgrepTotal += r.bgrepMs;
-      pgoTotal += r.pgoMs;
-      pgoRatios.push(r.rgMs / r.pgoMs);
+      neogTotal += r.neogMs;
+      neogRatios.push(r.rgMs / r.neogMs);
       bgrepRatios.push(r.rgMs / r.bgrepMs);
-      if (r.pgoMs < r.rgMs) pgoWinsVsRg++;
+      if (r.neogMs < r.rgMs) neogWinsVsRg++;
       if (r.bgrepMs < r.rgMs) bgrepWinsVsRg++;
-      if (r.pgoMs < r.bgrepMs) pgoWinsHead++;
-      else if (r.bgrepMs < r.pgoMs) bgrepWinsHead++;
+      if (r.neogMs < r.bgrepMs) neogWinsHead++;
+      else if (r.bgrepMs < r.neogMs) bgrepWinsHead++;
       if (r.bgrepParity === 'DIFF') diffCount++;
-      if (r.rgRss !== null && r.bgrepRss !== null && r.pgoRss !== null) {
+      if (r.rgRss !== null && r.bgrepRss !== null && r.neogRss !== null) {
         rgRssSum += r.rgRss;
         bgrepRssSum += r.bgrepRss;
-        pgoRssSum += r.pgoRss;
+        neogRssSum += r.neogRss;
         rssCount++;
       }
     });
@@ -125,33 +124,33 @@
       caseCount: count,
       rgTotal: rgTotal,
       bgrepTotal: bgrepTotal,
-      pgoTotal: pgoTotal,
-      pgoRatio: rgTotal / pgoTotal,
+      neogTotal: neogTotal,
+      neogRatio: rgTotal / neogTotal,
       bgrepRatio: rgTotal / bgrepTotal,
-      pgoGeomean: geomean(pgoRatios),
+      neogGeomean: geomean(neogRatios),
       bgrepGeomean: geomean(bgrepRatios),
-      pgoWinsVsRg: pgoWinsVsRg,
+      neogWinsVsRg: neogWinsVsRg,
       bgrepWinsVsRg: bgrepWinsVsRg,
-      pgoWinsHead: pgoWinsHead,
+      neogWinsHead: neogWinsHead,
       bgrepWinsHead: bgrepWinsHead,
       diffCount: diffCount,
       avgRgRss: rssCount ? rgRssSum / rssCount : null,
       avgBgrepRss: rssCount ? bgrepRssSum / rssCount : null,
-      avgPgoRss: rssCount ? pgoRssSum / rssCount : null,
+      avgNeogRss: rssCount ? neogRssSum / rssCount : null,
       rssSampleCount: rssCount
     };
   }
 
   function getRowWinner(row, metric) {
     if (metric === 'rss') {
-      if (row.pgoRss === null || row.bgrepRss === null || row.rgRss === null) return null;
-      var minRss = Math.min(row.pgoRss, row.bgrepRss, row.rgRss);
-      if (row.pgoRss === minRss) return { cls: 'win-neog', text: 'neog-pgo LOWEST RSS' };
+      if (row.neogRss === null || row.bgrepRss === null || row.rgRss === null) return null;
+      var minRss = Math.min(row.neogRss, row.bgrepRss, row.rgRss);
+      if (row.neogRss === minRss) return { cls: 'win-neog', text: 'neog LOWEST RSS' };
       if (row.bgrepRss === minRss) return { cls: 'win-bgrep', text: 'bgrep LOWEST RSS' };
       return { cls: '', text: 'rg LOWEST RSS' };
     }
-    var minMs = Math.min(row.pgoMs, row.bgrepMs, row.rgMs);
-    if (row.pgoMs === minMs) return { cls: 'win-neog', text: 'neog-pgo WINS' };
+    var minMs = Math.min(row.neogMs, row.bgrepMs, row.rgMs);
+    if (row.neogMs === minMs) return { cls: 'win-neog', text: 'neog WINS' };
     if (row.bgrepMs === minMs) {
       return {
         cls: 'win-bgrep',
@@ -252,14 +251,14 @@
     var s = computeTabStats(tab);
 
     if (state.metric === 'rss') {
-      var pgoRssLabel = s.avgPgoRss !== null ? fmtRss(s.avgPgoRss) : '—';
+      var neogRssLabel = s.avgNeogRss !== null ? fmtRss(s.avgNeogRss) : '—';
       var bgRssLabel = s.avgBgrepRss !== null ? fmtRss(s.avgBgrepRss) : '—';
       var rgRssLabel = s.avgRgRss !== null ? fmtRss(s.avgRgRss) : '—';
-      var pgoCut = (s.avgRgRss && s.avgPgoRss) ? (s.avgRgRss / s.avgPgoRss).toFixed(1) + '× lower than rg' : '—';
+      var neogCut = (s.avgRgRss && s.avgNeogRss) ? (s.avgRgRss / s.avgNeogRss).toFixed(1) + '× lower than rg' : '—';
       var bgCut = (s.avgRgRss && s.avgBgrepRss) ? (s.avgRgRss / s.avgBgrepRss).toFixed(1) + '× lower than rg' : '—';
 
       container.appendChild(
-        makeKpiCard('neog-pgo · AVG PEAK RSS', pgoRssLabel, pgoCut + ' (' + s.rssSampleCount + ' cases)')
+        makeKpiCard('neog · AVG PEAK RSS', neogRssLabel, neogCut + ' (' + s.rssSampleCount + ' cases)')
       );
       container.appendChild(
         makeKpiCard('bgrep 0.1.7 · AVG PEAK RSS', bgRssLabel, bgCut + ' (wait4 ru_maxrss)')
@@ -283,10 +282,10 @@
 
     container.appendChild(
       makeKpiCard(
-        isSuite41 ? 'neog-pgo · 41-CASE TOTAL' : 'neog-pgo · TAB TOTAL',
-        state.metric === 'speedup' ? fmtX(s.pgoRatio) : fmtMs(s.pgoTotal),
-        (state.metric === 'speedup' ? fmtMs(s.pgoTotal) : fmtX(s.pgoRatio) + ' vs rg') +
-          ' · geomean ' + fmtX(s.pgoGeomean) + ' · ' + s.pgoWinsVsRg + '/' + s.caseCount + ' vs rg'
+        isSuite41 ? 'neog · 41-CASE TOTAL' : 'neog · TAB TOTAL',
+        state.metric === 'speedup' ? fmtX(s.neogRatio) : fmtMs(s.neogTotal),
+        (state.metric === 'speedup' ? fmtMs(s.neogTotal) : fmtX(s.neogRatio) + ' vs rg') +
+          ' · geomean ' + fmtX(s.neogGeomean) + ' · ' + s.neogWinsVsRg + '/' + s.caseCount + ' vs rg'
       )
     );
 
@@ -304,23 +303,23 @@
         'rg 16.0.0 · BASELINE',
         state.metric === 'speedup' ? '1.00×' : fmtMs(s.rgTotal),
         (state.metric === 'speedup' ? fmtMs(s.rgTotal) + ' · ' : '') +
-          (isSuite41 ? 'neog (no PGO): ' + fmtMs(s.neogTotal) : s.caseCount + ' cases · piped stdout')
+          s.caseCount + ' cases · piped stdout'
       )
     );
 
     var verdictVal;
     var verdictSub;
     if (isSuite41) {
-      verdictVal = s.pgoTotal <= Math.min(s.bgrepTotal, s.neogTotal) ? 'neog-pgo #1' : 'neog-pgo not #1';
-      verdictSub = fmtMs(s.pgoTotal) + ' vs ' + fmtMs(s.bgrepTotal) + ' · 100% parity (' + s.caseCount + '/' + s.caseCount + ')';
+      verdictVal = s.neogTotal <= s.bgrepTotal ? 'neog #1' : 'neog not #1';
+      verdictSub = fmtMs(s.neogTotal) + ' vs ' + fmtMs(s.bgrepTotal) + ' · 100% parity (' + s.caseCount + '/' + s.caseCount + ')';
     } else if (s.diffCount > 0) {
       verdictVal = '1 PARITY DIFF';
       verdictSub = bgrepDiffText(tab);
-    } else if (s.pgoWinsHead === s.caseCount) {
-      verdictVal = 'neog ' + s.pgoWinsHead + '/' + s.caseCount + ' SWEEP';
+    } else if (s.neogWinsHead === s.caseCount) {
+      verdictVal = 'neog ' + s.neogWinsHead + '/' + s.caseCount + ' SWEEP';
       verdictSub = 'Beats both rg & bgrep on every case · 100% parity';
     } else {
-      verdictVal = 'neog ' + s.pgoWinsHead + ' · bgrep ' + s.bgrepWinsHead;
+      verdictVal = 'neog ' + s.neogWinsHead + ' · bgrep ' + s.bgrepWinsHead;
       verdictSub = 'Head-to-head wins (' + s.caseCount + ' cases) · 100% parity';
     }
 
@@ -362,7 +361,6 @@
     container.innerHTML = '';
 
     var activeMetric = METRICS.filter(function (m) { return m.id === state.metric; })[0] || METRICS[0];
-    var showNeogBase = tab.id === 'suite41';
 
     // Compact legend & subtitle bar styled cleanly with site tokens
     var legendBar = el('div', 'bench-row');
@@ -392,12 +390,9 @@
     legendRight.style.fontWeight = '800';
 
     var items = [
-      { color: '#00f5ff', text: 'neog-pgo' },
+      { color: '#00f5ff', text: 'neog' },
       { color: '#ffb800', text: 'bgrep 0.1.7' }
     ];
-    if (showNeogBase) {
-      items.push({ color: '#7b8496', text: 'neog (no PGO)' });
-    }
     items.push({ color: '#ff0044', text: 'rg 16.0.0' });
 
     items.forEach(function (it) {
@@ -481,7 +476,7 @@
       var stack = el('div', 'bar-stack');
 
       if (state.metric === 'rss') {
-        if (row.pgoRss === null || row.bgrepRss === null || row.rgRss === null) {
+        if (row.neogRss === null || row.bgrepRss === null || row.rgRss === null) {
           var na = el('div', null, 'Peak RSS not captured for the -j1 regex rows — switch to Speedup or Wall Time.');
           na.style.fontFamily = 'var(--font-mono)';
           na.style.fontSize = '0.78rem';
@@ -489,17 +484,16 @@
           na.style.fontStyle = 'italic';
           stack.appendChild(na);
         } else {
-          var rssVals = [row.pgoRss, row.bgrepRss, row.rgRss];
-          if (showNeogBase && row.neogRss !== null) rssVals.push(row.neogRss);
+          var rssVals = [row.neogRss, row.bgrepRss, row.rgRss];
           var maxRss = Math.max.apply(null, rssVals) || 1;
           var pctRss = function (v) { return Math.max(2.5, (v / maxRss) * 100); };
 
           stack.appendChild(
             buildBarRow(
-              'neog-pgo',
               'neog',
-              pctRss(row.pgoRss),
-              fmtRss(row.pgoRss) + (row.rgRss > row.pgoRss ? ' (' + (row.rgRss / row.pgoRss).toFixed(1) + '×↓)' : '')
+              'neog',
+              pctRss(row.neogRss),
+              fmtRss(row.neogRss) + (row.rgRss > row.neogRss ? ' (' + (row.rgRss / row.neogRss).toFixed(1) + '×↓)' : '')
             )
           );
           stack.appendChild(
@@ -510,48 +504,33 @@
               fmtRss(row.bgrepRss) + (row.rgRss > row.bgrepRss ? ' (' + (row.rgRss / row.bgrepRss).toFixed(1) + '×↓)' : '')
             )
           );
-          if (showNeogBase && row.neogRss !== null) {
-            stack.appendChild(buildBarRow('neog', 'neog-base', pctRss(row.neogRss), fmtRss(row.neogRss)));
-          }
           stack.appendChild(buildBarRow('rg 16.0.0', 'rg', pctRss(row.rgRss), fmtRss(row.rgRss)));
         }
       } else if (state.metric === 'ms') {
-        var msVals = [row.pgoMs, row.bgrepMs, row.rgMs];
-        if (showNeogBase && row.neogMs !== null) msVals.push(row.neogMs);
+        var msVals = [row.neogMs, row.bgrepMs, row.rgMs];
         var maxMs = Math.max.apply(null, msVals) || 1;
         var pctMs = function (v) { return Math.max(2.5, (v / maxMs) * 100); };
 
         stack.appendChild(
-          buildBarRow('neog-pgo', 'neog', pctMs(row.pgoMs), fmtMs(row.pgoMs) + ' · ' + fmtX(row.rgMs / row.pgoMs))
+          buildBarRow('neog', 'neog', pctMs(row.neogMs), fmtMs(row.neogMs) + ' · ' + fmtX(row.rgMs / row.neogMs))
         );
         stack.appendChild(
           buildBarRow('bgrep 0.1.7', 'bgrep', pctMs(row.bgrepMs), fmtMs(row.bgrepMs) + ' · ' + fmtX(row.rgMs / row.bgrepMs))
         );
-        if (showNeogBase && row.neogMs !== null) {
-          stack.appendChild(
-            buildBarRow('neog', 'neog-base', pctMs(row.neogMs), fmtMs(row.neogMs) + ' · ' + fmtX(row.rgMs / row.neogMs))
-          );
-        }
         stack.appendChild(buildBarRow('rg 16.0.0', 'rg', pctMs(row.rgMs), fmtMs(row.rgMs) + ' · 1.00×'));
       } else {
         // Default: Speedup vs rg (×)
-        var pgoX = row.rgMs / row.pgoMs;
+        var neogX = row.rgMs / row.neogMs;
         var bgX = row.rgMs / row.bgrepMs;
-        var neogX = (showNeogBase && row.neogMs) ? (row.rgMs / row.neogMs) : 0;
-        var maxX = Math.max(1.0, pgoX, bgX, neogX);
+        var maxX = Math.max(1.0, neogX, bgX);
         var pctX = function (v) { return Math.max(3, (v / maxX) * 100); };
 
         stack.appendChild(
-          buildBarRow('neog-pgo', 'neog', pctX(pgoX), fmtX(pgoX) + ' (' + fmtMs(row.pgoMs) + ')')
+          buildBarRow('neog', 'neog', pctX(neogX), fmtX(neogX) + ' (' + fmtMs(row.neogMs) + ')')
         );
         stack.appendChild(
           buildBarRow('bgrep 0.1.7', 'bgrep', pctX(bgX), fmtX(bgX) + ' (' + fmtMs(row.bgrepMs) + ')')
         );
-        if (showNeogBase && row.neogMs !== null) {
-          stack.appendChild(
-            buildBarRow('neog', 'neog-base', pctX(neogX), fmtX(neogX) + ' (' + fmtMs(row.neogMs) + ')')
-          );
-        }
         stack.appendChild(
           buildBarRow('rg 16.0.0', 'rg', pctX(1.0), '1.00× (' + fmtMs(row.rgMs) + ')')
         );
@@ -612,11 +591,11 @@
       );
       card.appendChild(head);
 
-      var maxRss = Math.max(item.rg, item.bgrep, item.pgo) || 1;
+      var maxRss = Math.max(item.rg, item.bgrep, item.neog) || 1;
       var pct = function (v) { return Math.max(3, (v / maxRss) * 100); };
 
       var stack = el('div', 'bar-stack');
-      stack.appendChild(buildBarRow('neog-pgo', 'neog', pct(item.pgo), fmtRss(item.pgo)));
+      stack.appendChild(buildBarRow('neog', 'neog', pct(item.neog), fmtRss(item.neog)));
       stack.appendChild(buildBarRow('bgrep 0.1.7', 'bgrep', pct(item.bgrep), fmtRss(item.bgrep)));
       stack.appendChild(buildBarRow('rg 16.0.0', 'rg', pct(item.rg), fmtRss(item.rg)));
       card.appendChild(stack);

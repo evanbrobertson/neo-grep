@@ -306,16 +306,16 @@
             <div class="code-slab-head">
               <div class="code-slab-meta">
                 <span class="step-num">01</span>
-                <h3 class="code-slab-title">BUILD &amp; PGO</h3>
+                <h3 class="code-slab-title">BUILD</h3>
               </div>
-              <button type="button" class="copy-btn" data-copy="cargo build --release -p neog && cargo xtask build-pgo" aria-label="Copy Build and PGO command">
+              <button type="button" class="copy-btn" data-copy="cargo xtask build-pgo" aria-label="Copy build command">
                 COPY
               </button>
             </div>
             <p class="code-slab-desc">
-              Compiles the standard release binary (<code>target/release/neog</code>) and profile-guided optimized build (<code>target/release/neog-pgo</code>).
+              Builds the release binary with fat LTO, one codegen unit and profile-guided optimization, and writes it to <code>target/release/neog-pgo</code>. <code>cargo build --release -p neog</code> is a quicker build for development.
             </p>
-            <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo build --release -p neog &amp;&amp; cargo xtask build-pgo</code></pre>
+            <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo xtask build-pgo</code></pre>
           </article>
 
           <article class="code-slab">
@@ -324,14 +324,14 @@
                 <span class="step-num">02</span>
                 <h3 class="code-slab-title">41-CASE RG PARITY + BENCH SUITE</h3>
               </div>
-              <button type="button" class="copy-btn" data-copy="cargo xtask bench --bin target/release/neog --bin target/release/neog-pgo --runs 7" aria-label="Copy 41-case benchmark suite command">
+              <button type="button" class="copy-btn" data-copy="cargo xtask bench --bin target/release/neog-pgo --runs 7" aria-label="Copy 41-case benchmark suite command">
                 COPY
               </button>
             </div>
             <p class="code-slab-desc">
               Auto-generates synthetic corpora in <code>target/bench-corpus/</code> and verifies byte-for-byte parity on every single benchmark case.
             </p>
-            <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo xtask bench --bin target/release/neog --bin target/release/neog-pgo --runs 7</code></pre>
+            <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo xtask bench --bin target/release/neog-pgo --runs 7</code></pre>
           </article>
 
           <article class="code-slab">
@@ -345,7 +345,7 @@
               </button>
             </div>
             <p class="code-slab-desc">
-              Runs <code>rg</code>, <code>bgrep</code>, <code>neog</code>, and <code>neog-pgo</code> head-to-head with piped stdout and kernel <code>wait4</code> peak RSS capture.
+              Runs <code>rg</code>, <code>bgrep</code> and <code>neog</code> head-to-head with piped stdout and kernel <code>wait4</code> peak RSS capture.
             </p>
             <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> python3 bench/compare_rivals.py</code></pre>
           </article>
