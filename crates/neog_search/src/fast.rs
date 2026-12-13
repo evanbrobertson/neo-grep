@@ -19,7 +19,7 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
     /// `-l`, `-q`, `--files-without-match`: one search per sub-window, then stop.
     pub fn search_exists(&mut self, buf: &[u8], start: usize, end: usize) {
         let hay = self.stripped(buf, start, end);
-        if self.engine.find_next_match(hay, 0, self.scratch).is_some() {
+        if self.engine.find_line_hit(hay, 0, self.scratch).is_some() {
             self.stats.record_matched_line(1);
             self.stop_at(end);
         }
@@ -41,12 +41,13 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         }
     }
 
-    /// `-c`: count a line once, then jump to the start of the next line.
+    /// `-c`: count a line once, then jump to the start of the next line. Only the line of a
+    /// match matters, so the engine need not find where the match starts.
     pub fn search_count_lines(&mut self, buf: &[u8], start: usize, end: usize) {
         let hay = self.stripped(buf, start, end);
         let term = self.plan.line_term;
         let mut at = 0;
-        while let Some(found) = self.engine.find_next_match(hay, at, self.scratch) {
+        while let Some(found) = self.engine.find_line_hit(hay, at, self.scratch) {
             self.stats.record_matched_line(1);
             if self
                 .plan

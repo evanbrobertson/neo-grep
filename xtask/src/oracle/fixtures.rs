@@ -12,7 +12,7 @@ pub mod content;
 use content::{
     FUZZ_FILES, LONG_LINE_BYTES, MANY_LINES, ZIP_NUL_OFFSETS, ZSTD_DICTIONARY_FRAME,
     ZSTD_SKIPPABLE_FRAME, fuzz_file, noisy_foo_lines, nul_file, parallel_file, utf8_text,
-    utf16_text, wide_text, zip_nul_file,
+    utf16_text, wide_text, words_text, zip_nul_file,
 };
 
 /// Files that are made unreadable (mode 000) and the directory that is made untraversable.
@@ -190,6 +190,7 @@ impl Fixture {
         self.put("enc/utf16be.txt", &utf16_text(text, false))?;
         self.put("enc/latin1.txt", b"caf\xe9 foo\nna\xefve foo\nplain foo\n")?;
         self.put("enc/fold.txt", &wide_text())?;
+        self.put("enc/words.txt", &words_text())?;
         self.put(
             "enc/crlf.txt",
             b"foo one\r\nfoo two\nbar three\r\nfoo four\r\n\r\nend\n",

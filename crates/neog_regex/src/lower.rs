@@ -21,6 +21,9 @@ pub struct Lowered {
     pub hir: Hir,
     /// True when `-w` or `-x` wrapped the pattern, which rules out the literal engines.
     pub wrapped: bool,
+    /// True when only `-w` wrapped the pattern: the HIR is a start boundary, the pattern
+    /// and an end boundary, with the pattern's own concatenation spliced between them.
+    pub word_wrapped: bool,
     /// The patterns, one HIR each, before wrapping. Used to find multi-literal sets.
     pub per_pattern: Vec<Hir>,
     /// Whether matching is case-insensitive after smart-case resolution.
@@ -310,6 +313,7 @@ pub fn lower(cfg: &SearchConfig) -> Result<Lowered, CompileError> {
         return Ok(Lowered {
             hir: Hir::fail(),
             wrapped: false,
+            word_wrapped: false,
             per_pattern: Vec::new(),
             case_insensitive: false,
         });
@@ -334,6 +338,7 @@ pub fn lower(cfg: &SearchConfig) -> Result<Lowered, CompileError> {
     Ok(Lowered {
         hir,
         wrapped,
+        word_wrapped: wrapped && !cfg.line_regexp,
         per_pattern,
         case_insensitive,
     })

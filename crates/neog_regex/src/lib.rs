@@ -39,6 +39,7 @@ mod ops;
 mod prefilter;
 mod props;
 mod scratch;
+mod word;
 
 pub use ascii::is_pure_ascii;
 pub use automata::RegexAutomataEngine;

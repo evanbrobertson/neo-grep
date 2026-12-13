@@ -488,6 +488,21 @@ impl EngineOps for FlatTableDfaEngine {
         self.fallback.search(&mut state.nfa, haystack, at)
     }
 
+    /// The end of the first match, which is on the line of the match: no match holds the
+    /// line terminator. The reverse scan for the start is skipped.
+    fn find_line_hit(
+        &self,
+        haystack: &[u8],
+        at: usize,
+        scratch: &mut SearchScratch,
+    ) -> Option<MatchRange> {
+        if at > haystack.len() {
+            return None;
+        }
+        let end = self.find_end(haystack, at, scratch)?;
+        Some(MatchRange::new(end, end))
+    }
+
     fn find_captures(&self, haystack: &[u8], at: usize, scratch: &mut SearchScratch) -> bool {
         let found = self.find_next_match(haystack, at, scratch);
         scratch.groups.fill(None);

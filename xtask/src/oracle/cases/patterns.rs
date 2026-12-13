@@ -5,6 +5,7 @@ use super::{Case, batch};
 const U: &str = "enc/utf8.txt";
 const F: &str = "enc/fold.txt";
 const M: &str = "enc/multiline.txt";
+const W: &str = "enc/words.txt";
 
 fn fixed_and_case() -> Vec<Case> {
     batch(
@@ -80,6 +81,53 @@ fn boundaries() -> Vec<Case> {
             &["-v", "first", "enc/nonl.txt"],
             &["-v", "-x", ".*", U],
             &["-v", "--crlf", "foo", "enc/crlf.txt"],
+        ],
+    )
+}
+
+/// `-w` on one literal, the shape the literal finder answers: every neighbour of a word
+/// that decides a boundary, in every output mode.
+fn word_literals() -> Vec<Case> {
+    batch(
+        "wordlit",
+        &[
+            &["-w", "data", W],
+            &["-w", "-n", "data", W],
+            &["-w", "-o", "data", W],
+            &["-w", "-o", "-b", "data", W],
+            &["-w", "--column", "data", W],
+            &["-w", "-c", "data", W],
+            &["-w", "--count-matches", "data", W],
+            &["-w", "-l", "data", W],
+            &["-w", "-v", "data", W],
+            &["-w", "-v", "-c", "data", W],
+            &["-w", "-r", "[$0]", "data", W],
+            &["-w", "--json", "data", W],
+            &["-w", "-m", "2", "data", W],
+            &["-w", "-A", "1", "data", W],
+            &["-w", "error", W],
+            &["-w", "-o", "error", W],
+            &["-w", "-c", "error", W],
+            &["-w", "-F", "data", W],
+            &["-w", "-i", "data", W],
+            &["-w", "-i", "error", W],
+            &["-w", "-i", "ask", W],
+            &["-w", "-i", "-o", "ask", W],
+            &["-w", "-S", "data", W],
+            &["-w", "-S", "Data", W],
+            &["-w", "ask", W],
+            &["-w", "-c", "kelvin", F],
+            &["-w", "-i", "-c", "kelvin", F],
+            &["-w", "data", "-e", "error", W],
+            &["-w", "-a", "data", W],
+            &["-w", "--no-unicode", "data", W],
+            &["-w", "(?-u)data", W],
+            &["-w", "--crlf", "data", W],
+            &["-w", "-U", "data", W],
+            &["-w", "-x", "data", W],
+            &["-w", "d", W],
+            &["-w", "datadata", W],
+            &["-w", "-e", "data", "-e", "d", W],
         ],
     )
 }
@@ -194,6 +242,7 @@ fn stdin_patterns() -> Vec<Case> {
 pub fn cases() -> Vec<Case> {
     let mut cases = fixed_and_case();
     cases.extend(boundaries());
+    cases.extend(word_literals());
     cases.extend(syntax());
     cases.extend(multiline());
     cases.extend(replacements());

@@ -32,8 +32,14 @@ fn find_at(compiled: &CompiledEngine, hay: &[u8], at: usize) -> Option<(usize, u
             e.begin_window(hay, &mut scratch);
             e.find_next_match(hay, at, &mut scratch)
         }
-        SearchEngine::MultiLiteral(e) => e.find_next_match(hay, at, &mut scratch),
-        SearchEngine::RegexAutomata(e) => e.find_next_match(hay, at, &mut scratch),
+        SearchEngine::MultiLiteral(e) => {
+            e.begin_window(hay, &mut scratch);
+            e.find_next_match(hay, at, &mut scratch)
+        }
+        SearchEngine::RegexAutomata(e) => {
+            e.begin_window(hay, &mut scratch);
+            e.find_next_match(hay, at, &mut scratch)
+        }
         SearchEngine::ShortBitap(e) => {
             e.begin_window(hay, &mut scratch);
             e.find_next_match(hay, at, &mut scratch)
@@ -177,6 +183,74 @@ fn word_regexp_uses_half_boundaries() {
     plus.word_regexp = true;
     assert_eq!(find(&plus, "a + b"), Some((2, 3)));
     assert_eq!(find(&plus, "a+b"), None);
+}
+
+fn is_word_literal(cfg: &SearchConfig) -> bool {
+    match compile(cfg).engine() {
+        SearchEngine::RegexAutomata(engine) => engine.is_word_literal(),
+        _ => false,
+    }
+}
+
+#[test]
+fn a_word_wrapped_literal_is_found_without_the_regex() {
+    let mut cfg = config(&["data"]);
+    cfg.word_regexp = true;
+    assert!(is_word_literal(&cfg));
+    assert_eq!(find(&cfg, "metadata database data_x data."), Some((25, 29)));
+    assert_eq!(find(&cfg, "data"), Some((0, 4)));
+    assert_eq!(find(&cfg, "metadata"), None);
+    let compiled = compile(&cfg);
+    assert_eq!(find_at(&compiled, b"data data", 1), Some((5, 9)));
+    // The byte before `at` is look-behind context: a word byte there rejects the match.
+    assert_eq!(find_at(&compiled, b"xdata data", 1), Some((6, 10)));
+    let mut folded = config(&["Error"]);
+    folded.word_regexp = true;
+    folded.case_mode = CaseMode::Insensitive;
+    assert!(
+        !is_word_literal(&folded),
+        "a literal that ignores case stays with the regex"
+    );
+    assert_eq!(find(&folded, "errors ERROR"), Some((7, 12)));
+}
+
+#[test]
+fn a_word_literal_asks_the_regex_about_non_ascii_neighbours() {
+    let mut cfg = config(&["data"]);
+    cfg.word_regexp = true;
+    // Letters and digits beyond ASCII are word characters, other symbols are not.
+    assert_eq!(find(&cfg, "édata data"), Some((7, 11)));
+    assert_eq!(find(&cfg, "data\u{0661} —data"), Some((10, 14)));
+    cfg.unicode = false;
+    assert_eq!(find(&cfg, "édata"), Some((2, 6)));
+}
+
+#[test]
+fn a_word_with_k_or_s_ignores_case_like_unicode_does() {
+    let mut cfg = config(&["ask"]);
+    cfg.word_regexp = true;
+    cfg.case_mode = CaseMode::Insensitive;
+    assert_eq!(find(&cfg, "task ASK"), Some((5, 8)));
+    // The Kelvin sign folds to k and the long s folds to s, so these are matches.
+    assert_eq!(find(&cfg, "x a\u{17F}k"), Some((2, 6)));
+    assert_eq!(find(&cfg, "x as\u{212A}"), Some((2, 7)));
+}
+
+#[test]
+fn only_a_lone_ascii_literal_is_a_word_literal() {
+    for pattern in ["foo[0-9]+", "foo|bar", "é", "(foo)"] {
+        let mut cfg = config(&[pattern]);
+        cfg.word_regexp = true;
+        assert!(!is_word_literal(&cfg), "{pattern}");
+    }
+    let mut lines = config(&["foo"]);
+    lines.word_regexp = true;
+    lines.line_regexp = true;
+    assert!(!is_word_literal(&lines));
+    let mut plain = config(&["foo"]);
+    assert!(!is_word_literal(&plain));
+    plain.word_regexp = true;
+    assert!(is_word_literal(&plain));
 }
 
 #[test]

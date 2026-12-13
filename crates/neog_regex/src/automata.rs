@@ -1,11 +1,12 @@
 //! The general engine: `regex-automata`'s meta regex, with its cache held in the scratch.
 
-use regex_automata::Input;
 use regex_automata::meta::{Cache, Regex};
+use regex_automata::{Anchored, Input};
 
 use crate::ops::{EngineOps, MatchRange};
 use crate::prefilter::LinePrefilter;
 use crate::scratch::SearchScratch;
+use crate::word::{Boundary, WordLiteral, boundary_of};
 
 /// Wraps a compiled `meta::Regex`. The regex is shared and immutable. Each worker's
 /// `SearchScratch` owns the mutable cache.
@@ -13,6 +14,7 @@ use crate::scratch::SearchScratch;
 pub struct RegexAutomataEngine {
     regex: Regex,
     prefilter: Option<LinePrefilter>,
+    word: Option<WordLiteral>,
 }
 
 impl RegexAutomataEngine {
@@ -21,7 +23,24 @@ impl RegexAutomataEngine {
         Self {
             regex,
             prefilter: None,
+            word: None,
         }
+    }
+
+    /// Wraps `regex`, which is one literal between `-w` boundaries. The literal finder and a
+    /// test of the neighbouring bytes answer for ASCII text, and the regex for the rest.
+    pub(crate) fn with_word(regex: Regex, word: WordLiteral) -> Self {
+        Self {
+            regex,
+            prefilter: None,
+            word: Some(word),
+        }
+    }
+
+    /// True when the engine finds a `-w` literal itself and asks the regex only about
+    /// occurrences with a non-ASCII neighbour.
+    pub fn is_word_literal(&self) -> bool {
+        self.word.is_some()
     }
 
     /// The run length of the byte class the engine looks for before it runs the regex.
@@ -31,7 +50,11 @@ impl RegexAutomataEngine {
 
     /// Wraps `regex` and runs it only on the lines that hold what `prefilter` looks for.
     pub(crate) fn with_prefilter(regex: Regex, prefilter: Option<LinePrefilter>) -> Self {
-        Self { regex, prefilter }
+        Self {
+            regex,
+            prefilter,
+            word: None,
+        }
     }
 
     /// The literal the engine looks for before it runs the regex, when it has one.
@@ -64,6 +87,36 @@ impl RegexAutomataEngine {
     pub fn regex(&self) -> &Regex {
         &self.regex
     }
+
+    /// The first occurrence of the `-w` literal at or after `at` that stands between word
+    /// boundaries. An occurrence with a non-ASCII neighbour goes to the regex, anchored.
+    fn find_word(
+        &self,
+        word: &WordLiteral,
+        haystack: &[u8],
+        at: usize,
+        scratch: &mut SearchScratch,
+    ) -> Option<MatchRange> {
+        let mut from = at;
+        while let Some(found) = word.next_occurrence(haystack, from, scratch) {
+            let accepted = match boundary_of(haystack, found) {
+                Boundary::Word => true,
+                Boundary::Inside => false,
+                Boundary::Unsure => {
+                    let input = Input::new(haystack)
+                        .span(found.start..haystack.len())
+                        .anchored(Anchored::Yes);
+                    let cache = scratch.cache.as_mut()?;
+                    self.regex.search_with(cache, &input).is_some()
+                }
+            };
+            if accepted {
+                return Some(found);
+            }
+            from = found.start + 1;
+        }
+        None
+    }
 }
 
 impl EngineOps for RegexAutomataEngine {
@@ -75,6 +128,9 @@ impl EngineOps for RegexAutomataEngine {
     ) -> Option<MatchRange> {
         if at > haystack.len() {
             return None;
+        }
+        if let Some(word) = &self.word {
+            return self.find_word(word, haystack, at, scratch);
         }
         let cache = scratch.cache.as_mut()?;
         if let Some(prefilter) = &self.prefilter {
@@ -93,6 +149,10 @@ impl EngineOps for RegexAutomataEngine {
     ) -> Option<MatchRange> {
         if at > haystack.len() {
             return None;
+        }
+        if let Some(word) = &self.word {
+            let found = self.find_word(word, haystack, at, scratch)?;
+            return Some(MatchRange::new(found.start, found.start));
         }
         let cache = scratch.cache.as_mut()?;
         let Some(prefilter) = &self.prefilter else {
