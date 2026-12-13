@@ -6,7 +6,7 @@
 //! is.
 
 use std::cell::RefCell;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
@@ -220,7 +220,8 @@ fn sniff(path: &Path) -> Option<Tool> {
 /// checked, and a failure becomes a read error that carries the child's standard error.
 pub struct ChildReader {
     child: Child,
-    stdout: ChildStdout,
+    /// `None` once `close` has dropped it.
+    stdout: Option<ChildStdout>,
     failure_prefix: String,
     checked: bool,
 }
@@ -275,10 +276,12 @@ impl DecodedZstd {
         decoder.set_max_window_size(ZSTD_WINDOW_MAX_BYTES);
         let mut bytes = SPARE_OUTPUT.with(|spare| std::mem::take(&mut *spare.borrow_mut()));
         bytes.clear();
-        let result = decode_frames(&mut source, &mut decoder, &mut bytes);
+        // A file that was given up is the odd one: its window may be 8 MiB and its output is up
+        // to a cap and a block. The next file is probably ordinary, so on an error the thread
+        // keeps neither buffer.
+        decode_frames(&mut source, &mut decoder, &mut bytes)?;
         SPARE_DECODER.with(|spare| *spare.borrow_mut() = Some(decoder));
-        let output = Self { bytes, position: 0 };
-        result.map(|()| output)
+        Ok(Self { bytes, position: 0 })
     }
 }
 
@@ -311,19 +314,24 @@ fn decode_frames<R: BufRead>(
         if decoder.content_size() > ZSTD_IN_PROCESS_MAX_CONTENT_BYTES {
             return Err(io::Error::other("the frame declares too much output"));
         }
-        loop {
-            let finished = decoder
-                .decode_blocks(&mut *source, BlockDecodingStrategy::UptoBlocks(1))
-                .map_err(io::Error::other)?;
-            decoder
-                .collect_to_writer(&mut *out)
-                .map_err(io::Error::other)?;
-            if out.len() as u64 > ZSTD_IN_PROCESS_MAX_CONTENT_BYTES {
-                return Err(io::Error::other("the file decodes to too much output"));
-            }
-            if finished {
-                break;
-            }
+        // `ruzstd` keeps a window's worth of bytes back before it hands any out, so the output
+        // collected so far is no measure of the work done: a frame with an 8 MiB window and no
+        // declared size would decode 8 MiB before the cap tripped. The strategy stops decoding
+        // after the first block that passes the cap, so the work is the cap plus one block.
+        let cap = usize::try_from(ZSTD_IN_PROCESS_MAX_CONTENT_BYTES).unwrap_or(usize::MAX);
+        assert!(out.len() <= cap, "an earlier frame went over the cap");
+        let budget = (cap - out.len()).saturating_add(1);
+        let finished = decoder
+            .decode_blocks(&mut *source, BlockDecodingStrategy::UptoBytes(budget))
+            .map_err(io::Error::other)?;
+        if !finished {
+            return Err(io::Error::other("the file decodes to too much output"));
+        }
+        decoder
+            .collect_to_writer(&mut *out)
+            .map_err(io::Error::other)?;
+        if out.len() as u64 > ZSTD_IN_PROCESS_MAX_CONTENT_BYTES {
+            return Err(io::Error::other("the file decodes to too much output"));
         }
         let stored = decoder.get_checksum_from_data();
         if stored.is_some_and(|stored| Some(stored) != decoder.get_calculated_checksum()) {
@@ -373,10 +381,15 @@ pub enum Unpacked {
 
 impl Unpacked {
     /// Starts decompressing `path`. Any failure means the decompressor is unusable.
+    ///
+    /// Only a regular file is decoded in process. A decode error sends the file to the tool,
+    /// which opens the path again, and a FIFO or a device has nothing left for it: the tool
+    /// would wait for ever for a writer. So anything else goes to the tool at once, without
+    /// being opened here.
     pub fn open(tool: Tool, path: &Path) -> io::Result<Self> {
-        let owned = path.to_path_buf();
-        match tool {
-            Tool::Gzip => {
+        let regular = fs::metadata(path).ok().filter(fs::Metadata::is_file);
+        match (tool, regular) {
+            (Tool::Gzip, Some(_)) => {
                 // An unreadable file goes to the real tool, which words the error.
                 let Ok(file) = File::open(path) else {
                     return ChildReader::decompress(tool, path).map(Self::Child);
@@ -385,15 +398,17 @@ impl Unpacked {
                 let decoder = flate2::read::MultiGzDecoder::new(file);
                 Ok(Self::Gzip {
                     decoder,
-                    path: owned,
+                    path: path.to_path_buf(),
                 })
             }
-            Tool::Zstd => Self::open_zstd(path),
+            (Tool::Zstd, Some(metadata)) if metadata.len() <= ZSTD_IN_PROCESS_MAX_FILE_BYTES => {
+                Self::open_zstd(path)
+            }
             _ => ChildReader::decompress(tool, path).map(Self::Child),
         }
     }
 
-    /// Decodes `path` in process when it is small and plain, else runs the `zstd` child. The
+    /// Decodes the small, regular file `path` in process, else runs the `zstd` child. The
     /// child, not an error, is the answer to anything the decoder rejects, so that `zstd` words
     /// the error and writes whatever it writes before it fails.
     fn open_zstd(path: &Path) -> io::Result<Self> {
@@ -401,10 +416,6 @@ impl Unpacked {
         let Ok(file) = File::open(path) else {
             return child();
         };
-        match file.metadata() {
-            Ok(metadata) if metadata.len() <= ZSTD_IN_PROCESS_MAX_FILE_BYTES => {}
-            _ => return child(),
-        }
         let file = BufReader::with_capacity(DECODE_BUFFER_BYTES, file);
         match DecodedZstd::decode(file) {
             Ok(decoded) => Ok(Self::Zstd(decoded)),
@@ -436,6 +447,17 @@ impl Read for Unpacked {
     }
 }
 
+impl Unpacked {
+    /// Ends the read after the search stopped, and returns the error of a child that failed on
+    /// its own, as `rg` does when `-l` or `-q` quits at the first match.
+    pub fn close(&mut self) -> io::Result<()> {
+        match self {
+            Self::Child(child) => child.close(),
+            Self::Gzip { .. } | Self::Zstd(_) => Ok(()),
+        }
+    }
+}
+
 /// The message `rg` shows for a child's standard error, which it trims first.
 fn framed(stderr: &str) -> String {
     format!("\n{RULE}\n{}\n{RULE}", stderr.trim())
@@ -450,7 +472,7 @@ impl ChildReader {
         };
         Ok(Self {
             child,
-            stdout,
+            stdout: Some(stdout),
             failure_prefix,
             checked: false,
         })
@@ -485,13 +507,15 @@ impl ChildReader {
         })
     }
 
-    fn check_exit(&mut self) -> io::Result<()> {
+    /// Waits for the child and turns a failure into an error that carries its standard error.
+    /// With `forgive_signal`, a child that a signal ended has failed for no fault of its own.
+    fn check_exit(&mut self, forgive_signal: bool) -> io::Result<()> {
         let mut stderr = Vec::new();
         if let Some(mut pipe) = self.child.stderr.take() {
             pipe.read_to_end(&mut stderr).ok();
         }
         let status = self.child.wait()?;
-        if status.success() {
+        if status.success() || (forgive_signal && status.code().is_none()) {
             return Ok(());
         }
         let text = String::from_utf8_lossy(&stderr);
@@ -501,14 +525,31 @@ impl ChildReader {
             framed(&text)
         )))
     }
+
+    /// Ends the read before the output is over, as `rg` does when a search stops early (`-l`,
+    /// `-q`, `-m`). The pipe is closed, so a child with more to write stops, and the child is
+    /// waited for. A child that failed on its own (a damaged file, trailing bytes) still
+    /// reports its error, which a child that the closed pipe stopped does not: it dies of
+    /// `SIGPIPE`, so it has no exit code.
+    pub fn close(&mut self) -> io::Result<()> {
+        if self.checked {
+            return Ok(());
+        }
+        self.checked = true;
+        drop(self.stdout.take());
+        self.check_exit(true)
+    }
 }
 
 impl Read for ChildReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = self.stdout.read(buffer)?;
+        let Some(stdout) = self.stdout.as_mut() else {
+            return Ok(0);
+        };
+        let count = stdout.read(buffer)?;
         if count == 0 && !buffer.is_empty() && !self.checked {
             self.checked = true;
-            self.check_exit()?;
+            self.check_exit(false)?;
         }
         Ok(count)
     }
@@ -525,6 +566,8 @@ impl Drop for ChildReader {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Stdio;
+
     use super::*;
 
     fn glob(pattern: &str) -> GlobPattern {
@@ -591,6 +634,28 @@ mod tests {
     }
 
     #[test]
+    fn a_child_that_failed_on_its_own_reports_when_the_read_ends_early() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo line; echo oops >&2; exit 3"]);
+        let mut reader = ChildReader::spawn(command, "failed: ".to_owned()).unwrap();
+        let mut first = [0_u8; 2];
+        reader.read_exact(&mut first).unwrap();
+        let error = reader.close().unwrap_err();
+        assert_eq!(error.to_string(), format!("failed: \n{RULE}\noops\n{RULE}"));
+        assert!(reader.close().is_ok(), "the error comes once");
+    }
+
+    #[test]
+    fn a_child_that_the_closed_pipe_stopped_reports_nothing() {
+        let mut command = Command::new("yes");
+        command.stdin(Stdio::null());
+        let mut reader = ChildReader::spawn(command, "failed: ".to_owned()).unwrap();
+        let mut first = [0_u8; 2];
+        reader.read_exact(&mut first).unwrap();
+        assert!(reader.close().is_ok());
+    }
+
+    #[test]
     fn a_successful_child_ends_cleanly() {
         let mut command = Command::new("sh");
         command.args(["-c", "echo fine"]);
@@ -598,5 +663,47 @@ mod tests {
         let mut sink = Vec::new();
         reader.read_to_end(&mut sink).unwrap();
         assert_eq!(sink, b"fine\n");
+    }
+
+    /// `zstd` output of `text` compressed from a pipe, so the frame declares no size.
+    fn zstd_piped(text: Vec<u8>, level: &str) -> Vec<u8> {
+        use std::io::Write;
+        let mut child = Command::new("zstd")
+            .args(["-q", "-c", level])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || input.write_all(&text).unwrap());
+        let packed = child.wait_with_output().unwrap().stdout;
+        writer.join().unwrap();
+        packed
+    }
+
+    #[test]
+    fn a_frame_with_a_big_window_and_no_size_is_given_up_after_about_the_cap() {
+        // About 20 MiB of text in a few hundred bytes, with the 8 MiB window of `-19`.
+        let text = b"hit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".repeat(400_000);
+        let packed = zstd_piped(text, "-19");
+        assert!(packed.len() < 4 * 1024);
+        let mut decoder = FrameDecoder::new();
+        decoder.set_max_window_size(ZSTD_WINDOW_MAX_BYTES);
+        let mut out = Vec::new();
+        let result = decode_frames(&mut &packed[..], &mut decoder, &mut out);
+        assert!(result.is_err(), "the file decodes to far more than the cap");
+        // A block is at most 128 KiB, so the cap is passed after three.
+        let blocks = decoder.blocks_decoded();
+        assert!(blocks <= 4, "decoded {blocks} blocks before it gave up");
+    }
+
+    #[test]
+    fn a_frame_that_fits_is_decoded_whatever_its_window() {
+        let text = b"hit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".repeat(2_000);
+        let packed = zstd_piped(text.clone(), "-19");
+        let mut decoded = DecodedZstd::decode(&packed[..]).unwrap();
+        let mut bytes = Vec::new();
+        decoded.read_to_end(&mut bytes).unwrap();
+        assert!(bytes == text);
     }
 }

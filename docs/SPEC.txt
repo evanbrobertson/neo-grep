@@ -278,7 +278,7 @@ Encodings & BOM: Default raw UTF-8 (invalid UTF-8 preserved). Strip UTF-8 BOM (E
 --max-bytes <NUM> (rg 16.0.0): Cap bytes read/searched per file (honored by chunked reads, -U, and bytes_searched stats).
 Line Terminators & -U Multiline: \n default; --crlf; --null-data (disables NUL binary detection). -U reads full file into IoArena.read_buffer up to min(MAX_MULTILINE_FILE_BYTES, max_bytes).
 Compressed Files (-z) & Preprocessors (--pre):
--z: Detect magic bytes and spawn rg 16.0.0's exact external decompressors (gzip -d -c, bzip2 -d -c, xz -d -c, lz4 -d -c, zstd -q -d -c, brotli -d -c, uncompress -c). gzip files, and zstd files small enough that decoding beats starting the tool, decode in process; a decode error, a dictionary or a large window sends the file to the real tool, so its error text is the one shown.
+-z: Detect magic bytes and spawn rg 16.0.0's exact external decompressors (gzip -d -c, bzip2 -d -c, xz -d -c, lz4 -d -c, zstd -q -d -c, brotli -d -c, uncompress -c). gzip files, and zstd files small enough that decoding beats starting the tool, decode in process; a decode error, a dictionary or a large window sends the file to the real tool, so its error text is the one shown. Intended difference from rg: when the tool is not installed, rg searches the compressed bytes as they are, while neog still decodes a small .gz or .zst file in process, so such a file is searched as text.
 --pre <cmd> (filtered by --pre-glob): Spawn Command::new(pre).arg(filepath) (passing path as argv[1], NOT piping file to stdin!) and search its stdout, matching rg 16.0.0.
 5.5 Output Printers (Byte-Identical + High-Throughput Formatting)
 High-Throughput Formatting Primitives (rgx_printer)

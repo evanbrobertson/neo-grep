@@ -50,6 +50,12 @@ pub const SUMMARY_OUTPUT_BUFFER_CAPACITY: usize = 16 * 1024;
 /// and writes (16 KiB).
 pub const SINK_BATCH_BYTES: usize = 16 * 1024;
 
+/// Milliseconds a batching stdout sink keeps a small file's output before it writes it, when
+/// the batch has not filled up. It bounds how long a consumer such as `head` or `fzf` waits for
+/// the first lines, and how long a run goes on after the consumer has closed the pipe, while
+/// a contended run still writes in blocks.
+pub const SINK_BATCH_MAX_AGE_MS: u64 = 10;
+
 /// Bytes of one file's output that a batching stdout sink keeps in memory, without the stdout
 /// lock, while the file is searched (4 MiB). A larger file takes the lock and streams from then
 /// on. Each worker may hold this much, so it bounds the memory the sink adds. 0 turns holding

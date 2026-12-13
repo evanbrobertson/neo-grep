@@ -382,6 +382,7 @@ fn zstd_edges() -> Vec<Case> {
     let mut cases = Vec::new();
     for name in [
         "empty",
+        "trailing",
         "plain",
         "multi",
         "dictionary",
@@ -398,8 +399,22 @@ fn zstd_edges() -> Vec<Case> {
         }
     }
     cases.push(Case::new("compressed", &["--sort", "path", "-z", "-c", "foo", "zst"]).need(need));
-    for path in ["zst/plain.zst", "zst/multi.zst", "zst/big.zst"] {
+    for path in [
+        "zst/plain.zst",
+        "zst/multi.zst",
+        "zst/big.zst",
+        "zst/trailing.zst",
+        "zst/payload.zst",
+    ] {
         cases.push(Case::new("compressed", &["-z", "-l", "foo", path]).need(need));
+    }
+    // `-l`, above, and these flags quit at the first match. The search still waits for the
+    // tool, which reports the bytes after the frame and the damaged payload, so the file is an
+    // error and not a match.
+    for path in ["zst/trailing.zst", "zst/payload.zst", "zst/big.zst"] {
+        for flag in ["-q", "-m1"] {
+            cases.push(Case::new("compressed", &["-z", flag, "foo", path]).need(need));
+        }
     }
     cases
 }

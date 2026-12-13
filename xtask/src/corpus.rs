@@ -124,7 +124,10 @@ pub fn ensure(root: &Path, preset: Preset, scale: Scale) -> Result<Corpus, Strin
     let stamp = base.join(format!("{label}.stamp"));
     let expected = stamp_text(preset, scale);
     let corpus = Corpus { preset, dir };
-    if fs::read_to_string(&stamp).is_ok_and(|text| text == expected) && corpus.dir.is_dir() {
+    // The stamp holds `expected` and then the summary of what was generated.
+    if fs::read_to_string(&stamp).is_ok_and(|text| text.starts_with(&expected))
+        && corpus.dir.is_dir()
+    {
         return Ok(corpus);
     }
     println!(
@@ -453,6 +456,17 @@ mod tests {
         let text = String::from_utf8(bytes).unwrap();
         let misses = text.lines().filter(|line| !line.contains("ERROR")).count();
         assert!(misses > 0 && misses * 15 < text.lines().count());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_corpus_with_a_current_stamp_is_not_generated_again() {
+        let root = scratch_root("current");
+        let corpus = ensure(&root, Preset::DenseMatch, Scale(100)).unwrap();
+        let data = corpus.dir.join("dense.log");
+        fs::write(&data, "marker").unwrap();
+        ensure(&root, Preset::DenseMatch, Scale(100)).unwrap();
+        assert_eq!(fs::read(&data).unwrap(), b"marker");
         fs::remove_dir_all(&root).unwrap();
     }
 

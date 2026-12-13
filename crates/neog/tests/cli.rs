@@ -523,6 +523,107 @@ fn a_pipe_that_closes_inside_a_batch_ends_the_run_quietly() {
     }
 }
 
+/// A tree of slow files, because `--pre` starts a process for each, where one file in
+/// `every` matches. The `--pre` script logs each file it is given, so a test can count how many
+/// files a run searched. Returns the arguments that make a run search the tree.
+#[cfg(unix)]
+fn slow_sparse_tree(tree: &Tree, files: usize, every: usize) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    for file in 0..files {
+        let body: &[u8] = if file % every == 0 {
+            b"needle\n"
+        } else {
+            b"hay\n"
+        };
+        tree.write(&format!("files/d{}/f{file:04}.txt", file % 7), body);
+    }
+    let log = tree.0.join("tools/searched.log");
+    let script = format!(
+        "#!/bin/sh\necho \"$1\" >> '{}'\ncat \"$1\"\n",
+        log.display()
+    );
+    tree.write("tools/spy.sh", script.as_bytes());
+    let spy = tree.0.join("tools/spy.sh");
+    fs::set_permissions(&spy, fs::Permissions::from_mode(0o755)).unwrap();
+    ["--pre", spy.to_str().unwrap(), "-j", "4"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_first_line_of_a_piped_parallel_run_arrives_while_it_runs_and_a_closed_pipe_stops_it() {
+    let tree = Tree::new("early_pipe");
+    let files = 1_200;
+    let mut args = slow_sparse_tree(&tree, files, 20);
+    args.extend(["-l", "needle", "files"].map(str::to_owned));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut child = tree.command(&args).stdout(Stdio::piped()).spawn().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut stdout, &mut first).unwrap();
+    assert!(first.starts_with("files/"), "{first:?}");
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the first line came after the run was over"
+    );
+    drop(stdout);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    let searched = fs::read_to_string(tree.0.join("tools/searched.log"))
+        .unwrap()
+        .lines()
+        .count();
+    assert!(
+        searched < files / 2,
+        "a closed pipe left {searched} of {files} files searched"
+    );
+}
+
+/// Runs with stdout on `/dev/full`, where every write fails with `ENOSPC`.
+#[cfg(target_os = "linux")]
+fn run_to_a_full_disk(tree: &Tree, args: &[&str]) -> Run {
+    let mut command = tree.command(args);
+    command.stdout(
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap(),
+    );
+    let output = command.output().unwrap();
+    Run {
+        stdout: output.stdout,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: output.status.code().unwrap(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_error_in_a_batching_run_is_reported_once_and_names_a_file() {
+    let tree = Tree::new("full_batch");
+    small_files(&tree, 60, "needle\n");
+    // A few files whose output is too large to batch, written one at a time.
+    for file in 0..6 {
+        let body = "needle padding padding padding padding\n".repeat(2_000);
+        tree.write(&format!("big{file}.txt"), body.as_bytes());
+    }
+    for args in [
+        &["-j", "4", "-l", "needle"][..],
+        &["-j", "4", "-C1", "needle"],
+        &["-j", "4", "needle"],
+    ] {
+        let run = run_to_a_full_disk(&tree, args);
+        assert_eq!(run.code, 2, "{args:?}");
+        let lines: Vec<&str> = run.stderr.lines().collect();
+        assert_eq!(lines.len(), 1, "{args:?}: {:?}", run.stderr);
+        assert!(
+            lines[0].starts_with("neog: ") && lines[0].contains(".txt: No space left on device"),
+            "{args:?}: the message names a file: {:?}",
+            run.stderr
+        );
+    }
+}
+
 #[test]
 fn a_closed_pipe_stops_the_run_and_the_status_follows_what_matched() {
     let tree = Tree::new("pipe");
@@ -861,6 +962,81 @@ fn search_zip_reports_an_unreadable_gzip_file_like_the_tool() {
         run.stderr,
         format!("neog: locked.gz: \n{rule}\ngzip: locked.gz: Permission denied\n{rule}\n")
     );
+}
+
+/// Runs `-z needle name` on a FIFO that a writer fills once with `data`. A search that opens
+/// the FIFO twice, once itself and once through the tool, waits for a second writer for ever,
+/// so the run has a watchdog. Returns the run's stdout, stderr and status.
+#[cfg(unix)]
+fn zip_search_of_a_fifo(label: &str, name: &str, data: &[u8]) -> Run {
+    use std::time::{Duration, Instant};
+    let tree = Tree::new(label);
+    let fifo = tree.0.join(name);
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success());
+    let writer = std::thread::spawn({
+        let (fifo, data) = (fifo.clone(), data.to_vec());
+        move || fs::write(fifo, data).ok()
+    });
+    let (out, err) = (tree.0.join("out.txt"), tree.0.join("err.txt"));
+    let mut child = tree
+        .command(&["-z", "needle", name])
+        .stdout(fs::File::create(&out).unwrap())
+        .stderr(fs::File::create(&err).unwrap())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            // Lets a decompressor that waits for a writer finish.
+            drop(fs::OpenOptions::new().write(true).open(&fifo));
+            panic!("the search of {name} did not finish");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    writer.join().unwrap();
+    Run {
+        stdout: fs::read(out).unwrap(),
+        stderr: fs::read_to_string(err).unwrap(),
+        code: status.code().unwrap(),
+    }
+}
+
+/// `rg` starts the tool on a FIFO and shows what the tool says.
+#[cfg(unix)]
+#[test]
+fn search_zip_of_a_fifo_with_trailing_bytes_goes_to_the_zstd_tool() {
+    let mut data = zstd(b"alpha needle\n", true);
+    data.extend_from_slice(b"garbage");
+    let run = zip_search_of_a_fifo("zstfifo", "pipe.zst", &data);
+    assert_eq!(run.out(), "alpha needle\n");
+    let rule = "-".repeat(79);
+    assert_eq!(
+        run.stderr,
+        format!("neog: pipe.zst: \n{rule}\nzstd: pipe.zst: unsupported format\n{rule}\n")
+    );
+    assert_eq!(run.code, 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_of_a_fifo_with_trailing_bytes_goes_to_the_gzip_tool() {
+    let mut data = gzip(b"alpha needle\n");
+    data.extend_from_slice(b"garbage");
+    let run = zip_search_of_a_fifo("gzfifo", "pipe.gz", &data);
+    assert_eq!(run.out(), "alpha needle\n");
+    let rule = "-".repeat(79);
+    let message = "gzip: pipe.gz: decompression OK, trailing garbage ignored";
+    assert_eq!(
+        run.stderr,
+        format!("neog: pipe.gz: \n{rule}\n{message}\n{rule}\n")
+    );
+    assert_eq!(run.code, 2);
 }
 
 #[cfg(unix)]
