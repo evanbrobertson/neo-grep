@@ -208,8 +208,16 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
             target: &target,
             reader: &mut reader,
         };
-        self.context
-            .search_reader(runner, &mut input, printer, sink)
+        let result = self
+            .context
+            .search_reader(runner, &mut input, printer, sink);
+        // A search that quit early leaves the child unfinished. `rg` waits for it, and a child
+        // that failed on its own makes the file an error, not a match, even when `-l` or `-q`
+        // had found one.
+        match reader.close() {
+            Err(error) if result.is_ok() => Err(SearchError::Read(error)),
+            _ => result,
+        }
     }
 
     fn settle(

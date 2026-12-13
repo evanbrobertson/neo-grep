@@ -220,7 +220,8 @@ fn sniff(path: &Path) -> Option<Tool> {
 /// checked, and a failure becomes a read error that carries the child's standard error.
 pub struct ChildReader {
     child: Child,
-    stdout: ChildStdout,
+    /// `None` once `close` has dropped it.
+    stdout: Option<ChildStdout>,
     failure_prefix: String,
     checked: bool,
 }
@@ -446,6 +447,17 @@ impl Read for Unpacked {
     }
 }
 
+impl Unpacked {
+    /// Ends the read after the search stopped, and returns the error of a child that failed on
+    /// its own, as `rg` does when `-l` or `-q` quits at the first match.
+    pub fn close(&mut self) -> io::Result<()> {
+        match self {
+            Self::Child(child) => child.close(),
+            Self::Gzip { .. } | Self::Zstd(_) => Ok(()),
+        }
+    }
+}
+
 /// The message `rg` shows for a child's standard error, which it trims first.
 fn framed(stderr: &str) -> String {
     format!("\n{RULE}\n{}\n{RULE}", stderr.trim())
@@ -460,7 +472,7 @@ impl ChildReader {
         };
         Ok(Self {
             child,
-            stdout,
+            stdout: Some(stdout),
             failure_prefix,
             checked: false,
         })
@@ -495,13 +507,15 @@ impl ChildReader {
         })
     }
 
-    fn check_exit(&mut self) -> io::Result<()> {
+    /// Waits for the child and turns a failure into an error that carries its standard error.
+    /// With `forgive_signal`, a child that a signal ended has failed for no fault of its own.
+    fn check_exit(&mut self, forgive_signal: bool) -> io::Result<()> {
         let mut stderr = Vec::new();
         if let Some(mut pipe) = self.child.stderr.take() {
             pipe.read_to_end(&mut stderr).ok();
         }
         let status = self.child.wait()?;
-        if status.success() {
+        if status.success() || (forgive_signal && status.code().is_none()) {
             return Ok(());
         }
         let text = String::from_utf8_lossy(&stderr);
@@ -511,14 +525,31 @@ impl ChildReader {
             framed(&text)
         )))
     }
+
+    /// Ends the read before the output is over, as `rg` does when a search stops early (`-l`,
+    /// `-q`, `-m`). The pipe is closed, so a child with more to write stops, and the child is
+    /// waited for. A child that failed on its own (a damaged file, trailing bytes) still
+    /// reports its error, which a child that the closed pipe stopped does not: it dies of
+    /// `SIGPIPE`, so it has no exit code.
+    pub fn close(&mut self) -> io::Result<()> {
+        if self.checked {
+            return Ok(());
+        }
+        self.checked = true;
+        drop(self.stdout.take());
+        self.check_exit(true)
+    }
 }
 
 impl Read for ChildReader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let count = self.stdout.read(buffer)?;
+        let Some(stdout) = self.stdout.as_mut() else {
+            return Ok(0);
+        };
+        let count = stdout.read(buffer)?;
         if count == 0 && !buffer.is_empty() && !self.checked {
             self.checked = true;
-            self.check_exit()?;
+            self.check_exit(false)?;
         }
         Ok(count)
     }
@@ -600,6 +631,28 @@ mod tests {
         let mut sink = Vec::new();
         let error = reader.read_to_end(&mut sink).unwrap_err();
         assert_eq!(error.to_string(), format!("failed: \n{RULE}\noops\n{RULE}"));
+    }
+
+    #[test]
+    fn a_child_that_failed_on_its_own_reports_when_the_read_ends_early() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo line; echo oops >&2; exit 3"]);
+        let mut reader = ChildReader::spawn(command, "failed: ".to_owned()).unwrap();
+        let mut first = [0_u8; 2];
+        reader.read_exact(&mut first).unwrap();
+        let error = reader.close().unwrap_err();
+        assert_eq!(error.to_string(), format!("failed: \n{RULE}\noops\n{RULE}"));
+        assert!(reader.close().is_ok(), "the error comes once");
+    }
+
+    #[test]
+    fn a_child_that_the_closed_pipe_stopped_reports_nothing() {
+        let mut command = Command::new("yes");
+        command.stdin(Stdio::null());
+        let mut reader = ChildReader::spawn(command, "failed: ".to_owned()).unwrap();
+        let mut first = [0_u8; 2];
+        reader.read_exact(&mut first).unwrap();
+        assert!(reader.close().is_ok());
     }
 
     #[test]
