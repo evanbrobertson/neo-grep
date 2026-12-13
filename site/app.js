@@ -482,7 +482,7 @@
 
       if (state.metric === 'rss') {
         if (row.pgoRss === null || row.bgrepRss === null || row.rgRss === null) {
-          var na = el('div', null, 'Peak RSS not captured for the -j1 wall-time proof table — switch to Speedup or Wall Time.');
+          var na = el('div', null, 'Peak RSS not captured for the -j1 regex rows — switch to Speedup or Wall Time.');
           na.style.fontFamily = 'var(--font-mono)';
           na.style.fontSize = '0.78rem';
           na.style.color = '#424754';

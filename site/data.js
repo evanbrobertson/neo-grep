@@ -1,7 +1,7 @@
 /* ==========================================================================
  * NEON SYSTEMS // DROP 01.1 — neo-grep (neog)
  * Verified Benchmark Dataset (generated directly from bench/results_evans_desktop.json,
- * 66 cases + the -j1 regex proof — 2026-12-13, Intel i5-10400F, Linux x86_64)
+ * 66 cases + the -j1 regex rows — 2026-12-13, Intel i5-10400F, Linux x86_64)
  * ========================================================================== */
 (function () {
   'use strict';
@@ -137,7 +137,7 @@
       "label": "Dense & 500 MiB",
       "shortLabel": "DENSE & 500 MiB",
       "subtitle": "All 7 dense-match (50 MiB) + 4 huge-sparse (500 MiB) + single-threaded dense-50m -j1",
-      "note": "On 500 MiB huge-sparse, neog-pgo (7.6 MiB RSS) and bgrep (6.1 MiB) stream bounded buffers for a 66×–83× memory cut vs rg's 506 MiB mmap. On the 50 MiB dense log neog-pgo searches the file in chunks on several threads, so its RSS is 7.7–15.6 MiB against rg's 55.9 MiB. neog-pgo crushes dense --json (61.39 ms, 10.76× vs rg, 3.13× faster than bgrep) and --count-matches (4.77 ms, 12.55× vs rg), and wins 7 of 7 dense cases head to head against bgrep. On huge-sparse neog-pgo wins literal, -i, -l, -c and bgrep wins none, by 1-19%. At -j1 on the dense log neog-pgo takes 25.97 ms against bgrep's 26.42 ms and non-PGO neog's 35.79 ms.",
+      "note": "On 500 MiB huge-sparse, neog-pgo (7.6 MiB RSS) and bgrep (6.1 MiB) stream bounded buffers for a 66×–83× memory cut vs rg's 506 MiB mmap. On the 50 MiB dense log neog-pgo searches the file in chunks on several threads, so its RSS is 7.7–15.6 MiB against rg's 55.9 MiB. neog-pgo crushes dense --json (61.39 ms, 10.76× vs rg, 3.13× faster than bgrep) and --count-matches (4.77 ms, 12.55× vs rg), and wins 7 of 7 dense cases head to head against bgrep. On huge-sparse neog-pgo wins all four cases (literal, -i, -l, -c) by 1-19%. At -j1 on the dense log neog-pgo takes 25.97 ms against bgrep's 26.42 ms and non-PGO neog's 35.79 ms.",
       "rows": [
         {
           "name": "dense-match plain",
@@ -458,9 +458,9 @@
     },
     {
       "id": "realRust",
-      "label": "Real Rust Trees (bgrep's turf)",
+      "label": "Real Rust Trees",
       "shortLabel": "REAL RUST TREES",
-      "subtitle": "rust-3.9k (76 MiB) + crates-65k (1.22 GiB) · Honest look at bgrep's strongest code-tree workloads",
+      "subtitle": "rust-3.9k (76 MiB) + crates-65k (1.22 GiB) · searches over real Rust source trees",
       "note": "On real Rust trees neog-pgo is ahead of bgrep 0.1.7 on 4 of the 8 'fn ', -l, -c and 3-way-alt cases; bgrep leads rust-3.9k literal 'fn ', rust-3.9k -l fn, rust-3.9k -c fn, rust-3.9k 3-way alt by 1-6% (under 1 ms each). --sort path: neog-pgo sorts in parallel behind a bounded reorder window, 218.16 ms on crates-65k against bgrep's 233.69 ms and rg's 670.63 ms (3.07× vs rg), and 13.20 ms on rust-3.9k (2.69× vs rg, 1.15× faster than bgrep's 15.22 ms). The cost is memory: 10.6 MiB on rust-3.9k (rg: 6.1, bgrep: 13.1) and 30.0 MiB on crates-65k (rg: 22.0, bgrep: 31.8). neog-pgo uses lower peak RSS than bgrep on 4/6 rust-3.9k cases and beats it on --files across both repos (1.97 ms & 13.11 ms) and stays 100% byte-identical on crates-65k \\w{5} at 85.7 MiB RSS, where bgrep leaked +6,539 extra lines from binary NUL-containing test fixtures (at 126.0 MiB RSS). On \\w{5}, which has no literal to skip with, neog-pgo takes 0.99× of rg's time (674.64 ms vs 679.70 ms). crates-65k is a fixed copy of ~/.cargo/registry/src (78,310 files, 1.22 GiB) that every tool searched.",
       "rows": [
         {
@@ -702,8 +702,8 @@
     {
       "id": "compressed",
       "label": "Compressed (-z) & -j1 Regex",
-      "shortLabel": "-z & -j1 PROOF",
-      "subtitle": "40 .zst/.gz files (tree vs flat dir) + the -j1 vs -j12 single-thread regex proof",
+      "shortLabel": "-z & -j1 REGEX",
+      "subtitle": "40 .zst/.gz files (tree vs flat dir) + 3 regex patterns at -j1 and at the default thread count",
       "note": "Compressed input: .gz files and .zst files of up to 2 MiB compressed and 2 MiB decoded are decoded in process (flate2, and libzstd for .zst); larger or unusual .zst files go through a `zstd` child process. (1) .gz: neog-pgo takes 6.39 ms on the tree and 6.74 ms on the flat directory against rg's 11.14 ms/11.25 ms and bgrep's 8.99 ms/42.51 ms. (2) .zst: neog-pgo takes 4.06 ms on the tree and 4.40 ms flat against rg's 11.68 ms/11.67 ms and bgrep's 5.55 ms/22.25 ms. (3) At -j1 on 20 MiB regex-stress neog-pgo beats bgrep on 3/3 patterns (ticket, icase-alt, long-token). At the default thread count (-j12) neog-pgo leads bgrep on 3/3 (ticket, icase-alt, long-token).",
       "rows": [
         {
@@ -853,7 +853,7 @@
         {
           "name": "regex -j1 ticket",
           "cmd": "-j1 '[A-Z]{2}-[0-9]{4}' stress.txt  (at -j12: bgrep 5.34 ms vs pgo 4.51 ms)",
-          "group": "-j1 vs -j12 Regex Proof (20 MiB)",
+          "group": "-j1 vs -j12 Regex (20 MiB)",
           "rgMs": 14.45,
           "bgrepMs": 10.51,
           "neogMs": null,
@@ -873,7 +873,7 @@
         {
           "name": "regex -j1 icase-alt",
           "cmd": "-j1 'timeout|refused|reset' stress.txt  (at -j12: bgrep 4.03 ms vs pgo 3.84 ms)",
-          "group": "-j1 vs -j12 Regex Proof (20 MiB)",
+          "group": "-j1 vs -j12 Regex (20 MiB)",
           "rgMs": 8.21,
           "bgrepMs": 6.93,
           "neogMs": null,
@@ -893,7 +893,7 @@
         {
           "name": "regex -j1 long-token",
           "cmd": "-j1 '[A-Za-z0-9]{40,}' stress.txt  (at -j12: bgrep 15.27 ms vs pgo 4.51 ms)",
-          "group": "-j1 vs -j12 Regex Proof (20 MiB)",
+          "group": "-j1 vs -j12 Regex (20 MiB)",
           "rgMs": 36.56,
           "bgrepMs": 50.34,
           "neogMs": null,
