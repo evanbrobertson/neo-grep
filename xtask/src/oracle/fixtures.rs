@@ -225,7 +225,18 @@ impl Fixture {
         ] {
             self.put(&format!("nul/{name}.dat"), &nul_file(offset))?;
         }
-        self.put("nul/only.dat", b"binary\0foo\nfoo again\n")
+        self.put("nul/only.dat", b"binary\0foo\nfoo again\n")?;
+        // Binary data with no line terminator for hundreds of KiB, so the search must decide
+        // from a partial line.
+        self.put("nulnt/zeros.dat", &vec![0; 700 * 1024])?;
+        let mut text = b"foo".to_vec();
+        text.resize(300 * 1024, b'x');
+        text.extend_from_slice(b"\0foo after");
+        self.put("nulnt/text_nul.dat", &text)?;
+        let mut lines = b"foo first\n".to_vec();
+        lines.resize(lines.len() + 300 * 1024, b'x');
+        lines.extend_from_slice(b"\0foo after\n");
+        self.put("nulnt/line_nul.dat", &lines)
     }
 
     fn build_ignore_trees(&self) -> Result<(), String> {

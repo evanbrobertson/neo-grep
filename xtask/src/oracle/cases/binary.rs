@@ -117,6 +117,27 @@ fn binary_flags() -> Vec<Case> {
     cases
 }
 
+/// Binary data with no line terminator, found by a walk and named on the command line.
+fn nul_without_terminator() -> Vec<Case> {
+    let mut cases = Vec::new();
+    for args in [
+        &["--sort", "path", "foo", "nulnt"][..],
+        &["--sort", "path", "-c", "foo", "nulnt"],
+        &["--sort", "path", "--stats", "foo", "nulnt"],
+        &["--sort", "path", "--stats", "-v", "zzz", "nulnt"],
+        &["--sort", "path", "--json", "foo", "nulnt"],
+        &["--sort", "path", "-l", "foo", "nulnt"],
+        &["--sort", "path", "-a", "-c", "foo", "nulnt"],
+        &["--sort", "path", "--binary", "--stats", "foo", "nulnt"],
+        &["--stats", "foo", "nulnt/zeros.dat"],
+        &["foo", "nulnt/text_nul.dat"],
+        &["--stats", "foo", "nulnt/line_nul.dat"],
+    ] {
+        cases.push(Case::new("nul-unterminated", args).no_mmap());
+    }
+    cases
+}
+
 fn stdin_binary() -> Vec<Case> {
     let mut cases = Vec::new();
     for (_, offset) in NUL_FILES {
@@ -149,6 +170,7 @@ pub fn cases() -> Vec<Case> {
     let mut cases = encodings();
     cases.extend(implicit_and_explicit());
     cases.extend(binary_flags());
+    cases.extend(nul_without_terminator());
     cases.extend(stdin_binary());
     cases.extend(proc_version());
     cases

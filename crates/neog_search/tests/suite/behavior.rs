@@ -471,3 +471,82 @@ fn bitap_and_dfa_engines_report_the_same_lines_and_spans_as_the_regex_engine() {
         0
     );
 }
+
+/// A reader of `total` bytes that are `fill` but for one NUL at `nul_at` and an `a` at byte
+/// 1,000, made as they are read. It counts the bytes it gave out.
+struct Counted {
+    total: usize,
+    nul_at: usize,
+    fill: u8,
+    given: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl Read for Counted {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let at = self.given.get();
+        let count = buf.len().min(self.total - at);
+        for (index, byte) in buf[..count].iter_mut().enumerate() {
+            *byte = match at + index {
+                position if position == self.nul_at => 0,
+                1_000 => b'a',
+                _ => self.fill,
+            };
+        }
+        self.given.set(at + count);
+        Ok(count)
+    }
+}
+
+/// Searches a counted reader as a walked file, or as an explicit one, and returns the bytes
+/// the search read and its counters.
+fn search_counted(counted: Counted, implicit: bool) -> (usize, neog_common::FileStats) {
+    let given = counted.given.clone();
+    let cfg = config(&["a"]);
+    let (engine, mut context) = worker(&cfg);
+    let runner = SearchRunner::new(&cfg, &engine).unwrap();
+    let path = std::path::Path::new("input.bin");
+    let target = if implicit {
+        neog_common::SearchTarget::walked(path, None)
+    } else {
+        neog_common::SearchTarget::explicit(path)
+    };
+    let mut reader = counted;
+    let mut input = neog_search::ReaderInput {
+        target: &target,
+        reader: &mut reader,
+    };
+    let mut recorder = Recorder::default();
+    let mut collector = crate::support::Collector::default();
+    let stats = context
+        .search_reader(&runner, &mut input, &mut recorder, &mut collector)
+        .unwrap();
+    (given.get(), stats)
+}
+
+fn counted(nul_at: usize, fill: u8) -> Counted {
+    Counted {
+        total: 16 << 20,
+        nul_at,
+        fill,
+        given: std::rc::Rc::default(),
+    }
+}
+
+#[test]
+fn binary_data_without_a_line_terminator_is_not_read_to_its_end() {
+    // 16 MiB of NUL bytes: the first read holds one.
+    let (read, stats) = search_counted(counted(0, 0), true);
+    assert!(read <= 1 << 20, "read {read} bytes");
+    assert_eq!(stats.matched_lines, 0);
+    // 16 MiB of text, a NUL at 3 MiB, and no terminator: the read that holds the NUL ends it.
+    let (read, stats) = search_counted(counted(3 << 20, b'b'), true);
+    assert!((3 << 20..=6 << 20).contains(&read), "read {read} bytes");
+    assert_eq!(stats.matched_lines, 0, "the partial line is not searched");
+}
+
+#[test]
+fn binary_data_without_a_line_terminator_is_read_on_when_nul_is_converted() {
+    let (read, stats) = search_counted(counted(3 << 20, b'b'), false);
+    assert_eq!(read, 16 << 20);
+    assert_eq!(stats.matched_lines, 1);
+}

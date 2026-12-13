@@ -467,6 +467,12 @@ impl<'a, 'r> Feed<'a, 'r> {
         Some(Window::Ready(0, end, FIRST_READ_BYTES))
     }
 
+    /// True while the short first read `rg` makes of this input has not been searched, so the
+    /// bytes the buffer holds beyond it are not yet read as far as `rg` is concerned.
+    pub fn first_fill_pending(&self) -> bool {
+        self.short_first_fill
+    }
+
     /// Decides which window the buffer can hand out next.
     pub fn window(&mut self, term: u8) -> Window {
         let window = self.next_window(term);
