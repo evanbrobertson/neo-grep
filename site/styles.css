@@ -176,6 +176,38 @@ pre {
   font-family: var(--font-mono);
 }
 
+/* Cursors: a chunky arrow with a hard pink offset shadow, and a matching hand for anything that
+   clicks. 32 px, hotspot on the tip (arrow 1 1, hand 12 1). The plain list is the fallback; the
+   second declaration adds 1x/2x PNGs wherever image-set() is understood in `cursor`, and is
+   dropped as a whole where it is not. SVG goes first because it is sharp at any pixel ratio.
+   Only a fine pointer with hover gets them: a phone never shows a cursor, so it does not fetch four
+   files before its first paint. */
+@media (hover: hover) and (pointer: fine) {
+  html {
+    cursor: url("/assets/cursor-arrow.7dc048d8.svg") 1 1, url("/assets/cursor-arrow.62869099.png") 1 1, auto;
+    cursor: url("/assets/cursor-arrow.7dc048d8.svg") 1 1, image-set(url("/assets/cursor-arrow.62869099.png") 1x, url("/assets/cursor-arrow-2x.8324ed29.png") 2x) 1 1, auto;
+  }
+
+  a[href],
+  button,
+  summary,
+  select,
+  label[for],
+  [role="button"],
+  [role="tab"] {
+    cursor: url("/assets/cursor-hand.97150400.svg") 12 1, url("/assets/cursor-hand.aac39cd0.png") 12 1, pointer;
+    cursor: url("/assets/cursor-hand.97150400.svg") 12 1, image-set(url("/assets/cursor-hand.aac39cd0.png") 1x, url("/assets/cursor-hand-2x.a3e2ed64.png") 2x) 12 1, pointer;
+  }
+
+  /* Code and form text keep the text cursor. */
+  code,
+  pre,
+  input:not([type="button"], [type="checkbox"], [type="radio"], [type="range"], [type="submit"]),
+  textarea {
+    cursor: text;
+  }
+}
+
 :focus-visible {
   outline: 3px solid var(--neon-cyan);
   outline-offset: 3px;
@@ -437,12 +469,49 @@ pre {
   white-space: nowrap;
 }
 
-.brand-dot {
-  width: 10px;
-  height: 10px;
-  background: var(--neon-cyan);
-  box-shadow: 0 0 10px var(--neon-cyan);
-  flex-shrink: 0;
+/* The mark is a bolted steel plate with one neon line, a grep match. The plate is static; the lit
+   line is its own SVG, so the animation moves a whole element (transform and opacity only, which
+   composite) and nothing repaints the plate. At rest the line sits on the third row, lit. */
+.brand-glyph {
+  position: relative;
+  flex: 0 0 24px;
+  width: 24px;
+  height: 24px;
+}
+
+.brand-glyph svg {
+  position: absolute;
+  inset: 0;
+  width: 24px;
+  height: 24px;
+}
+
+/* Every 10 s the line starts on the first row, ticks down two rows, lands on the third and
+   flashes, as a search finding a hit. The row steps are 4 of the plate's 32 units (12.5%). */
+.brand-match {
+  animation: brand-scan 10s step-end infinite, brand-lit 10s linear infinite;
+}
+
+@keyframes brand-scan {
+  0% { transform: translateY(-25%); }
+  4% { transform: translateY(-12.5%); }
+  8% { transform: translateY(0); }
+}
+
+@keyframes brand-lit {
+  0% { opacity: 0; }
+  1% { opacity: 1; }
+  9% { opacity: 1; }
+  10% { opacity: 0.25; }
+  12% { opacity: 1; }
+  14% { opacity: 0.5; }
+  16%, 100% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brand-match {
+    animation: none;
+  }
 }
 
 .brand-text {
@@ -837,7 +906,6 @@ a.stamp-amber:hover {
   text-transform: uppercase;
   border: var(--border-thick);
   box-shadow: var(--shadow-md);
-  cursor: pointer;
   transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease, color 0.12s ease;
 }
 
@@ -987,7 +1055,6 @@ a.stamp-amber:hover {
   color: var(--ink);
   border: var(--border-thick);
   box-shadow: var(--shadow-sm);
-  cursor: pointer;
   transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease, color 0.12s ease;
 }
 
@@ -1026,7 +1093,6 @@ a.stamp-amber:hover {
   color: var(--ink);
   border: none;
   border-right: 2px solid var(--ink);
-  cursor: pointer;
   transition: background-color 0.12s ease, color 0.12s ease;
 }
 
@@ -1826,7 +1892,6 @@ a.stamp-amber:hover {
   color: var(--neon-cyan);
   border: 2px solid var(--neon-cyan);
   box-shadow: 3px 3px 0 #000000;
-  cursor: pointer;
   transition: transform 0.1s ease, background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
