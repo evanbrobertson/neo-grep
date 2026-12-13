@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Reproducible head-to-head benchmark harness comparing rg, neog, neog-pgo,
-and (optionally) bgrep with piped stdout, interleaved
-warm runs, parity checks, and exact Linux kernel wait4() Peak RSS measurements.
+Reproducible head-to-head benchmark harness comparing rg, neog and (optionally) bgrep
+with piped stdout, interleaved warm runs, parity checks, and exact Linux kernel wait4()
+Peak RSS measurements. neog is the release build made by `cargo xtask build-pgo`
+(target/release/neog-pgo).
 
 Usage:
     python3 bench/compare_rivals.py [--runs 7] [--bgrep /path/to/bgrep]
@@ -212,8 +213,11 @@ def build_cases(repo_dir=None):
 def main():
     ap = argparse.ArgumentParser(description="Reproducible piped-stdout + RSS benchmark suite")
     ap.add_argument("--rg", default=shutil.which("rg") or "/usr/bin/rg", help="Path to rg 16.0.0")
-    ap.add_argument("--neog", default=os.path.join(REPO_ROOT, "target", "release", "neog"))
-    ap.add_argument("--neog-pgo", default=os.path.join(REPO_ROOT, "target", "release", "neog-pgo"))
+    ap.add_argument(
+        "--neog",
+        default=os.path.join(REPO_ROOT, "target", "release", "neog-pgo"),
+        help="Path to neog (default: the release build of `cargo xtask build-pgo`)",
+    )
     ap.add_argument("--bgrep", default=shutil.which("bgrep"), help="Optional path to bgrep binary")
     ap.add_argument("--repo", default=None, help="Optional extra directory tree to benchmark")
     ap.add_argument("--runs", type=int, default=7, help="Interleaved timed runs per case")
@@ -225,12 +229,9 @@ def main():
     tools = [("rg", args.rg)]
     if args.bgrep and os.path.exists(args.bgrep):
         tools.append(("bgrep", args.bgrep))
-    if os.path.exists(args.neog):
-        tools.append(("neog", args.neog))
-    if os.path.exists(args.neog_pgo):
-        tools.append(("neog-pgo", args.neog_pgo))
-    if len(tools) < 2:
-        sys.exit("error: build neog first (cargo build --release -p neog)")
+    if not os.path.exists(args.neog):
+        sys.exit(f"error: {args.neog} not found; build it with `cargo xtask build-pgo`")
+    tools.append(("neog", args.neog))
 
     ensure_measure_binary()
     ensure_corpora()
