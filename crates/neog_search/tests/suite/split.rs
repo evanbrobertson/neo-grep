@@ -248,6 +248,36 @@ fn long_lines_are_never_cut() {
     assert_eq!(agree(&counting, &path, false, plain), 1);
 }
 
+/// A chunk reads past its range in steps that start small and double, so a line that ends at
+/// the edge of a step, or one byte either side of it, must come out whole.
+#[test]
+fn a_line_that_ends_at_the_edge_of_a_tail_read_stays_whole() {
+    let edge = 3 * CHUNK;
+    let steps = [
+        0, 1, 4094, 4095, 4096, 4097, 12287, 12288, 12289, 28671, 28672, 28673,
+    ];
+    for ends_at in steps {
+        let mut data = corpus(edge - 40, b"\n");
+        data.truncate(edge - 40);
+        data.push(b'\n');
+        data.extend_from_slice(b"needle ");
+        let wanted = edge + ends_at;
+        data.resize(wanted, b'z');
+        data.push(b'\n');
+        data.extend_from_slice(&corpus(2 * 1024 * 1024, b"\n"));
+        let path = write(&format!("tail-edge-{ends_at}"), &data);
+        let what = format!("the line ends {ends_at} bytes past the chunk edge");
+        assert_eq!(
+            agree(&config(&["needle"]), &path, false, plain),
+            1,
+            "{what}"
+        );
+        let mut counting = config(&["needle"]);
+        counting.fast_path = SearchFastPath::CountMatches;
+        assert_eq!(agree(&counting, &path, false, plain), 1, "{what}");
+    }
+}
+
 #[test]
 fn a_file_of_one_line_agrees() {
     let mut data = vec![b'q'; 3 * 1024 * 1024];
@@ -756,6 +786,49 @@ fn output_past_the_stager_limit_is_written_once_in_order() {
     let cfg = config(&["abcdefghij"]);
     assert_eq!(direct_agrees(&cfg, &path, true, plain_named), 1);
     assert_eq!(direct_agrees(&cfg, &path, true, plain_bare), 1);
+}
+
+/// What a search with the probe on wrote, and how many lines the printer formatted itself.
+fn probed(
+    cfg: &SearchConfig,
+    path: &std::path::Path,
+    implicit: bool,
+    threads: usize,
+) -> (Vec<u8>, usize) {
+    let (engine, mut context) = crate::support::worker(cfg);
+    let mut runner = neog_search::SearchRunner::new(cfg, &engine).expect("runner");
+    runner.set_file_threads(threads);
+    runner.set_split_probe(true);
+    let mut recorder = plain_named();
+    let mut collector = crate::support::Collector::default();
+    let target = if implicit {
+        neog_common::SearchTarget::walked(path, None)
+    } else {
+        neog_common::SearchTarget::explicit(path)
+    };
+    context
+        .search_target(&runner, target, &mut recorder, &mut collector)
+        .expect("search");
+    (collector.written, recorder.fused_calls)
+}
+
+/// A file whose output the probe expects to pass the stager is checked for NUL first, and the
+/// workers then write its lines, so the printer is not called for them.
+#[test]
+fn a_dense_file_is_checked_for_nul_and_then_written_by_the_workers() {
+    let cfg = config(&["abcdefghij"]);
+    let clean = chatty();
+    let path = write("probe-dense-clean", &clean);
+    let (one, _) = probed(&cfg, &path, true, 1);
+    let (many, fused) = probed(&cfg, &path, true, THREADS);
+    assert!(one == many, "{} and {} bytes", one.len(), many.len());
+    assert_eq!(fused, 0, "the printer is not called for lines");
+    let mut data = clean;
+    data[12 * 1024 * 1024 + 5] = 0;
+    let path = write("probe-dense-nul", &data);
+    let (one, _) = probed(&cfg, &path, true, 1);
+    let (many, _) = probed(&cfg, &path, true, THREADS);
+    assert!(one == many, "{} and {} bytes", one.len(), many.len());
 }
 
 #[test]
