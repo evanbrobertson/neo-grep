@@ -1,10 +1,12 @@
-![NEON SYSTEMS // NEO-GREP: the future is neon, drop 01](docs/assets/readme-hero.jpg)
+![NEON SYSTEMS // NEO-GREP: the future is neon, drop 01, an experiment with 100% rg 16.0 parity](docs/assets/readme-hero.jpg)
 
-![Badges: powered by safe Rust, safe Rust by default, rg 16.0 oracle all pass, best viewed at 12 cores](docs/assets/readme-badges.jpg)
+![Badges: powered by Rust, hardware sympathetic, rg 16.0 oracle ok, best viewed at 12 cores](docs/assets/readme-badges.jpg)
 
 # neo-grep (`neog`)
 
-A TigerStyle reimplementation of `ripgrep 16.0.0` in Rust, built for **byte-identical output**, **zero hot-path allocations** and **lower wall time**.
+A 100% compatible `ripgrep 16.0.0` *experiment*, written in Rust in the TigerStyle. The design is data-oriented and hardware-sympathetic, built for **byte-identical output**, **zero hot-path allocations** and **lower wall time**.
+
+It is fast, but please keep using `ripgrep`, an amazing project by amazing people. Try neo-grep for fun!
 
 First drop from **Neon Systems** — *The future is Neon*.
 
