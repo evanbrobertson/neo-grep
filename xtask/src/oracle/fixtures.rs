@@ -463,16 +463,16 @@ impl Fixture {
         self.put("zst/dictionary.zst", &ZSTD_DICTIONARY_FRAME)?;
         self.put(
             "zst/window.zst",
-            &zstd_frame(b"foo wide\n", &["--long=24"])?,
+            &zstd_frame(b"foo wide\n", &["--long=28"])?,
         )?;
         self.put("zst/payload.zst", &corrupt)?;
         self.put(
             "zst/big.zst",
-            &zstd_frame(&noisy_foo_lines(400 * 1024), &[])?,
+            &zstd_frame(&noisy_foo_lines(3 * 1024 * 1024), &[])?,
         )?;
         self.put(
             "zst/repeat.zst",
-            &zstd_frame(&b"foo\n".repeat(150_000), &[])?,
+            &zstd_frame(&b"foo\n".repeat(600_000), &[])?,
         )
     }
 
