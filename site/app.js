@@ -797,10 +797,26 @@
     });
   }
 
+  /* ---- "Powered by the oxabl-project": fetch the sphere script only when the section is near ---- */
+
+  function lazyLoadSphere() {
+    var box = document.querySelector('.oxabl-sphere');
+    if (!box || !('IntersectionObserver' in window)) return;
+    var observer = new IntersectionObserver(function (entries) {
+      if (!entries.some(function (entry) { return entry.isIntersecting; })) return;
+      observer.disconnect();
+      var script = document.createElement('script');
+      script.src = '/sphere.js';
+      document.head.appendChild(script);
+    }, { rootMargin: '150px 0px' });
+    observer.observe(box);
+  }
+
   /* ---- INIT ---- */
 
   function init() {
     bindNavFocus();
+    lazyLoadSphere();
     var data = window.NEON_BENCH_DATA;
     if (!data || !Array.isArray(data.tabs)) return;
 
