@@ -3,6 +3,8 @@
 //! Both are used through generics, never `dyn`, so the compiler monomorphizes the hot loop.
 //! Every method takes at most 5 arguments, `self` included.
 
+use std::path::{Path, PathBuf};
+
 use crate::arena::CaptureSlots;
 use crate::config::SearchTarget;
 use crate::stats::{FileStats, SearchStats};
@@ -109,6 +111,17 @@ pub trait OutputSink {
     /// every file at once has nothing pending.
     fn flush_pending(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+
+    /// Names the file whose output follows (`None` for standard input), so a sink that keeps
+    /// output back can say which file a failed write belonged to. The worker calls it before
+    /// it searches a file.
+    fn begin_file(&mut self, _path: Option<&Path>) {}
+
+    /// The first file of a batch whose write failed, once, after the failing call returned its
+    /// error. `None` when the failure belongs to the file in progress.
+    fn take_failed_file(&mut self) -> Option<PathBuf> {
+        None
     }
 }
 

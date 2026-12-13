@@ -14,7 +14,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
 use neog_common::limits::MAX_WORKERS;
@@ -348,6 +348,19 @@ impl OutputSink for WorkerSink<'_, '_, '_> {
         match self {
             Self::Stdout(sink) => sink.flush_pending(),
             Self::Buffered(sink) => sink.flush_pending(),
+        }
+    }
+
+    fn begin_file(&mut self, path: Option<&Path>) {
+        if let Self::Stdout(sink) = self {
+            sink.begin_file(path);
+        }
+    }
+
+    fn take_failed_file(&mut self) -> Option<PathBuf> {
+        match self {
+            Self::Stdout(sink) => sink.take_failed_file(),
+            Self::Buffered(_) => None,
         }
     }
 }

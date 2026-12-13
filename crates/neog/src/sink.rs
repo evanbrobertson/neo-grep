@@ -7,6 +7,7 @@
 //! in blocks.
 
 use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -59,8 +60,12 @@ struct Inner {
 }
 
 impl Inner {
-    /// Writes `head` and `body`, flushes, and remembers a failure.
+    /// Writes `head` and `body`, flushes, and remembers a failure. After a failure it writes
+    /// nothing and reports nothing: the run has reported the error already.
     fn put(&mut self, head: &[u8], body: &[u8]) -> io::Result<()> {
+        if self.failed {
+            return Ok(());
+        }
         let written = self
             .writer
             .write_all(head)
@@ -134,6 +139,11 @@ pub struct StdoutSink<'a> {
     pending_since: Instant,
     /// How long `pending` may wait for more files.
     max_age: Duration,
+    /// The file the worker is searching, and the first file of `pending`.
+    current: PathBuf,
+    first: PathBuf,
+    /// The first file of the batch that failed to write, until the worker takes it.
+    failed_file: Option<PathBuf>,
 }
 
 impl<'a> StdoutSink<'a> {
@@ -147,6 +157,9 @@ impl<'a> StdoutSink<'a> {
             hold_limit: if batch { SINK_HOLD_BYTES } else { 0 },
             pending_since: Instant::now(),
             max_age: Duration::from_millis(SINK_BATCH_MAX_AGE_MS),
+            current: PathBuf::new(),
+            first: PathBuf::new(),
+            failed_file: None,
         }
     }
 
@@ -181,7 +194,7 @@ impl<'a> StdoutSink<'a> {
         let output = self.output;
         let mut guard = lock(&output.inner);
         if !self.pending.is_empty() {
-            Self::write_pending(&mut guard, output, &mut self.pending)?;
+            self.write_pending(&mut guard)?;
         }
         if let (true, Some(separator)) = (guard.printed, &output.separator) {
             guard.put(separator, &[])?;
@@ -192,20 +205,20 @@ impl<'a> StdoutSink<'a> {
 
     /// Writes the batch behind the separator that follows the last file printed, and empties
     /// it even when the write fails, so nothing is written twice. After a failed write the
-    /// batch is dropped: the run has reported the failure already.
-    fn write_pending(guard: &mut Inner, output: &Output, pending: &mut Vec<u8>) -> io::Result<()> {
-        assert!(!pending.is_empty());
-        let separator = match (guard.printed, &output.separator) {
+    /// batch is dropped: the run has reported the failure already. The failure is blamed on the
+    /// first file of the batch, as the earliest file that could not be written.
+    fn write_pending(&mut self, guard: &mut Inner) -> io::Result<()> {
+        assert!(!self.pending.is_empty());
+        let separator = match (guard.printed, &self.output.separator) {
             (true, Some(separator)) => separator.as_slice(),
             _ => &[],
         };
-        let written = if guard.failed {
-            Ok(())
-        } else {
-            guard.put(separator, pending)
-        };
+        let written = guard.put(separator, &self.pending);
         guard.printed = true;
-        pending.clear();
+        self.pending.clear();
+        if written.is_err() {
+            self.failed_file = Some(self.first.clone());
+        }
         written
     }
 
@@ -265,7 +278,10 @@ impl<'a> StdoutSink<'a> {
         }
         let was_empty = self.pending.is_empty();
         match (was_empty, &self.output.separator) {
-            (true, _) => self.pending_since = Instant::now(),
+            (true, _) => {
+                self.pending_since = Instant::now();
+                std::mem::swap(&mut self.first, &mut self.current);
+            }
             (false, Some(separator)) => self.pending.extend_from_slice(separator),
             (false, None) => {}
         }
@@ -310,15 +326,30 @@ impl OutputSink for StdoutSink<'_> {
         written
     }
 
+    fn begin_file(&mut self, path: Option<&Path>) {
+        if !self.batch {
+            return;
+        }
+        // Reuses the buffer, so a worker allocates once.
+        let name = self.current.as_mut_os_string();
+        name.clear();
+        if let Some(path) = path {
+            name.push(path.as_os_str());
+        }
+    }
+
+    fn take_failed_file(&mut self) -> Option<PathBuf> {
+        self.failed_file.take()
+    }
+
     fn flush_pending(&mut self) -> io::Result<()> {
         self.release_held();
         if self.pending.is_empty() {
             return Ok(());
         }
         assert!(self.guard.is_none(), "a batch is flushed between files");
-        let output = self.output;
-        let mut guard = lock(&output.inner);
-        Self::write_pending(&mut guard, output, &mut self.pending)
+        let mut guard = lock(&self.output.inner);
+        self.write_pending(&mut guard)
     }
 }
 
@@ -544,6 +575,60 @@ mod tests {
             second.flush_pending().is_ok(),
             "the run has reported the failure"
         );
+        assert_eq!(*lock(&writer.bytes), b"");
+    }
+
+    #[test]
+    fn a_failed_batch_is_blamed_on_its_first_file() {
+        let (output, writer) = counting(None);
+        let mut sink = StdoutSink::new(&output, true).with_max_age(Duration::MAX);
+        sink.begin_file(Some(Path::new("one.txt")));
+        finish(&mut sink, b"a\n").unwrap();
+        sink.begin_file(Some(Path::new("two.txt")));
+        finish(&mut sink, b"b\n").unwrap();
+        sink.begin_file(Some(Path::new("three.txt")));
+        *lock(&writer.fail) = true;
+        assert!(sink.flush_pending().is_err());
+        assert_eq!(sink.take_failed_file(), Some(PathBuf::from("one.txt")));
+        assert_eq!(sink.take_failed_file(), None, "the name is given once");
+        *lock(&writer.fail) = false;
+        sink.begin_file(Some(Path::new("four.txt")));
+        finish(&mut sink, b"c\n").unwrap();
+        sink.flush_pending().unwrap();
+        assert_eq!(
+            sink.take_failed_file(),
+            None,
+            "nothing is written after a failure"
+        );
+    }
+
+    #[test]
+    fn a_file_that_does_not_batch_fails_on_its_own() {
+        let (output, writer) = counting(None);
+        let mut sink = StdoutSink::new(&output, false);
+        sink.begin_file(Some(Path::new("one.txt")));
+        *lock(&writer.fail) = true;
+        assert!(finish(&mut sink, b"a\n").is_err());
+        assert_eq!(sink.take_failed_file(), None);
+    }
+
+    #[test]
+    fn a_file_that_streams_after_a_failure_writes_nothing_and_reports_nothing() {
+        let (output, writer) = counting(None);
+        let mut first = StdoutSink::new(&output, true).with_hold_limit(0);
+        let mut second = StdoutSink::new(&output, true).with_hold_limit(0);
+        *lock(&writer.fail) = true;
+        let mut out = b"a\n".to_vec();
+        assert!(first.flush_chunk(&mut out).is_err());
+        assert!(first.finish_file(&mut Vec::new()).is_ok());
+        *lock(&writer.fail) = false;
+        let mut out = b"b\n".to_vec();
+        assert!(
+            second.flush_chunk(&mut out).is_ok(),
+            "the failure is reported once"
+        );
+        assert!(out.is_empty());
+        finish(&mut second, b"c\n").unwrap();
         assert_eq!(*lock(&writer.bytes), b"");
     }
 

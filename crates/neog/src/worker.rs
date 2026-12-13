@@ -186,6 +186,8 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
 
     fn search(&mut self, target: SearchTarget<'_>) -> Result<FileStats, SearchError> {
         let shared = self.shared;
+        self.sink
+            .begin_file(target.path.filter(|_| !target.is_stdin));
         let route = shared.external.route(&target);
         let (runner, printer, sink) = (&shared.runner, &mut self.printer, &mut self.sink);
         let program = shared.external.pre_command();
@@ -234,8 +236,14 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
             .note_match(stats, self.printer.count_discarded())
     }
 
+    /// Reports a failed search. A write that failed for a batch of earlier files names the
+    /// first of them, not the file whose end triggered the write.
     fn fail(&mut self, error: &SearchError, path: Option<&Path>) -> WalkControl {
-        self.shared.fail(error, path)
+        let failed = self.sink.take_failed_file();
+        let blamed = failed
+            .as_deref()
+            .filter(|name| !name.as_os_str().is_empty());
+        self.shared.fail(error, blamed.or(path))
     }
 
     /// Searches one target and returns what happened without settling it. The caller settles
@@ -262,7 +270,7 @@ impl<'a, 'b, O: OutputSink> Worker<'a, 'b, O> {
 impl<O: OutputSink> Drop for Worker<'_, '_, O> {
     fn drop(&mut self) {
         if let Err(error) = self.sink.flush_pending() {
-            self.shared.fail(&SearchError::from_write(error), None);
+            self.fail(&SearchError::from_write(error), None);
         }
         lock(&self.shared.totals).merge(&self.stats);
     }

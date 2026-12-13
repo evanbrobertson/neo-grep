@@ -579,6 +579,51 @@ fn the_first_line_of_a_piped_parallel_run_arrives_while_it_runs_and_a_closed_pip
     );
 }
 
+/// Runs with stdout on `/dev/full`, where every write fails with `ENOSPC`.
+#[cfg(target_os = "linux")]
+fn run_to_a_full_disk(tree: &Tree, args: &[&str]) -> Run {
+    let mut command = tree.command(args);
+    command.stdout(
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap(),
+    );
+    let output = command.output().unwrap();
+    Run {
+        stdout: output.stdout,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: output.status.code().unwrap(),
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_error_in_a_batching_run_is_reported_once_and_names_a_file() {
+    let tree = Tree::new("full_batch");
+    small_files(&tree, 60, "needle\n");
+    // A few files whose output is too large to batch, written one at a time.
+    for file in 0..6 {
+        let body = "needle padding padding padding padding\n".repeat(2_000);
+        tree.write(&format!("big{file}.txt"), body.as_bytes());
+    }
+    for args in [
+        &["-j", "4", "-l", "needle"][..],
+        &["-j", "4", "-C1", "needle"],
+        &["-j", "4", "needle"],
+    ] {
+        let run = run_to_a_full_disk(&tree, args);
+        assert_eq!(run.code, 2, "{args:?}");
+        let lines: Vec<&str> = run.stderr.lines().collect();
+        assert_eq!(lines.len(), 1, "{args:?}: {:?}", run.stderr);
+        assert!(
+            lines[0].starts_with("neog: ") && lines[0].contains(".txt: No space left on device"),
+            "{args:?}: the message names a file: {:?}",
+            run.stderr
+        );
+    }
+}
+
 #[test]
 fn a_closed_pipe_stops_the_run_and_the_status_follows_what_matched() {
     let tree = Tree::new("pipe");
