@@ -564,6 +564,8 @@ dependencies = [
  "encoding_rs",
  "memchr",
  "neog_common",
+ "neog_flags",
+ "neog_printer",
  "neog_regex",
  "rustix",
 ]

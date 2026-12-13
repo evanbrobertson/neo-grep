@@ -198,6 +198,49 @@ pub fn fuzz_file(index: usize) -> Vec<u8> {
     bytes
 }
 
+/// Where the lines of `split_text` end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitEndings {
+    Lf,
+    /// `\r\n` on two lines in three, `\n` on the rest.
+    Mixed,
+}
+
+/// A file of 3 MiB and a few lines, big enough that `neog` searches it in chunks on several
+/// threads. Words, a counter on every line, `needle_N` on one line in five, and no terminator
+/// after the last line. Equal arguments give equal bytes.
+pub fn split_text(endings: SplitEndings) -> Vec<u8> {
+    const WORDS: [&str; 9] = [
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "error",
+        "data",
+        "timeout",
+        "caf\u{e9}",
+        "x",
+    ];
+    let mut rng = Rng::new(0x5B11_7000);
+    let mut text = Vec::with_capacity(3 * 1024 * 1024 + 256);
+    let mut line = 0_usize;
+    while text.len() < 3 * 1024 * 1024 {
+        for _ in 0..rng.below(9) {
+            text.extend_from_slice(rng.pick(&WORDS).as_bytes());
+            text.push(b' ');
+        }
+        if rng.chance(20) {
+            text.extend_from_slice(format!("needle_{}", rng.below(1000)).as_bytes());
+        }
+        text.extend_from_slice(format!(" {line}").as_bytes());
+        let crlf = endings == SplitEndings::Mixed && !line.is_multiple_of(3);
+        text.extend_from_slice(if crlf { b"\r\n" } else { b"\n" });
+        line += 1;
+    }
+    text.extend_from_slice(b"the last line has needle_7 and no terminator");
+    text
+}
+
 /// A deterministic file for the parallel tree: `lines` lines, `foo` on the even ones.
 pub fn parallel_file(index: usize, lines: usize) -> Vec<u8> {
     let rows: Vec<String> = (1..=lines)

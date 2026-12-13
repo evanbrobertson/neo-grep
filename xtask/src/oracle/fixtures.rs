@@ -10,9 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub mod content;
 
 use content::{
-    FUZZ_FILES, LONG_LINE_BYTES, MANY_LINES, ZIP_NUL_OFFSETS, ZSTD_DICTIONARY_FRAME,
+    FUZZ_FILES, LONG_LINE_BYTES, MANY_LINES, SplitEndings, ZIP_NUL_OFFSETS, ZSTD_DICTIONARY_FRAME,
     ZSTD_SKIPPABLE_FRAME, fuzz_file, invalid_word_text, noisy_foo_lines, nul_file, parallel_file,
-    utf8_text, utf16_text, wide_text, words_text, zip_nul_file,
+    split_text, utf8_text, utf16_text, wide_text, words_text, zip_nul_file,
 };
 
 /// Files that are made unreadable (mode 000) and the directory that is made untraversable.
@@ -314,6 +314,8 @@ impl Fixture {
         ]
         .concat();
         self.put("long/single.txt", &line)?;
+        self.put("big/lf.txt", &split_text(SplitEndings::Lf))?;
+        self.put("big/mixed.txt", &split_text(SplitEndings::Mixed))?;
         let big = [
             b"first line\n".to_vec(),
             vec![b'x'; 70_000],
