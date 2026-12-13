@@ -59,9 +59,20 @@
 
 @font-face {
   font-family: "Space Grotesk Fallback";
-  font-weight: 400 700;
+  font-weight: 400 499;
   src: local("Arial"), local("ArialMT"), local("Liberation Sans"), local("Helvetica");
   size-adjust: 105.77%;
+  ascent-override: 93.03%;
+  descent-override: 27.61%;
+  line-gap-override: 0%;
+}
+
+/* The 600 weight (the drop description) is wider than the 400, so it gets its own bold fallback. */
+@font-face {
+  font-family: "Space Grotesk Fallback";
+  font-weight: 500 700;
+  src: local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"), local("Helvetica Bold");
+  size-adjust: 102.09%;
   ascent-override: 93.03%;
   descent-override: 27.61%;
   line-gap-override: 0%;
@@ -634,6 +645,15 @@ pre {
   box-shadow: 3px 3px 0 var(--ink), 0 0 12px rgba(255, 184, 0, 0.24);
 }
 
+a.stamp {
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+a.stamp-amber:hover {
+  background: var(--neon-amber);
+  color: var(--ink);
+}
+
 .stamp-crimson {
   color: var(--neon-crimson);
   box-shadow: 3px 3px 0 var(--ink), 0 0 12px rgba(255, 30, 86, 0.26);
@@ -675,14 +695,6 @@ pre {
   background: var(--ink);
   color: var(--neon-cyan);
   border: 2px solid var(--ink);
-}
-
-.drop-spec {
-  font-family: var(--font-mono);
-  font-size: 0.78rem;
-  font-weight: 700;
-  color: var(--ink-muted);
-  letter-spacing: 0.04em;
 }
 
 .drop-serial {
@@ -730,7 +742,8 @@ pre {
   font-size: clamp(1rem, 2vw, 1.25rem);
   font-weight: 600;
   color: #181a20;
-  max-width: 72ch;
+  /* rem, not ch: a ch is a glyph width, so the box would change size when the web font swaps in. */
+  max-width: 58rem;
 }
 
 /* 4 Headline Stat Blocks */
@@ -879,47 +892,6 @@ pre {
 
 .section-head {
   margin-bottom: clamp(24px, 3.6vw, 38px);
-}
-
-.section-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: 0;
-  margin-bottom: 12px;
-  border: 2px solid var(--ink);
-  box-shadow: 3px 3px 0 var(--ink);
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  font-weight: 800;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-}
-
-.eyebrow-code {
-  padding: 4px 10px;
-  background: var(--ink);
-  color: var(--neon-cyan);
-}
-
-.eyebrow-tag {
-  padding: 4px 10px;
-  background: var(--cement-paper);
-  color: var(--ink);
-}
-
-.eyebrow-neon {
-  border-color: var(--neon-cyan);
-  box-shadow: 4px 4px 0 var(--ink), 0 0 14px rgba(0, 245, 255, 0.22);
-}
-
-.eyebrow-neon .eyebrow-code {
-  background: var(--neon-cyan);
-  color: var(--ink);
-}
-
-.eyebrow-neon .eyebrow-tag {
-  background: #0d0f14;
-  color: #ffffff;
 }
 
 .section-title {
