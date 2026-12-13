@@ -59,14 +59,14 @@ jobs:
       - run: cargo test -p neog_bench --test alloc_budget
 
   oracle:
-    name: ripgrep 16.0.0 Oracle (1,108 cases)
+    name: ripgrep 16.0.0 Oracle
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-oracle
-      - name: Run full 1,108-case differential oracle
+      - name: Run the full differential oracle
         run: |
           rg --version
           cargo xtask oracle
