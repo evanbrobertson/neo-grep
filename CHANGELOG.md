@@ -22,7 +22,6 @@
 * **site:** compact the sticky header on phones ([b0c4010](https://github.com/evanbrobertson/neo-grep/commit/b0c4010fca3542e129cb2528e1ecd8fab1ada463))
 * **site:** replace the cyan square with a steel plate and a neon match line ([51cbc12](https://github.com/evanbrobertson/neo-grep/commit/51cbc12028331aaa3b3a17dd5342a7cf453de3a4))
 * **site:** update the hero and drop copy, drop the section eyebrows ([dff056a](https://github.com/evanbrobertson/neo-grep/commit/dff056aae9973daab61751f0e7531e89ed0cd981))
-* **uring:** opt-in io_uring batched small-file reads behind the io-uring feature ([db2b3f6](https://github.com/evanbrobertson/neo-grep/commit/db2b3f65d78a17bc572d437ff5dcba605f47cf0a))
 * **xtask:** add the differential oracle suite against rg 16.0.0 ([fff6347](https://github.com/evanbrobertson/neo-grep/commit/fff63477b153a7f170da3f15cf712334e66ad3cd))
 * **xtask:** allow unsafe in one leaf crate, neog_sys, and check it stays contained ([25f4f6d](https://github.com/evanbrobertson/neo-grep/commit/25f4f6d646fb9d66cb85897ceb1101bc2db4cce3))
 * **xtask:** build-pgo takes --target for any target that runs on the host ([f418fc9](https://github.com/evanbrobertson/neo-grep/commit/f418fc9a28e19acebdd63bc5ad7f14c707620966))
@@ -31,9 +30,7 @@
 ### Bug Fixes
 
 * **ci:** run setup-rust on macOS runners, which have no timeout command ([f4b9d01](https://github.com/evanbrobertson/neo-grep/commit/f4b9d01989cb2877e742fbe5c92690e9a0869afb))
-* **external:** end a child's pipe the way rg does, so an early stop reports the same error ([d241693](https://github.com/evanbrobertson/neo-grep/commit/d241693c4902841d1affd74cf2f18801396dc757))
 * **external:** end a child's pipe the way rg does, so an early stop reports the same error ([881aefb](https://github.com/evanbrobertson/neo-grep/commit/881aefb29400dc2156184b887243d5c658b4af64))
-* **neog_uring:** open a file once and read each byte once ([e7aef54](https://github.com/evanbrobertson/neo-grep/commit/e7aef540df430a316f0d45db88011b8d5fd42569))
 * **neog:** bound the work of the in-process zstd decoder, not only its output ([56fc773](https://github.com/evanbrobertson/neo-grep/commit/56fc773fe1cb1b11ce317c65597085097b6cefd2))
 * **neog:** report a stdout write error once and name the first file of the failed batch ([5272ec2](https://github.com/evanbrobertson/neo-grep/commit/5272ec260b951701366d2aaff97fd9054f858459))
 * **neog:** send a FIFO or device named .zst or .gz to the decompressor without opening it ([350c897](https://github.com/evanbrobertson/neo-grep/commit/350c89721e9244d00dd60bcdd765def9ea3477a3))
