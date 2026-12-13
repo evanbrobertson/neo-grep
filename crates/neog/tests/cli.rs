@@ -523,6 +523,62 @@ fn a_pipe_that_closes_inside_a_batch_ends_the_run_quietly() {
     }
 }
 
+/// A tree of slow files, because `--pre` starts a process for each, where one file in
+/// `every` matches. The `--pre` script logs each file it is given, so a test can count how many
+/// files a run searched. Returns the arguments that make a run search the tree.
+#[cfg(unix)]
+fn slow_sparse_tree(tree: &Tree, files: usize, every: usize) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    for file in 0..files {
+        let body: &[u8] = if file % every == 0 {
+            b"needle\n"
+        } else {
+            b"hay\n"
+        };
+        tree.write(&format!("files/d{}/f{file:04}.txt", file % 7), body);
+    }
+    let log = tree.0.join("tools/searched.log");
+    let script = format!(
+        "#!/bin/sh\necho \"$1\" >> '{}'\ncat \"$1\"\n",
+        log.display()
+    );
+    tree.write("tools/spy.sh", script.as_bytes());
+    let spy = tree.0.join("tools/spy.sh");
+    fs::set_permissions(&spy, fs::Permissions::from_mode(0o755)).unwrap();
+    ["--pre", spy.to_str().unwrap(), "-j", "4"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+#[cfg(unix)]
+#[test]
+fn the_first_line_of_a_piped_parallel_run_arrives_while_it_runs_and_a_closed_pipe_stops_it() {
+    let tree = Tree::new("early_pipe");
+    let files = 1_200;
+    let mut args = slow_sparse_tree(&tree, files, 20);
+    args.extend(["-l", "needle", "files"].map(str::to_owned));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut child = tree.command(&args).stdout(Stdio::piped()).spawn().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut stdout, &mut first).unwrap();
+    assert!(first.starts_with("files/"), "{first:?}");
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the first line came after the run was over"
+    );
+    drop(stdout);
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    let searched = fs::read_to_string(tree.0.join("tools/searched.log"))
+        .unwrap()
+        .lines()
+        .count();
+    assert!(
+        searched < files / 2,
+        "a closed pipe left {searched} of {files} files searched"
+    );
+}
+
 #[test]
 fn a_closed_pipe_stops_the_run_and_the_status_follows_what_matched() {
     let tree = Tree::new("pipe");

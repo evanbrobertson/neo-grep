@@ -8,9 +8,12 @@
 
 use std::io::{self, Write};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use neog_common::OutputSink;
-use neog_common::limits::{SINK_BATCH_BYTES, SINK_HOLD_BYTES, SINK_HOLD_RETAIN_BYTES};
+use neog_common::limits::{
+    SINK_BATCH_BYTES, SINK_BATCH_MAX_AGE_MS, SINK_HOLD_BYTES, SINK_HOLD_RETAIN_BYTES,
+};
 
 /// The writer behind stdout. Boxed so the binary compiles on targets without raw descriptors.
 pub type StdoutWriter = Box<dyn Write + Send>;
@@ -106,9 +109,13 @@ impl Output {
 ///
 /// A batching sink, which only runs with several threads and a pipe or file behind stdout,
 /// keeps the output of small files in `pending` and takes the lock once per
-/// [`SINK_BATCH_BYTES`]. The files of one worker stay in order and the separator goes between
-/// them, so the bytes are those of one write per file. `flush_pending` writes what remains, and
-/// the worker calls it when it is done.
+/// [`SINK_BATCH_BYTES`] or [`SINK_BATCH_MAX_AGE_MS`], whichever comes first. The age bound
+/// keeps a slow trickle of matches from waiting for company: a consumer sees the first lines
+/// soon, and a closed pipe stops the run soon. The worker checks the age when it finishes a
+/// file, so a batch can wait longer while the worker is inside one large file. The files of
+/// one worker stay in order and the separator goes between them, so the bytes are those of one
+/// write per file. `flush_pending` writes what remains, and the worker calls it when it is
+/// done.
 ///
 /// A batching sink also keeps the output of a larger file in `held`, up to
 /// [`SINK_HOLD_BYTES`], instead of taking the lock at the file's first full buffer. The lock
@@ -123,6 +130,10 @@ pub struct StdoutSink<'a> {
     held: Vec<u8>,
     /// Bytes `held` may grow to. 0 when the sink does not batch.
     hold_limit: usize,
+    /// When `pending` last went from empty to non-empty.
+    pending_since: Instant,
+    /// How long `pending` may wait for more files.
+    max_age: Duration,
 }
 
 impl<'a> StdoutSink<'a> {
@@ -134,7 +145,21 @@ impl<'a> StdoutSink<'a> {
             pending: Vec::new(),
             held: Vec::new(),
             hold_limit: if batch { SINK_HOLD_BYTES } else { 0 },
+            pending_since: Instant::now(),
+            max_age: Duration::from_millis(SINK_BATCH_MAX_AGE_MS),
         }
+    }
+
+    /// Like `new`, with another bound on how long a batch waits.
+    #[cfg(test)]
+    fn with_max_age(mut self, max_age: Duration) -> Self {
+        self.max_age = max_age;
+        self
+    }
+
+    /// True when the batch has waited as long as it may.
+    fn pending_is_old(&self) -> bool {
+        !self.pending.is_empty() && self.pending_since.elapsed() >= self.max_age
     }
 
     /// Like `new`, with a smaller limit on the output a file may hold.
@@ -238,12 +263,15 @@ impl<'a> StdoutSink<'a> {
             // The batch is flushed at `SINK_BATCH_BYTES`, so it never holds more than twice that.
             self.pending.reserve_exact(2 * SINK_BATCH_BYTES);
         }
-        if let (false, Some(separator)) = (self.pending.is_empty(), &self.output.separator) {
-            self.pending.extend_from_slice(separator);
+        let was_empty = self.pending.is_empty();
+        match (was_empty, &self.output.separator) {
+            (true, _) => self.pending_since = Instant::now(),
+            (false, Some(separator)) => self.pending.extend_from_slice(separator),
+            (false, None) => {}
         }
         self.pending.extend_from_slice(out);
         out.clear();
-        if self.pending.len() >= SINK_BATCH_BYTES {
+        if self.pending.len() >= SINK_BATCH_BYTES || (!was_empty && self.pending_is_old()) {
             return self.flush_pending();
         }
         Ok(())
@@ -264,6 +292,9 @@ impl OutputSink for StdoutSink<'_> {
 
     fn finish_file(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
         let written = if out.is_empty() && self.held.is_empty() {
+            if self.guard.is_none() && self.pending_is_old() {
+                return self.flush_pending();
+            }
             Ok(())
         } else if self.batch
             && self.guard.is_none()
@@ -402,7 +433,7 @@ mod tests {
     #[test]
     fn a_batching_sink_writes_small_files_in_blocks_and_the_rest_when_flushed() {
         let (output, writer) = counting(Some(b"--\n"));
-        let mut sink = StdoutSink::new(&output, true);
+        let mut sink = StdoutSink::new(&output, true).with_max_age(Duration::MAX);
         finish(&mut sink, b"a\n").unwrap();
         finish(&mut sink, b"").unwrap();
         finish(&mut sink, b"b\n").unwrap();
@@ -423,9 +454,33 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_that_has_waited_too_long_is_written_at_the_next_file() {
+        let (output, writer) = counting(Some(b"--\n"));
+        let mut sink = StdoutSink::new(&output, true).with_max_age(Duration::ZERO);
+        finish(&mut sink, b"a\n").unwrap();
+        assert_eq!(*lock(&writer.writes), 0, "a new batch starts its clock");
+        finish(&mut sink, b"").unwrap();
+        assert_eq!(*lock(&writer.bytes), b"a\n", "a file without output counts");
+        finish(&mut sink, b"b\n").unwrap();
+        finish(&mut sink, b"c\n").unwrap();
+        assert_eq!(*lock(&writer.bytes), b"a\n--\nb\n--\nc\n");
+        assert_eq!(*lock(&writer.writes), 3);
+    }
+
+    #[test]
+    fn a_batch_that_is_young_waits_for_more_files() {
+        let (output, writer) = counting(None);
+        let mut sink = StdoutSink::new(&output, true).with_max_age(Duration::from_secs(3600));
+        finish(&mut sink, b"a\n").unwrap();
+        finish(&mut sink, b"").unwrap();
+        finish(&mut sink, b"b\n").unwrap();
+        assert_eq!(*lock(&writer.writes), 0);
+    }
+
+    #[test]
     fn a_full_batch_is_written_once_and_the_next_batch_follows_with_a_separator() {
         let (output, writer) = counting(Some(b"--\n"));
-        let mut sink = StdoutSink::new(&output, true);
+        let mut sink = StdoutSink::new(&output, true).with_max_age(Duration::MAX);
         let file = vec![b'x'; SINK_BATCH_BYTES / 2 - 1];
         let mut files = 0;
         while *lock(&writer.writes) == 0 {
@@ -450,7 +505,9 @@ mod tests {
     #[test]
     fn a_streamed_file_flushes_the_batch_first_and_keeps_its_place() {
         let (output, writer) = counting(Some(b"--\n"));
-        let mut sink = StdoutSink::new(&output, true).with_hold_limit(0);
+        let mut sink = StdoutSink::new(&output, true)
+            .with_max_age(Duration::MAX)
+            .with_hold_limit(0);
         finish(&mut sink, b"small1\n").unwrap();
         let mut chunk = b"big1\n".to_vec();
         sink.flush_chunk(&mut chunk).unwrap();
@@ -475,8 +532,8 @@ mod tests {
     #[test]
     fn a_failed_batch_is_reported_once_and_never_written_again() {
         let (output, writer) = counting(None);
-        let mut first = StdoutSink::new(&output, true);
-        let mut second = StdoutSink::new(&output, true);
+        let mut first = StdoutSink::new(&output, true).with_max_age(Duration::MAX);
+        let mut second = StdoutSink::new(&output, true).with_max_age(Duration::MAX);
         finish(&mut first, b"a\n").unwrap();
         finish(&mut second, b"b\n").unwrap();
         *lock(&writer.fail) = true;
@@ -508,7 +565,9 @@ mod tests {
     #[test]
     fn a_large_file_waits_for_its_end_without_the_lock_and_is_written_whole() {
         let (output, writer) = counting(Some(b"--\n"));
-        let mut sink = StdoutSink::new(&output, true).with_hold_limit(64);
+        let mut sink = StdoutSink::new(&output, true)
+            .with_max_age(Duration::MAX)
+            .with_hold_limit(64);
         finish(&mut sink, b"small\n").unwrap();
         for part in [b"0123456789\n", b"abcdefghij\n", b"ABCDEFGHIJ\n"] {
             chunk(&mut sink, part);
@@ -530,7 +589,9 @@ mod tests {
     #[test]
     fn a_file_over_the_hold_limit_takes_the_lock_and_streams_from_there() {
         let (output, writer) = counting(Some(b"--\n"));
-        let mut sink = StdoutSink::new(&output, true).with_hold_limit(24);
+        let mut sink = StdoutSink::new(&output, true)
+            .with_max_age(Duration::MAX)
+            .with_hold_limit(24);
         finish(&mut sink, b"small\n").unwrap();
         chunk(&mut sink, b"0123456789\n");
         chunk(&mut sink, b"abcdefghij\n");
@@ -555,8 +616,12 @@ mod tests {
     #[test]
     fn two_workers_keep_their_large_files_apart() {
         let (output, writer) = counting(None);
-        let mut first = StdoutSink::new(&output, true).with_hold_limit(1024);
-        let mut second = StdoutSink::new(&output, true).with_hold_limit(1024);
+        let mut first = StdoutSink::new(&output, true)
+            .with_max_age(Duration::MAX)
+            .with_hold_limit(1024);
+        let mut second = StdoutSink::new(&output, true)
+            .with_max_age(Duration::MAX)
+            .with_hold_limit(1024);
         chunk(&mut first, b"a1\n");
         chunk(&mut second, b"b1\n");
         chunk(&mut first, b"a2\n");
@@ -569,7 +634,9 @@ mod tests {
     #[test]
     fn a_held_file_that_fails_to_write_is_dropped_and_reported_once() {
         let (output, writer) = counting(None);
-        let mut sink = StdoutSink::new(&output, true).with_hold_limit(1024);
+        let mut sink = StdoutSink::new(&output, true)
+            .with_max_age(Duration::MAX)
+            .with_hold_limit(1024);
         chunk(&mut sink, b"held\n");
         *lock(&writer.fail) = true;
         assert!(finish(&mut sink, b"tail\n").is_err());
@@ -587,7 +654,9 @@ mod tests {
     #[test]
     fn a_large_held_buffer_is_given_back_after_the_file() {
         let (output, _writer) = counting(None);
-        let mut sink = StdoutSink::new(&output, true).with_hold_limit(4 * SINK_HOLD_RETAIN_BYTES);
+        let mut sink = StdoutSink::new(&output, true)
+            .with_max_age(Duration::MAX)
+            .with_hold_limit(4 * SINK_HOLD_RETAIN_BYTES);
         chunk(&mut sink, &vec![b'x'; 2 * SINK_HOLD_RETAIN_BYTES]);
         assert!(sink.held.capacity() >= 2 * SINK_HOLD_RETAIN_BYTES);
         finish(&mut sink, b"tail\n").unwrap();
