@@ -777,22 +777,6 @@ const DICTIONARY_FRAME: [u8; 23] = [
     b'e', b'e', b'd', b'l', b'e', b'\n',
 ];
 
-/// Lines of pseudo-random hex, which compress to about half their size.
-fn noisy_text(bytes: usize) -> Vec<u8> {
-    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-    let mut text = Vec::with_capacity(bytes + 40);
-    while text.len() < bytes {
-        for _ in 0..4 {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1);
-            text.extend_from_slice(format!("{:016x}", state >> 7).as_bytes());
-        }
-        text.extend_from_slice(b" needle\n");
-    }
-    text
-}
-
 fn framed_error(name: &str, message: &str) -> String {
     let rule = "-".repeat(79);
     format!("neog: {name}: \n{rule}\n{name} : {message}\n{rule}\n")
@@ -843,29 +827,77 @@ fn search_zip_sends_a_dictionary_zstd_file_to_the_tool() {
     assert_eq!(zstd_starts(&tree), 1);
 }
 
+/// `zstd -d` stops at a window above its default 128 MiB, and so does `rg`, so the tool words
+/// the error.
 #[cfg(unix)]
 #[test]
 fn search_zip_sends_a_zstd_file_with_a_large_window_to_the_tool() {
     let tree = Tree::new("zstwindow");
-    tree.write("wide.zst", &zstd_with(b"alpha needle\n", &["--long=24"]));
+    tree.write("wide.zst", &zstd_with(b"alpha needle\n", &["--long=28"]));
     let path = spy_on_zstd(&tree);
     let run = tree.run_with_path(&["-z", "needle", "wide.zst"], &path);
-    assert_eq!((run.out().as_str(), run.code), ("alpha needle\n", 0));
+    assert_eq!((run.out().as_str(), run.code), ("", 2));
+    assert!(run.stderr.contains("Window size larger than maximum"));
     assert_eq!(zstd_starts(&tree), 1);
+}
+
+/// Bytes that `zstd` stores as they are, with `needle` on three lines.
+fn incompressible_text(bytes: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut text: Vec<u8> = (0..bytes)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            u8::try_from(state >> 56).unwrap()
+        })
+        .collect();
+    for at in [100, bytes / 2, bytes - 200] {
+        text[at..at + 8].copy_from_slice(b"\nneedle\n");
+    }
+    text
 }
 
 #[cfg(unix)]
 #[test]
 fn search_zip_sends_a_large_zstd_file_to_the_tool() {
     let tree = Tree::new("zstlarge");
-    let text = noisy_text(210 * 1024);
+    let text = incompressible_text(2 * 1024 * 1024);
     let packed = zstd(&text, true);
-    assert!(packed.len() > 80 * 1024 && text.len() < 320 * 1024);
+    assert!(packed.len() > 2 * 1024 * 1024 && text.len() <= 2 * 1024 * 1024);
     tree.write("large.zst", &packed);
     let path = spy_on_zstd(&tree);
-    let run = tree.run_with_path(&["-z", "-c", "needle", "large.zst"], &path);
-    let lines = text.len() / 72;
-    assert_eq!((run.out(), run.code), (format!("{lines}\n"), 0));
+    let run = tree.run_with_path(&["-z", "-a", "-c", "needle", "large.zst"], &path);
+    assert_eq!((run.out().as_str(), run.code), ("3\n", 0));
+    assert_eq!(zstd_starts(&tree), 1);
+}
+
+/// Lines of eight bytes, `bytes` in all.
+fn needle_lines(bytes: usize) -> Vec<u8> {
+    b"needle!\n".repeat(bytes / 8)
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_decodes_a_zstd_file_of_the_largest_size_in_process() {
+    let tree = Tree::new("zstedge");
+    let text = needle_lines(2 * 1024 * 1024);
+    tree.write("edge.zst", &zstd(&text, true));
+    let path = spy_on_zstd(&tree);
+    let run = tree.run_with_path(&["-z", "-c", "needle", "edge.zst"], &path);
+    assert_eq!((run.out(), run.code), (format!("{}\n", text.len() / 8), 0));
+    assert_eq!(zstd_starts(&tree), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn search_zip_sends_a_zstd_file_one_line_over_the_largest_size_to_the_tool() {
+    let tree = Tree::new("zstover");
+    let text = needle_lines(2 * 1024 * 1024 + 8);
+    tree.write("over.zst", &zstd(&text, true));
+    let path = spy_on_zstd(&tree);
+    let run = tree.run_with_path(&["-z", "-c", "needle", "over.zst"], &path);
+    assert_eq!((run.out(), run.code), (format!("{}\n", text.len() / 8), 0));
     assert_eq!(zstd_starts(&tree), 1);
 }
 
@@ -873,13 +905,13 @@ fn search_zip_sends_a_large_zstd_file_to_the_tool() {
 #[test]
 fn search_zip_sends_a_zstd_file_with_a_large_decoded_size_to_the_tool() {
     let tree = Tree::new("zstcontent");
-    let text = b"needle\n".repeat(100_000);
-    let packed = zstd_with(&text, &["--stream-size=700000"]);
+    let text = b"needle\n".repeat(500_000);
+    let packed = zstd_with(&text, &["--stream-size=3500000"]);
     assert!(packed.len() < 80 * 1024);
     tree.write("repeat.zst", &packed);
     let path = spy_on_zstd(&tree);
     let run = tree.run_with_path(&["-z", "-c", "needle", "repeat.zst"], &path);
-    assert_eq!((run.out().as_str(), run.code), ("100000\n", 0));
+    assert_eq!((run.out().as_str(), run.code), ("500000\n", 0));
     assert_eq!(zstd_starts(&tree), 1);
 }
 
@@ -888,12 +920,12 @@ fn search_zip_sends_a_zstd_file_with_a_large_decoded_size_to_the_tool() {
 #[test]
 fn search_zip_sends_a_zstd_file_that_decodes_to_a_large_size_to_the_tool() {
     let tree = Tree::new("zstundeclared");
-    let packed = zstd(&b"needle\n".repeat(100_000), true);
+    let packed = zstd(&b"needle\n".repeat(500_000), true);
     assert!(packed.len() < 80 * 1024);
     tree.write("repeat.zst", &packed);
     let path = spy_on_zstd(&tree);
     let run = tree.run_with_path(&["-z", "-c", "needle", "repeat.zst"], &path);
-    assert_eq!((run.out().as_str(), run.code), ("100000\n", 0));
+    assert_eq!((run.out().as_str(), run.code), ("500000\n", 0));
     assert_eq!(zstd_starts(&tree), 1);
 }
 

@@ -38,7 +38,7 @@ regex-syntax = "0.8.12"
 aho-corasick = "1.1.5"
 encoding_rs = "0.8.44"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-ruzstd = { version = "0.9", default-features = false, features = ["std", "hash"] }
+zstd-safe = { version = "8", default-features = false, features = ["std"] }
 pulp = "0.22.3"
 bytecount = "0.6.9"
 itoa = "1.0.19"

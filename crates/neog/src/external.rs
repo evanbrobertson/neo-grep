@@ -7,12 +7,9 @@
 
 use std::cell::RefCell;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
-
-use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
-use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
 use neog_common::{GlobPattern, SearchConfig, SearchTarget};
 use neog_ignore::Glob;
@@ -229,28 +226,35 @@ pub struct ChildReader {
 /// Read size for in-process decoders, so they do not issue tiny reads.
 const DECODE_BUFFER_BYTES: usize = 64 * 1024;
 
-/// A `.zst` file decodes in process only below two sizes, because `ruzstd` needs about 3 ms per
-/// megabyte of text where `libzstd` needs 1 ms, and the `zstd` child costs 1.6 ms to start. On
-/// text the two paths take equally long at 320 to 380 KB of decoded output, for one file and for
-/// a directory of 40, so the limit is 320 KiB.
+/// A `.zst` file decodes in process only below two sizes, so that the buffers a worker keeps stay
+/// small and a file that is given up costs little. `libzstd` decodes about 1 ms per megabyte of
+/// text, and the `zstd` child costs 1.6 ms to start and decodes at the same speed. On text the
+/// two paths take equally long at about 4 MiB for one file, and in process wins up to at least
+/// 4 MiB for a directory of 40, where the cores are busy, so the limit is 2 MiB.
 ///
-/// The decoded size is what costs time, so it is the first limit: the first frame header
-/// declares it unless the file was compressed from a pipe, and a file that decodes to more than
-/// this is given up and sent to the child. The file length is the second limit: every file has
-/// one, it covers all frames, and it is checked before anything is read. Text shrinks four to
-/// eight times, so 80 KiB is roughly the same crossover.
-const ZSTD_IN_PROCESS_MAX_CONTENT_BYTES: u64 = 320 * 1024;
-const ZSTD_IN_PROCESS_MAX_FILE_BYTES: u64 = 80 * 1024;
+/// The decoded size is what costs time: every frame header that declares it is checked before
+/// anything is decoded, and a file compressed from a pipe declares nothing, so it is decoded
+/// into a buffer of this size and given up when that is full. The file length is the second
+/// limit. It is checked before the file is read, so a big file is never held in memory, and a
+/// file this long that decodes to less is nearly all incompressible bytes.
+const ZSTD_IN_PROCESS_MAX_CONTENT_BYTES: u64 = 2 * 1024 * 1024;
+const ZSTD_IN_PROCESS_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
-/// The largest window a frame may declare and still decode in process. A larger frame goes to
-/// the `zstd` child, which sizes its own memory. This covers `zstd` levels up to 19, so every
-/// ordinary file stays in process.
-const ZSTD_WINDOW_MAX_BYTES: u64 = 8 * 1024 * 1024;
+/// The largest window a frame may declare and still decode in process: `libzstd`'s default
+/// limit, above which `zstd -d` stops with "Frame requires too much memory". The whole-buffer
+/// decode does not check it, so the frame headers are.
+const ZSTD_WINDOW_MAX_BYTES: u64 = 1 << 27;
+
+const ZSTD_MAGIC: u32 = 0xFD2F_B528;
+const ZSTD_SKIPPABLE_MAGIC: u32 = 0x184D_2A50;
+const ZSTD_SKIPPABLE_MASK: u32 = 0xFFFF_FFF0;
 
 thread_local! {
     /// The decoder of the last `.zst` file this thread read, so the next file reuses its
-    /// buffers instead of allocating a window and tables again.
-    static SPARE_DECODER: RefCell<Option<FrameDecoder>> = const { RefCell::new(None) };
+    /// tables instead of allocating them again.
+    static SPARE_DECODER: RefCell<Option<zstd_safe::DCtx<'static>>> = const { RefCell::new(None) };
+    /// The compressed bytes of the last `.zst` file this thread read, for the same reason.
+    static SPARE_INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// The decoded bytes of the last `.zst` file this thread read, for the same reason.
     static SPARE_OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
@@ -258,30 +262,64 @@ thread_local! {
 /// A `.zst` file decoded to the end, as `zstd -d -c` would write it: every frame, skippable
 /// frames skipped, every content checksum verified.
 ///
-/// The file is decoded before the first byte is handed out, and anything unusual (no frame,
-/// a dictionary, a large window, a corrupt or truncated frame, a checksum mismatch, a size
-/// above the limits) is an error that sends the caller to the `zstd` child. `libzstd` withholds
-/// the output of the frame it is decoding when the checksum fails, so only the real tool gives
-/// the same output and the same error text as `rg` for a damaged file.
+/// The file is decoded before the first byte is handed out, and anything unusual (no frame
+/// or no data, a dictionary, a large window, a corrupt or truncated frame, trailing bytes, a
+/// checksum mismatch, a size above the limits) is an error that sends the caller to the
+/// `zstd` child. `zstd` withholds the output of the frame it is decoding when the checksum
+/// fails, so only the real tool gives the same output and the same error text as `rg` for a
+/// damaged file.
 pub struct DecodedZstd {
     bytes: Vec<u8>,
     position: usize,
 }
 
 impl DecodedZstd {
-    pub fn decode<R: BufRead>(mut source: R) -> io::Result<Self> {
-        let mut decoder = SPARE_DECODER
-            .with(|spare| spare.borrow_mut().take())
-            .unwrap_or_default();
-        decoder.set_max_window_size(ZSTD_WINDOW_MAX_BYTES);
+    /// Reads the `len` bytes of `file` and decodes them. A file that changed length since
+    /// `len` was taken is an error, as it would be a damaged frame.
+    pub fn from_file(mut file: File, len: u64) -> io::Result<Self> {
+        let len = usize::try_from(len)
+            .ok()
+            .filter(|&len| len as u64 <= ZSTD_IN_PROCESS_MAX_FILE_BYTES)
+            .ok_or_else(|| io::Error::other("the file is too big"))?;
+        let mut input = SPARE_INPUT.with(|spare| std::mem::take(&mut *spare.borrow_mut()));
+        input.clear();
+        input.resize(len, 0);
+        let read = file.read_exact(&mut input);
+        let decoded = read.and_then(|()| Self::decode(&input));
+        SPARE_INPUT.with(|spare| *spare.borrow_mut() = input);
+        decoded
+    }
+
+    /// Decodes `input`, which holds every frame of the file.
+    pub fn decode(input: &[u8]) -> io::Result<Self> {
+        if input.len() as u64 > ZSTD_IN_PROCESS_MAX_FILE_BYTES {
+            return Err(io::Error::other("the file is too big"));
+        }
+        check_frames(input)?;
+        let cap = usize::try_from(ZSTD_IN_PROCESS_MAX_CONTENT_BYTES).unwrap_or(usize::MAX);
         let mut bytes = SPARE_OUTPUT.with(|spare| std::mem::take(&mut *spare.borrow_mut()));
         bytes.clear();
-        // A file that was given up is the odd one: its window may be 8 MiB and its output is up
-        // to a cap and a block. The next file is probably ordinary, so on an error the thread
-        // keeps neither buffer.
-        decode_frames(&mut source, &mut decoder, &mut bytes)?;
+        bytes.reserve(cap);
+        let mut decoder = SPARE_DECODER
+            .with(|spare| spare.borrow_mut().take())
+            .unwrap_or_else(zstd_safe::DCtx::create);
+        // The buffer holds `cap` bytes and no more: a file that decodes to more fails here.
+        let result = decoder.decompress(&mut bytes, input);
         SPARE_DECODER.with(|spare| *spare.borrow_mut() = Some(decoder));
-        Ok(Self { bytes, position: 0 })
+        // A file of skippable frames, or of one empty frame, decodes to nothing. The tool is
+        // the one to say what that is.
+        let outcome = match result {
+            Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(_) => Ok(()),
+            Err(_) => Err(io::Error::other("the frames do not decode")),
+        };
+        match outcome {
+            Ok(()) => Ok(Self { bytes, position: 0 }),
+            Err(error) => {
+                SPARE_OUTPUT.with(|spare| *spare.borrow_mut() = bytes);
+                Err(error)
+            }
+        }
     }
 }
 
@@ -302,68 +340,72 @@ impl Read for DecodedZstd {
     }
 }
 
-/// Decodes every frame of `source` into `out`. At least one frame must hold data.
-fn decode_frames<R: BufRead>(
-    source: &mut R,
-    decoder: &mut FrameDecoder,
-    out: &mut Vec<u8>,
-) -> io::Result<()> {
-    let mut frames = 0_u32;
-    while next_frame(source, decoder)? {
-        frames += 1;
-        if decoder.content_size() > ZSTD_IN_PROCESS_MAX_CONTENT_BYTES {
-            return Err(io::Error::other("the frame declares too much output"));
+/// Walks the frame headers of `input` and refuses what the whole-buffer decode would take but
+/// `zstd -d -c` would not or should not spend time on: a window above `libzstd`'s default
+/// limit, and frames that declare more output than the cap. Frames that are not well formed
+/// are left to the decode, which rejects them.
+fn check_frames(input: &[u8]) -> io::Result<()> {
+    let refuse = |reason: &'static str| Err(io::Error::other(reason));
+    let mut declared = 0_u64;
+    let mut rest = input;
+    while !rest.is_empty() {
+        let Some(magic) = rest
+            .first_chunk::<4>()
+            .map(|bytes| u32::from_le_bytes(*bytes))
+        else {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        };
+        if magic & ZSTD_SKIPPABLE_MASK == ZSTD_SKIPPABLE_MAGIC {
+            let Some(length) = rest[4..]
+                .first_chunk::<4>()
+                .map(|bytes| u32::from_le_bytes(*bytes))
+            else {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            };
+            let Some(after) = rest.get(8 + usize::try_from(length).unwrap_or(usize::MAX)..) else {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            };
+            rest = after;
+            continue;
         }
-        // `ruzstd` keeps a window's worth of bytes back before it hands any out, so the output
-        // collected so far is no measure of the work done: a frame with an 8 MiB window and no
-        // declared size would decode 8 MiB before the cap tripped. The strategy stops decoding
-        // after the first block that passes the cap, so the work is the cap plus one block.
-        let cap = usize::try_from(ZSTD_IN_PROCESS_MAX_CONTENT_BYTES).unwrap_or(usize::MAX);
-        assert!(out.len() <= cap, "an earlier frame went over the cap");
-        let budget = (cap - out.len()).saturating_add(1);
-        let finished = decoder
-            .decode_blocks(&mut *source, BlockDecodingStrategy::UptoBytes(budget))
-            .map_err(io::Error::other)?;
-        if !finished {
-            return Err(io::Error::other("the file decodes to too much output"));
+        if magic != ZSTD_MAGIC {
+            return refuse("not a zstd frame");
         }
-        decoder
-            .collect_to_writer(&mut *out)
-            .map_err(io::Error::other)?;
-        if out.len() as u64 > ZSTD_IN_PROCESS_MAX_CONTENT_BYTES {
-            return Err(io::Error::other("the file decodes to too much output"));
+        if let Some(window) = window_bytes(rest) {
+            if window > ZSTD_WINDOW_MAX_BYTES {
+                return refuse("the frame needs too large a window");
+            }
         }
-        let stored = decoder.get_checksum_from_data();
-        if stored.is_some_and(|stored| Some(stored) != decoder.get_calculated_checksum()) {
-            return Err(io::Error::other("content checksum mismatch"));
+        match zstd_safe::get_frame_content_size(rest) {
+            Ok(Some(size)) => declared = declared.saturating_add(size),
+            Ok(None) => {}
+            Err(_) => return refuse("the frame header is damaged"),
         }
-    }
-    if frames == 0 {
-        return Err(io::ErrorKind::UnexpectedEof.into());
+        if declared > ZSTD_IN_PROCESS_MAX_CONTENT_BYTES {
+            return refuse("the frames declare too much output");
+        }
+        let Ok(length) = zstd_safe::find_frame_compressed_size(rest) else {
+            return refuse("the frame is damaged");
+        };
+        assert!(
+            length > 0 && length <= rest.len(),
+            "a frame lies inside the file"
+        );
+        rest = &rest[length..];
     }
     Ok(())
 }
 
-/// Moves to the next frame that holds data, skipping skippable frames. Returns false at the end
-/// of the input.
-fn next_frame<R: BufRead>(source: &mut R, decoder: &mut FrameDecoder) -> io::Result<bool> {
-    while !source.fill_buf()?.is_empty() {
-        match decoder.reset(&mut *source) {
-            Ok(()) => return Ok(true),
-            Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
-                length,
-                ..
-            })) => {
-                let wanted = u64::from(length);
-                let skipped = io::copy(&mut source.take(wanted), &mut io::sink())?;
-                if skipped != wanted {
-                    return Err(io::ErrorKind::UnexpectedEof.into());
-                }
-            }
-            Err(error) => return Err(io::Error::other(error)),
-        }
+/// The window a frame declares, from the descriptor byte after the frame header byte. A frame
+/// in a single segment has no descriptor: its window is its content, which the cap bounds.
+fn window_bytes(frame: &[u8]) -> Option<u64> {
+    let header = *frame.get(4)?;
+    if header & 0x20 != 0 {
+        return None;
     }
-    Ok(false)
+    let descriptor = u64::from(*frame.get(5)?);
+    let base = 1_u64 << (10 + (descriptor >> 3));
+    Some(base + (base / 8) * (descriptor & 7))
 }
 
 /// The output of a decompressor. `.gz` decodes in process, and a stream error is replaced by
@@ -402,7 +444,7 @@ impl Unpacked {
                 })
             }
             (Tool::Zstd, Some(metadata)) if metadata.len() <= ZSTD_IN_PROCESS_MAX_FILE_BYTES => {
-                Self::open_zstd(path)
+                Self::open_zstd(path, metadata.len())
             }
             _ => ChildReader::decompress(tool, path).map(Self::Child),
         }
@@ -411,13 +453,12 @@ impl Unpacked {
     /// Decodes the small, regular file `path` in process, else runs the `zstd` child. The
     /// child, not an error, is the answer to anything the decoder rejects, so that `zstd` words
     /// the error and writes whatever it writes before it fails.
-    fn open_zstd(path: &Path) -> io::Result<Self> {
+    fn open_zstd(path: &Path, len: u64) -> io::Result<Self> {
         let child = || ChildReader::decompress(Tool::Zstd, path).map(Self::Child);
         let Ok(file) = File::open(path) else {
             return child();
         };
-        let file = BufReader::with_capacity(DECODE_BUFFER_BYTES, file);
-        match DecodedZstd::decode(file) {
+        match DecodedZstd::from_file(file, len) {
             Ok(decoded) => Ok(Self::Zstd(decoded)),
             Err(_) => child(),
         }
@@ -666,10 +707,11 @@ mod tests {
     }
 
     /// `zstd` output of `text` compressed from a pipe, so the frame declares no size.
-    fn zstd_piped(text: Vec<u8>, level: &str) -> Vec<u8> {
+    fn zstd_piped(text: Vec<u8>, level: &[&str]) -> Vec<u8> {
         use std::io::Write;
         let mut child = Command::new("zstd")
-            .args(["-q", "-c", level])
+            .args(["-q", "-c"])
+            .args(level)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -682,28 +724,28 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_with_a_big_window_and_no_size_is_given_up_after_about_the_cap() {
-        // About 20 MiB of text in a few hundred bytes, with the 8 MiB window of `-19`.
+    fn a_frame_with_no_size_that_decodes_to_more_than_the_cap_is_given_up() {
+        // About 20 MiB of text in a few hundred bytes.
         let text = b"hit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".repeat(400_000);
-        let packed = zstd_piped(text, "-19");
+        let packed = zstd_piped(text, &["-19"]);
         assert!(packed.len() < 4 * 1024);
-        let mut decoder = FrameDecoder::new();
-        decoder.set_max_window_size(ZSTD_WINDOW_MAX_BYTES);
-        let mut out = Vec::new();
-        let result = decode_frames(&mut &packed[..], &mut decoder, &mut out);
-        assert!(result.is_err(), "the file decodes to far more than the cap");
-        // A block is at most 128 KiB, so the cap is passed after three.
-        let blocks = decoder.blocks_decoded();
-        assert!(blocks <= 4, "decoded {blocks} blocks before it gave up");
+        assert!(DecodedZstd::decode(&packed).is_err());
     }
 
     #[test]
     fn a_frame_that_fits_is_decoded_whatever_its_window() {
         let text = b"hit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".repeat(2_000);
-        let packed = zstd_piped(text.clone(), "-19");
-        let mut decoded = DecodedZstd::decode(&packed[..]).unwrap();
+        let packed = zstd_piped(text.clone(), &["-19"]);
+        let mut decoded = DecodedZstd::decode(&packed).unwrap();
         let mut bytes = Vec::new();
         decoded.read_to_end(&mut bytes).unwrap();
         assert!(bytes == text);
+    }
+
+    #[test]
+    fn a_window_above_the_default_limit_is_refused() {
+        let text = b"hit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n".repeat(2_000);
+        let packed = zstd_piped(text, &["-3", "--long=28"]);
+        assert!(DecodedZstd::decode(&packed).is_err());
     }
 }
