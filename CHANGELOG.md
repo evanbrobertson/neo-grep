@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/evanbrobertson/neo-grep/compare/neog-v0.1.0...neog-v0.1.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **neog:** print the crate version in --version and --help ([0b2f6f6](https://github.com/evanbrobertson/neo-grep/commit/0b2f6f6fe35aaa40cca0a186db4a782ac24d27f5))
+* **site:** let the Cloudflare Web Analytics beacon load under the CSP ([4a9f1ed](https://github.com/evanbrobertson/neo-grep/commit/4a9f1ed8d1a8c33ebcc01eae372d527868f263af))
+
 ## 0.1.0 (2026-12-13)
 
 
