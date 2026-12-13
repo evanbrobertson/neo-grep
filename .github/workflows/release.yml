@@ -98,15 +98,15 @@ jobs:
       - name: Package archive and checksum
         shell: bash
         env:
-          TAG: ${{ inputs.tag || needs.release-please.outputs.neog_tag || 'dry-run' }}
+          TAG: ${{ inputs.tag || needs.release-please.outputs.neog_tag || 'neog-dry-run' }}
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          mkdir -p dist "dist/neog-${TAG}-${TARGET}"
-          cp "target/${TARGET}/release/neog-pgo" "dist/neog-${TAG}-${TARGET}/neog"
-          cp README.md "dist/neog-${TAG}-${TARGET}/README.md"
-          tar -czf "dist/neog-${TAG}-${TARGET}.tar.gz" -C dist "neog-${TAG}-${TARGET}"
-          (cd dist && sha256sum "neog-${TAG}-${TARGET}.tar.gz" > "neog-${TAG}-${TARGET}.tar.gz.sha256")
+          mkdir -p dist "dist/${TAG}-${TARGET}"
+          cp "target/${TARGET}/release/neog-pgo" "dist/${TAG}-${TARGET}/neog"
+          cp README.md "dist/${TAG}-${TARGET}/README.md"
+          tar -czf "dist/${TAG}-${TARGET}.tar.gz" -C dist "${TAG}-${TARGET}"
+          (cd dist && sha256sum "${TAG}-${TARGET}.tar.gz" > "${TAG}-${TARGET}.tar.gz.sha256")
       - name: Upload workflow artifact (dry run)
         if: ${{ inputs.dry_run }}
         uses: actions/upload-artifact@v7
@@ -124,6 +124,6 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           gh release upload "$TAG" \
-            "dist/neog-${TAG}-${TARGET}.tar.gz" \
-            "dist/neog-${TAG}-${TARGET}.tar.gz.sha256" \
+            "dist/${TAG}-${TARGET}.tar.gz" \
+            "dist/${TAG}-${TARGET}.tar.gz.sha256" \
             --clobber
