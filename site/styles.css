@@ -112,6 +112,9 @@
   /* Layout */
   --container-max: 1240px;
   --gutter: clamp(16px, 3vw, 32px);
+
+  /* Sticky header height, so in-page anchors stop below it. */
+  --header-h: 64px;
 }
 
 @supports (background-image: image-set(url("x.avif") type("image/avif"))) {
@@ -642,7 +645,7 @@ pre {
   padding: clamp(24px, 4vw, 40px);
   border: var(--border-heavy);
   box-shadow: 10px 10px 0 var(--ink), 0 22px 54px rgba(0, 0, 0, 0.65);
-  scroll-margin-top: 76px;
+  scroll-margin-top: calc(var(--header-h) + 12px);
 }
 
 .drop-slab-header {
@@ -871,7 +874,7 @@ pre {
 
 .section {
   padding: clamp(52px, 7vw, 88px) 0;
-  scroll-margin-top: 56px;
+  scroll-margin-top: var(--header-h);
 }
 
 .section-head {
@@ -2025,6 +2028,10 @@ pre {
    ========================================================================== */
 
 @media (max-width: 1040px) {
+  :root {
+    --header-h: 112px;
+  }
+
   .hero-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -2047,21 +2054,60 @@ pre {
 }
 
 @media (max-width: 780px) {
+  /* Compact header: brand and GITHUB on one row, the nav on a second row that scrolls inside itself. */
+  :root {
+    --header-h: 88px;
+  }
+
+  .top-bar {
+    border-bottom-width: 2px;
+    box-shadow: 0 3px 0 var(--ink);
+  }
+
   .top-bar-inner {
-    gap: 10px;
+    padding-block: 6px;
+    gap: 4px 10px;
+    flex-wrap: wrap;
+  }
+
+  .brand-mark {
+    font-size: 0.78rem;
+    letter-spacing: 0.05em;
+    min-width: 0;
+  }
+
+  .btn-github-top {
+    padding: 4px 10px;
+    font-size: 0.72rem;
   }
 
   .top-nav {
     order: 3;
     width: 100%;
-    padding-top: 6px;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 2px;
+    padding-top: 2px;
     border-top: 1px solid #222630;
-    justify-content: space-between;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .top-nav::-webkit-scrollbar {
+    display: none;
   }
 
   .top-nav a {
-    padding: 5px 6px;
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 4px 8px;
     font-size: 0.72rem;
+  }
+
+  /* The ring would be clipped by the scroll box; keep it inside. */
+  .top-nav a:focus-visible {
+    outline-offset: -3px;
   }
 
   .status-pill {
@@ -2080,6 +2126,14 @@ pre {
   .toggle-btn {
     flex: 1 1 auto;
     text-align: center;
+  }
+}
+
+@media (max-width: 380px) {
+  /* "EST. 2026" does not fit beside GITHUB on one row at 320 px. */
+  .brand-divider,
+  .brand-est {
+    display: none;
   }
 }
 
