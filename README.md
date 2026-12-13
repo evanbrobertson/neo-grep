@@ -20,7 +20,7 @@ First drop from **Neon Systems** — *The future is Neon*.
 
 ## Benchmarks (`omarchy-desktop`, i5-10400F 6C/12T, Linux x86_64, piped stdout)
 
-Measured on commit `a03a8a0`, with no security agent or syscall hook (see [bench/README.md](bench/README.md#syscall-cost-check)): 7 interleaved warm runs, median wall time, kernel `wait4` peak RSS. `rg 16.0.0` and `bgrep 0.1.7` are the references; speedups are against `rg`.
+Measured on commit `a03a8a0`: 7 interleaved warm runs, median wall time, kernel `wait4` peak RSS. `rg 16.0.0` and `bgrep 0.1.7` are the references; speedups are against `rg`.
 
 Peak RSS is the `wait4` `ru_maxrss` of the tool's own process; tools that decompress through child processes (`rg -z`, and `neog` for large `.zst` files) do not include those children's memory.
 

@@ -13,7 +13,7 @@
     "drop": "DROP 01",
     "date": "2026-12-12",
     "commit": "a03a8a0",
-    "host": "omarchy-desktop — Intel Core i5-10400F (6C/12T, AVX2/BMI2), 15 GiB RAM, Linux x86_64; measured with no security agent or syscall hook (openat+close 826 ns, openat2+close 844 ns; see bench/README.md)",
+    "host": "omarchy-desktop — Intel Core i5-10400F (6C/12T, AVX2/BMI2), 15 GiB RAM, Linux x86_64",
     "harness": "Minimal C harness (CLOCK_MONOTONIC + wait4 ru_maxrss, 1 MiB pipe, 2 warmups + 7 interleaved runs)"
   },
   "tabs": [
