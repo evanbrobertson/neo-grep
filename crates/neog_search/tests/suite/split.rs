@@ -523,6 +523,39 @@ fn a_literal_search_of_a_mid_size_file_is_not_split_by_the_probe() {
     }
 }
 
+/// With the probe on, a regex search of a file of 4 MiB or more is split without timing the
+/// pattern, because threads finish sooner than one thread for every pattern measured. The
+/// search must print what the sequential loop prints, and a search of a smaller file is left
+/// to the probe's timing, so it can go either way.
+#[test]
+fn a_regex_search_of_a_big_file_is_split_whatever_the_probe_says() {
+    let path = write("regex-big", &corpus(5 * 1024 * 1024 + 11, b"\n"));
+    for pattern in ["needle-[a-z]+", "[a-m]{3}e+dle|zq.*x", "^[a-c]+$"] {
+        let cfg = config(&[pattern]);
+        let (engine, mut context) = crate::support::worker(&cfg);
+        let mut printed = Vec::new();
+        for threads in [1, THREADS] {
+            let mut runner = neog_search::SearchRunner::new(&cfg, &engine).expect("runner");
+            runner.set_file_threads(threads);
+            let mut recorder = Recorder::default();
+            let mut collector = crate::support::Collector::default();
+            let target = neog_common::SearchTarget::explicit(&path);
+            context
+                .search_target(&runner, target, &mut recorder, &mut collector)
+                .expect("search");
+            let expected = u64::from(threads > 1);
+            assert_eq!(
+                runner.split_files(),
+                expected,
+                "{pattern} threads={threads}"
+            );
+            printed.push(collector.written);
+        }
+        assert!(!printed[0].is_empty(), "{pattern} matches something");
+        assert!(printed[0] == printed[1], "{pattern}");
+    }
+}
+
 /// A printer that writes plain lines, with `prefix` in front.
 fn plain_with(prefix: &str, crlf: bool, term_byte: u8) -> Recorder {
     let terminator: &[u8] = if crlf { b"\r\n" } else { b"\n" };

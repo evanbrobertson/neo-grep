@@ -53,8 +53,17 @@ pub(crate) const MIN_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// A search with a literal engine runs at about the speed of reading the file, so threads pay
 /// for their start only on a file this large. A file below it is searched in place, unless the
-/// split probe is off, which forces every file the settings allow.
+/// split probe is off, which forces every file the settings allow. From this size on, the
+/// threads win for every literal measured (5-20% on files of 8 to 64 MiB), so the probe does not
+/// time the pattern.
 const LITERAL_MIN_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Threads finish a file of this size or more sooner than one thread, for every one of 25
+/// patterns of 2 to 270 us per 256 KiB (by 7% at 4 MiB, 20% at 8 MiB, 40% at 12 MiB), so a
+/// search that does not stop at its first match does not time the pattern first. The timing
+/// itself holds the searching thread for up to 0.5 ms before the workers start. Below this size
+/// the cheapest patterns lose a few percent to the cost of starting the threads.
+const REGEX_SPLIT_ALWAYS_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The probe times a pass over the first read this many times and keeps the fastest.
 const PROBE_PASSES: usize = 2;
@@ -368,6 +377,22 @@ fn add_stats(total: &mut FileStats, stats: &FileStats) {
     total.searches_with_match |= stats.searches_with_match;
 }
 
+/// What the size of a file decides: `Some(true)` splits it, `Some(false)` searches it in place,
+/// and `None` leaves the choice to the probe. See `LITERAL_MIN_FILE_BYTES` and
+/// `REGEX_SPLIT_ALWAYS_BYTES`. A search that ends at its first match is never split on size
+/// alone, since a chunk that matches sends it back to the sequential loop.
+fn split_by_size(literal: bool, quit_on_first: bool, len: u64) -> Option<bool> {
+    if literal && len < LITERAL_MIN_FILE_BYTES {
+        return Some(false);
+    }
+    let always_bytes = if literal {
+        LITERAL_MIN_FILE_BYTES
+    } else {
+        REGEX_SPLIT_ALWAYS_BYTES
+    };
+    (!quit_on_first && len >= always_bytes).then_some(true)
+}
+
 impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_, E, P, O, C> {
     /// Searches a chunk of whole lines. Offsets are relative to the chunk.
     pub fn search_chunk(&mut self, buf: &[u8]) -> Result<(), SearchError> {
@@ -414,8 +439,11 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
     }
 
     /// True when threads should finish a file of `len` bytes sooner than the read-ahead path:
-    /// not for a literal search on a file below `LITERAL_MIN_FILE_BYTES`, otherwise when the
-    /// probe of `first` finds the search slow.
+    /// not for a literal search on a file below `LITERAL_MIN_FILE_BYTES`, always on a file of
+    /// `REGEX_SPLIT_ALWAYS_BYTES` or more unless the first match ends the search, and otherwise
+    /// when the probe of `first` finds the search slow. A search that ends at its first match
+    /// goes back to the sequential loop when a chunk matches, so it is split only when the probe
+    /// says the search is slow enough for the threads to pay for that.
     fn worth_splitting(&mut self, first: &[u8], len: u64, env: SplitEnv<'_>) -> bool {
         let literal = match env.compiled.engine() {
             SearchEngine::SingleLiteral(_)
@@ -424,10 +452,7 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
             SearchEngine::RegexAutomata(engine) => engine.is_word_literal(),
             _ => false,
         };
-        if literal && len < LITERAL_MIN_FILE_BYTES {
-            return false;
-        }
-        self.looks_costly(first)
+        split_by_size(literal, self.quit_on_first, len).unwrap_or_else(|| self.looks_costly(first))
     }
 
     /// How many bytes the stager may hold, or `None` when the output of the whole file is not
@@ -723,6 +748,36 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_size_of_a_file_decides_the_split_for_all_but_the_middle_sizes() {
+        const MIB: u64 = 1024 * 1024;
+        // (literal, quit_on_first, MiB) -> decided by size, or left to the probe.
+        let cases = [
+            (true, false, 2, Some(false)),
+            (true, false, 7, Some(false)),
+            (true, true, 7, Some(false)),
+            (true, false, 8, Some(true)),
+            (true, false, 500, Some(true)),
+            (true, true, 8, None),
+            (true, true, 500, None),
+            (false, false, 2, None),
+            (false, false, 3, None),
+            (false, false, 4, Some(true)),
+            (false, false, 20, Some(true)),
+            (false, true, 3, None),
+            (false, true, 4, None),
+            (false, true, 500, None),
+        ];
+        for (literal, quit, mib, expected) in cases {
+            assert_eq!(
+                split_by_size(literal, quit, mib * MIB),
+                expected,
+                "literal {literal} quit {quit} {mib} MiB"
+            );
+        }
+        assert_eq!(split_by_size(false, false, 4 * MIB - 1), None);
+    }
 
     #[test]
     fn a_nul_in_any_range_from_a_chunk_on_is_found() {
