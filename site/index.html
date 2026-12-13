@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="description" content="Neon Systems — Drop 01: neo-grep (neog). A TigerStyle Rust rebuild of ripgrep 16.0.0, free of unsafe code, with 1,108/1,108 byte-identical oracle parity and 3.38x faster throughput.">
+  <meta name="description" content="Neon Systems — Drop 01: neo-grep (neog). A TigerStyle Rust rebuild of ripgrep 16.0.0, free of unsafe code, with byte-identical oracle parity and 3.54x faster throughput.">
   <meta name="theme-color" content="#0a0a0a">
   <link rel="canonical" href="https://neon.oxabl.org/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://neon.oxabl.org/">
   <meta property="og:title" content="NEON SYSTEMS // DROP 01 — neo-grep (neog)">
-  <meta property="og:description" content="The future is Neon. Drop 01: neo-grep (neog), a TigerStyle drop-in ripgrep 16.0.0 replacement, safe Rust by default, with 1,108/1,108 oracle parity.">
+  <meta property="og:description" content="The future is Neon. Drop 01: neo-grep (neog), a TigerStyle drop-in ripgrep 16.0.0 replacement, safe Rust by default, with full oracle parity.">
   <title>NEON SYSTEMS // DROP 01 — neo-grep (neog)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -68,8 +68,8 @@
           <div class="stencil-stamps" aria-label="Engineering specifications">
             <span class="stamp stamp-cyan">DROP 01</span>
             <span class="stamp stamp-lime">0 UNSAFE</span>
-            <span class="stamp stamp-amber">1,108/1,108 ORACLE</span>
-            <span class="stamp stamp-crimson">3.38× VS RG 16</span>
+            <span class="stamp stamp-amber">1,373/1,373 ORACLE</span>
+            <span class="stamp stamp-crimson">3.54× VS RG 16</span>
           </div>
         </div>
 
@@ -99,22 +99,22 @@
 
           <div class="hero-stats" aria-label="Headline benchmark figures">
             <div class="hero-stat-card stat-cyan">
-              <div class="hero-stat-value">3.38×</div>
+              <div class="hero-stat-value">3.54×</div>
               <div class="hero-stat-label">41-CASE SUITE VS <code>rg 16.0</code></div>
-              <div class="hero-stat-meta">481.6 ms vs 1,628.8 ms · 41/41 wins</div>
+              <div class="hero-stat-meta">459.9 ms vs 1,625.9 ms · 41/41 wins</div>
             </div>
             <div class="hero-stat-card stat-lime">
-              <div class="hero-stat-value">10.23×</div>
+              <div class="hero-stat-value">10.26×</div>
               <div class="hero-stat-label">DENSE <code>--json</code> VS <code>rg</code></div>
-              <div class="hero-stat-meta">2.99× vs bgrep · 145 MB piped output</div>
+              <div class="hero-stat-meta">3.01× vs bgrep · 145 MB piped output</div>
             </div>
             <div class="hero-stat-card stat-amber">
               <div class="hero-stat-value">7.0 MiB</div>
               <div class="hero-stat-label">PEAK RSS ON 500 MiB FILE</div>
-              <div class="hero-stat-meta">vs rg 506 MiB · 73× lower memory</div>
+              <div class="hero-stat-meta">vs rg 506 MiB · 72× lower memory</div>
             </div>
             <div class="hero-stat-card stat-crimson">
-              <div class="hero-stat-value">1,108 / 1,108</div>
+              <div class="hero-stat-value">1,373 / 1,373</div>
               <div class="hero-stat-label">EXACT <code>rg 16.0</code> PARITY</div>
               <div class="hero-stat-meta">stdout, stderr &amp; exit codes byte-identical</div>
             </div>
@@ -238,13 +238,13 @@
               <span class="score-verdict verdict-pass">100.0% EXACT PARITY</span>
             </div>
             <div class="score-big">
-              1,108 <span class="score-denom">/ 1,108</span>
+              1,373 <span class="score-denom">/ 1,373</span>
             </div>
             <div class="score-meter" role="progressbar" aria-valuenow="100" aria-valuemin="0" aria-valuemax="100" aria-label="neog oracle parity 100 percent">
               <div class="score-meter-fill fill-lime" style="width: 100%;"></div>
             </div>
             <p class="score-caption">
-              Byte-identical <strong>stdout</strong>, <strong>stderr</strong>, and <strong>exit codes</strong> across all 1,108 differential oracle &amp; seeded CLI fuzz cases against <code>rg 16.0.0</code>.
+              Byte-identical <strong>stdout</strong>, <strong>stderr</strong>, and <strong>exit codes</strong> across every differential oracle &amp; seeded CLI fuzz cases against <code>rg 16.0.0</code>.
             </p>
           </div>
 
@@ -258,23 +258,23 @@
             <div class="score-dual">
               <div class="score-sub-block">
                 <div class="score-big score-big-amber">
-                  887 <span class="score-denom">/ 1,108</span>
+                  1,007 <span class="score-denom">/ 1,373</span>
                 </div>
-                <div class="score-tag">80.1% STRICT (stdout + stderr + exit)</div>
+                <div class="score-tag">73.3% STRICT (stdout + stderr + exit)</div>
               </div>
               <div class="score-sub-block">
                 <div class="score-big score-big-muted">
-                  978 <span class="score-denom">/ 1,108</span>
+                  1,116 <span class="score-denom">/ 1,373</span>
                 </div>
-                <div class="score-tag">88.3% STDOUT + EXIT-CODE ONLY</div>
+                <div class="score-tag">81.3% STDOUT + EXIT-CODE ONLY</div>
               </div>
             </div>
-            <div class="score-meter" role="progressbar" aria-valuenow="80.1" aria-valuemin="0" aria-valuemax="100" aria-label="bgrep strict oracle parity 80.1 percent">
-              <div class="score-meter-fill fill-amber" style="width: 80.1%;"></div>
-              <div class="score-meter-fill fill-amber-soft" style="width: 8.2%;"></div>
+            <div class="score-meter" role="progressbar" aria-valuenow="73.3" aria-valuemin="0" aria-valuemax="100" aria-label="bgrep strict oracle parity 73.3 percent">
+              <div class="score-meter-fill fill-amber" style="width: 73.3%;"></div>
+              <div class="score-meter-fill fill-amber-soft" style="width: 8.0%;"></div>
             </div>
             <p class="score-caption">
-              Measured on the exact same 1,108-case <code>rg 16.0.0</code> differential harness: 221 strict mismatches (130 stdout/exit mismatches).
+              Measured on the exact same 1,373-case <code>rg 16.0.0</code> differential harness: 366 strict mismatches (257 stdout/exit mismatches).
             </p>
           </div>
         </div>
@@ -297,7 +297,7 @@
             REPRODUCE EVERY NUMBER
           </h2>
           <p class="section-lead-dark">
-            Every wall-time median, kernel <code>wait4</code> RSS measurement, and 1,108-case oracle assertion ships in the repository. Requires Rust 1.88+ (Edition 2024).
+            Every wall-time median, kernel <code>wait4</code> RSS measurement, and oracle assertion ships in the repository. Requires Rust 1.88+ (Edition 2024).
           </p>
         </div>
 
@@ -354,14 +354,14 @@
             <div class="code-slab-head">
               <div class="code-slab-meta">
                 <span class="step-num">04</span>
-                <h3 class="code-slab-title">FULL 1,108-CASE ORACLE + TIGERSTYLE CI</h3>
+                <h3 class="code-slab-title">FULL ORACLE + TIGERSTYLE CI</h3>
               </div>
               <button type="button" class="copy-btn" data-copy="cargo xtask ci" aria-label="Copy full CI command">
                 COPY
               </button>
             </div>
             <p class="code-slab-desc">
-              Enforces <code>rustfmt</code>, TigerStyle lints (no <code>unsafe</code> anywhere), unit tests, allocation budgets, and the complete 1,108-case <code>rg 16.0.0</code> oracle.
+              Enforces <code>rustfmt</code>, TigerStyle lints (no <code>unsafe</code> anywhere), unit tests, allocation budgets, and the complete <code>rg 16.0.0</code> oracle.
             </p>
             <pre class="code-block"><code><span class="prompt" aria-hidden="true">$</span> cargo xtask ci</code></pre>
           </article>
