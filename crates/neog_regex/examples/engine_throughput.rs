@@ -19,7 +19,7 @@ use neog_regex::{
 const WINDOW_BYTES: usize = 32 * 1024;
 
 /// A pattern and its flags: `i` for `-i`, `w` for `-w`.
-const PATTERNS: [(&str, &str); 39] = [
+const PATTERNS: [(&str, &str); 51] = [
     ("ERR[0-9]{3}", ""),
     ("[A-Z]{2}-[0-9]{4}", ""),
     ("warn[0-9]{2}", "i"),
@@ -59,6 +59,19 @@ const PATTERNS: [(&str, &str); 39] = [
     ("fn [a-z_]+_handler", ""),
     ("error|warn|fatal", ""),
     ("unsafe\\s*\\{", ""),
+    // The rest of the `regex-stress` set of `cargo xtask bench`.
+    ("warning", "i"),
+    ("[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}", ""),
+    ("\\b[a-f0-9]{8}\\b", ""),
+    ("[A-Za-z_][A-Za-z0-9_]*::new", ""),
+    ("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}", ""),
+    ("\\w+@\\w+\\.com", ""),
+    ("[A-Z][a-z]+Error", ""),
+    ("0x[0-9a-fA-F]{8}", ""),
+    ("^\\s*//.*TODO", ""),
+    ("[A-Za-z0-9]{40,}", ""),
+    ("status=(4|5)[0-9]{2}", ""),
+    ("\\bimpl<[A-Z]>", ""),
 ];
 
 struct Rng(u64);

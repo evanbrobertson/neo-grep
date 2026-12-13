@@ -3,6 +3,7 @@
 use aho_corasick::{AhoCorasick, MatchKind};
 use memchr::{memchr2, memmem};
 use neog_common::{ASCII_LOWER_LUT, BYTE_FREQ_RANK};
+use neog_sys::teddy::Teddy;
 use regex_automata::Input;
 use regex_automata::meta::Regex;
 
@@ -169,7 +170,7 @@ impl AsciiCaseInsensitiveEngine {
         }
     }
 
-    fn find_fallback(
+    pub(crate) fn find_fallback(
         regex: &Regex,
         haystack: &[u8],
         at: usize,
@@ -215,13 +216,30 @@ impl EngineOps for AsciiCaseInsensitiveEngine {
     }
 }
 
-/// Searches for any of several literals with Aho-Corasick, leftmost-first like a regex
-/// alternation.
+/// What finds the next literal of a set.
+#[derive(Debug, Clone)]
+enum SetSearcher {
+    AhoCorasick(AhoCorasick),
+    Teddy(Box<Teddy>),
+}
+
+/// Searches for any of several literals, leftmost-first like a regex alternation. A set of
+/// three bytes or more at its shortest goes to a vector Teddy search where the machine has
+/// one, which also folds ASCII case; Aho-Corasick takes the rest.
+///
+/// A set that folds case and holds `k` or `s` also matches the Kelvin sign and the long s
+/// under Unicode case folding. It runs only on windows that are pure ASCII, and `fallback`,
+/// the full regex, takes the others.
 #[derive(Debug, Clone)]
 pub struct MultiLiteralEngine {
-    automaton: AhoCorasick,
+    searcher: SetSearcher,
     literal_count: usize,
+    fallback: Option<Regex>,
 }
+
+/// Sets with a literal shorter than this stay with Aho-Corasick: a fingerprint of two bytes
+/// or less passes too many positions of ordinary text.
+const MIN_TEDDY_LITERAL_BYTES: usize = 3;
 
 impl MultiLiteralEngine {
     /// Builds an engine for `literals`, none of them empty.
@@ -233,8 +251,32 @@ impl MultiLiteralEngine {
             .build(literals)
             .map_err(|error| CompileError::Build(error.to_string()))?;
         Ok(Self {
-            automaton,
+            searcher: SetSearcher::AhoCorasick(automaton),
             literal_count: literals.len(),
+            fallback: None,
+        })
+    }
+
+    /// Builds a Teddy engine for `literals`, or `None` when the set does not suit it: fewer
+    /// than two literals, too many, a short one, or no vector instructions on this machine.
+    /// With `fold_ascii`, `A-Z` match `a-z`. `fallback` is the full regex and is required
+    /// when the set holds `k` or `s` under Unicode folding.
+    pub fn with_teddy(
+        literals: &[Vec<u8>],
+        fold_ascii: bool,
+        fallback: Option<Regex>,
+    ) -> Option<Self> {
+        let long_enough = literals
+            .iter()
+            .all(|literal| literal.len() >= MIN_TEDDY_LITERAL_BYTES);
+        if literals.len() < 2 || !long_enough {
+            return None;
+        }
+        let teddy = Teddy::new(literals, fold_ascii)?;
+        Some(Self {
+            searcher: SetSearcher::Teddy(Box::new(teddy)),
+            literal_count: literals.len(),
+            fallback,
         })
     }
 
@@ -242,21 +284,55 @@ impl MultiLiteralEngine {
     pub fn literal_count(&self) -> usize {
         self.literal_count
     }
+
+    /// True when the engine searches with Teddy.
+    pub fn uses_teddy(&self) -> bool {
+        matches!(self.searcher, SetSearcher::Teddy(_))
+    }
+
+    /// True when non-ASCII windows must go through the fallback regex.
+    pub fn is_gated(&self) -> bool {
+        self.fallback.is_some()
+    }
+
+    /// The regex used on non-ASCII windows, when the set is gated.
+    pub fn fallback_regex(&self) -> Option<&Regex> {
+        self.fallback.as_ref()
+    }
 }
 
 impl EngineOps for MultiLiteralEngine {
+    fn begin_window(&self, haystack: &[u8], scratch: &mut SearchScratch) {
+        if self.fallback.is_some() {
+            scratch.window_is_ascii = is_pure_ascii(haystack);
+        }
+    }
+
     fn find_next_match(
         &self,
         haystack: &[u8],
         at: usize,
-        _scratch: &mut SearchScratch,
+        scratch: &mut SearchScratch,
     ) -> Option<MatchRange> {
         if at > haystack.len() {
             return None;
         }
-        let input = aho_corasick::Input::new(haystack).span(at..haystack.len());
-        let found = self.automaton.find(input)?;
-        Some(MatchRange::new(found.start(), found.end()))
+        if let Some(regex) = &self.fallback {
+            if !scratch.window_is_ascii {
+                return AsciiCaseInsensitiveEngine::find_fallback(regex, haystack, at, scratch);
+            }
+        }
+        match &self.searcher {
+            SetSearcher::Teddy(teddy) => {
+                let found = teddy.find(haystack, at)?;
+                Some(MatchRange::new(found.start, found.end))
+            }
+            SetSearcher::AhoCorasick(automaton) => {
+                let input = aho_corasick::Input::new(haystack).span(at..haystack.len());
+                let found = automaton.find(input)?;
+                Some(MatchRange::new(found.start(), found.end()))
+            }
+        }
     }
 
     fn find_captures(&self, haystack: &[u8], at: usize, scratch: &mut SearchScratch) -> bool {

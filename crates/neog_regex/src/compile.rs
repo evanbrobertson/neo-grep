@@ -52,10 +52,8 @@ impl SearchEngine {
             Self::RegexAutomata(engine) => Some(engine.regex()),
             Self::AsciiCaseInsensitiveLiteral(engine) => engine.fallback_regex(),
             Self::ShortBitap(engine) => engine.fallback_regex(),
-            Self::SingleLiteral(_)
-            | Self::MultiLiteral(_)
-            | Self::CustomFlatDfa(_)
-            | Self::CustomBoundedNfa(_) => None,
+            Self::MultiLiteral(engine) => engine.fallback_regex(),
+            Self::SingleLiteral(_) | Self::CustomFlatDfa(_) | Self::CustomBoundedNfa(_) => None,
         }
     }
 
@@ -144,24 +142,34 @@ fn ci_unit(hir: &Hir) -> Option<(Vec<u8>, bool)> {
             let plain = literal.0.is_ascii() && !literal.0.iter().any(u8::is_ascii_alphabetic);
             plain.then(|| (literal.0.to_vec(), false))
         }
-        HirKind::Class(Class::Unicode(class)) => {
-            let pairs: Vec<(u32, u32)> = class
-                .ranges()
-                .iter()
-                .map(|range| (u32::from(range.start()), u32::from(range.end())))
-                .collect();
-            ascii_pair(&pairs)
-        }
-        HirKind::Class(Class::Bytes(class)) => {
-            let pairs: Vec<(u32, u32)> = class
-                .ranges()
-                .iter()
-                .map(|range| (u32::from(range.start()), u32::from(range.end())))
-                .collect();
-            ascii_pair(&pairs).filter(|(_, gated)| !gated)
-        }
-        _ => None,
+        _ => ci_class(hir).map(|(lower, gated)| (vec![lower], gated)),
     }
+}
+
+/// A class that is one ASCII letter in both cases, as its lowercase byte, and whether it
+/// holds a non-ASCII partner of the letter.
+fn ci_class(hir: &Hir) -> Option<(u8, bool)> {
+    let (pairs, bytes): (Vec<(u32, u32)>, bool) = match hir.kind() {
+        HirKind::Class(Class::Unicode(class)) => (
+            class
+                .ranges()
+                .iter()
+                .map(|range| (u32::from(range.start()), u32::from(range.end())))
+                .collect(),
+            false,
+        ),
+        HirKind::Class(Class::Bytes(class)) => (
+            class
+                .ranges()
+                .iter()
+                .map(|range| (u32::from(range.start()), u32::from(range.end())))
+                .collect(),
+            true,
+        ),
+        _ => return None,
+    };
+    let (letter, gated) = ascii_pair(&pairs)?;
+    (!(bytes && gated)).then_some((letter[0], gated))
 }
 
 /// Recognizes `[Kk]`, and `[Kk\u{212A}]` or `[Ss\u{17F}]`. The flag says a non-ASCII
@@ -203,6 +211,89 @@ fn ascii_case_insensitive_needle(hir: &Hir) -> Option<(Vec<u8>, bool)> {
         needle.extend_from_slice(&bytes);
     }
     (cased && !needle.is_empty()).then_some((needle, gated))
+}
+
+/// The literals a pattern is an alternation of, in the order a regex tries them.
+#[derive(Debug, Default)]
+struct Expansion {
+    literals: Vec<Vec<u8>>,
+    /// True when a letter matched in both cases was read: every letter is lowercase and the
+    /// set ignores ASCII case.
+    folds: bool,
+    /// True when a letter that matches in one case was read.
+    cased: bool,
+    /// True when a letter that has a non-ASCII case partner was read.
+    gated: bool,
+}
+
+/// The most literals a pattern expands to, and the longest one. A set above either goes to
+/// the regex.
+const MAX_EXPANDED_LITERALS: usize = neog_sys::teddy::MAX_LITERALS;
+const MAX_EXPANDED_BYTES: usize = 128;
+
+/// The literals `hir` matches, in priority order, or `None` when it matches anything else.
+/// A capture group is its contents: the caller must know that nobody reads the group. A
+/// concatenation expands to the product of its parts, first part slowest, which is the
+/// order in which a backtracking regex would try them.
+fn expand(hir: &Hir, state: &mut Expansion) -> Option<Vec<Vec<u8>>> {
+    let literals = match hir.kind() {
+        HirKind::Empty => vec![Vec::new()],
+        HirKind::Literal(literal) => {
+            state.cased |= literal.0.iter().any(u8::is_ascii_alphabetic);
+            vec![literal.0.to_vec()]
+        }
+        HirKind::Class(_) => {
+            let (lower, gated) = ci_class(hir)?;
+            state.folds = true;
+            state.gated |= gated;
+            vec![vec![lower]]
+        }
+        HirKind::Concat(subs) => {
+            let mut product = vec![Vec::new()];
+            for sub in subs {
+                let parts = expand(sub, state)?;
+                product = product
+                    .iter()
+                    .flat_map(|head: &Vec<u8>| {
+                        parts
+                            .iter()
+                            .map(move |tail| [head.as_slice(), tail].concat())
+                    })
+                    .collect();
+                if product.len() > MAX_EXPANDED_LITERALS {
+                    return None;
+                }
+            }
+            product
+        }
+        HirKind::Alternation(subs) => {
+            let mut all = Vec::new();
+            for sub in subs {
+                all.extend(expand(sub, state)?);
+            }
+            all
+        }
+        HirKind::Capture(capture) => expand(&capture.sub, state)?,
+        _ => return None,
+    };
+    let fits = literals.len() <= MAX_EXPANDED_LITERALS
+        && literals
+            .iter()
+            .all(|literal| literal.len() <= MAX_EXPANDED_BYTES);
+    fits.then_some(literals)
+}
+
+/// The set `hir` is an alternation of, when a Teddy search can find it: two or more
+/// non-empty literals that all ignore ASCII case.
+fn expanded_set(hir: &Hir) -> Option<Expansion> {
+    let mut state = Expansion::default();
+    let literals = expand(hir, &mut state)?;
+    let usable = state.folds && !state.cased;
+    if literals.len() < 2 || literals.iter().any(Vec::is_empty) || !usable {
+        return None;
+    }
+    state.literals = literals;
+    Some(state)
 }
 
 /// The literal that `-w` wraps, when it is one case-sensitive ASCII literal that the engine
@@ -301,12 +392,35 @@ fn custom_engine(
     Ok(None)
 }
 
+/// The Teddy engine for a pattern that is an alternation of literals, when it suits one.
+fn literal_set_engine(
+    lowered: &Lowered,
+    cfg: &SearchConfig,
+) -> Result<Option<SearchEngine>, CompileError> {
+    let Some(set) = expanded_set(&lowered.hir) else {
+        return Ok(None);
+    };
+    let fallback = if set.gated {
+        Some(build_regex(&lowered.hir, cfg)?)
+    } else {
+        None
+    };
+    let engine = MultiLiteralEngine::with_teddy(&set.literals, set.folds, fallback);
+    Ok(engine.map(|engine| SearchEngine::MultiLiteral(Box::new(engine))))
+}
+
 fn choose_engine(
     lowered: &Lowered,
     props: PatternProps,
     cfg: &SearchConfig,
 ) -> Result<SearchEngine, CompileError> {
     let simple = !lowered.wrapped && props.capture_group_count == 0;
+    // A literal engine fills group 0 only, which is all a search without a replacement reads.
+    if !lowered.wrapped && (simple || !cfg.need_captures) {
+        if let Some(engine) = literal_set_engine(lowered, cfg)? {
+            return Ok(engine);
+        }
+    }
     if simple {
         if let Some(needle) = plain_literal(&lowered.hir) {
             return Ok(SearchEngine::SingleLiteral(SingleLiteralEngine::new(

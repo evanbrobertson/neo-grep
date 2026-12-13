@@ -59,7 +59,7 @@ fn line_bounds(hay: &[u8], pos: usize) -> (usize, usize) {
     (start, end)
 }
 
-const HAYSTACKS: [&str; 15] = [
+const HAYSTACKS: [&str; 17] = [
     "",
     "no hit here\nnor here\n",
     "xxERRORyy\n",
@@ -75,9 +75,11 @@ const HAYSTACKS: [&str; 15] = [
     "h=29706cab x\n 1234567 \ndeadbeef\nfacade12 cafe\nabcdefabcdef0123\n",
     "KEY = \"ijDRwHSsak5fbpRtIw7RGPbcWYXN4wifggc8ZzJ05n7DOawe\"\nshort token\n",
     "0123456789abcdef0123456789abcdef0123456789abcdef\nx\n01234567\n89abcdef0123456789abcdef0123",
+    "Error\n Error\nxError\nFooError\nfooError\nFError\nFoError (Error) _Error\n9Error\nxx\nError",
+    "x1abcd\nxabcd\n1abcd\nabcd\nx9abcd x abcd\naError bcError cError\nbError\n_handler a_handler",
 ];
 
-const PATTERNS: [&str; 19] = [
+const PATTERNS: [&str; 24] = [
     "foo[a-z]+bar|foobar",
     "[A-Z][a-z]+Error",
     "fn [a-z_]+_handler",
@@ -97,6 +99,11 @@ const PATTERNS: [&str; 19] = [
     "[A-Za-z0-9]{40,}",
     "h=[a-f0-9]{8}",
     "x[0-9]{7}y|[0-9]{7}",
+    "x[0-9]?abcd",
+    "(?:a|bc)Error",
+    "[a-z]+_handler",
+    "(?:fn )?[a-z]*Error",
+    "\\w+Error",
 ];
 
 fn check(cfg: &SearchConfig) {
@@ -181,5 +188,66 @@ fn a_selective_pattern_gets_a_prefilter() {
     let engine = compile_engine(&config("[a-z]+[0-9]+")).expect("compiles");
     if let SearchEngine::RegexAutomata(regex) = engine.engine() {
         assert_eq!(regex.prefilter_literal(), None);
+    }
+}
+
+/// A small deterministic generator (xorshift64*), so a failure replays.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        usize::try_from(self.next() % bound as u64).unwrap_or(0)
+    }
+}
+
+/// Parts that can stand before a literal: they end with letters, digits, a multi-byte
+/// character, nothing at all, or a boundary assertion.
+const BEFORE_PARTS: [&str; 14] = [
+    "[a-z]", "[a-z]+", "[A-Z]", "[0-9]?", "x", "(?:ab|c)", "(?:fn )?", "\\b", "\\w", "\\w*", "\\s",
+    "[a-z_]*", "\\p{L}", "(?:q|)",
+];
+
+const LITERALS: [&str; 4] = ["Error", "abcd", "_handler", "x9z"];
+
+#[test]
+fn a_literal_after_generated_text_never_hides_a_match() {
+    let mut rng = Rng(0x5EED_0FB3_F04E_0001);
+    let alphabet: Vec<char> = "abcxzfn qAZ09_\n.\u{e9}".chars().collect();
+    for _ in 0..200 {
+        let parts = 1 + rng.below(3);
+        let mut pattern: String = (0..parts)
+            .map(|_| BEFORE_PARTS[rng.below(BEFORE_PARTS.len())])
+            .collect();
+        let literal = LITERALS[rng.below(LITERALS.len())];
+        pattern.push_str(literal);
+        let cfg = config(&pattern);
+        let plain = reference(&cfg);
+        let Ok(fast) = compile_engine(&cfg) else {
+            panic!("{pattern:?} should compile");
+        };
+        for _ in 0..4 {
+            let mut hay = String::new();
+            for _ in 0..rng.below(24) {
+                if rng.below(5) == 0 {
+                    hay.push_str(literal);
+                } else {
+                    hay.push(alphabet[rng.below(alphabet.len())]);
+                }
+            }
+            for at in (0..=hay.len()).filter(|&at| hay.is_char_boundary(at)) {
+                assert_eq!(
+                    run(&fast, hay.as_bytes(), at).0,
+                    run(&plain, hay.as_bytes(), at).0,
+                    "{pattern:?} on {hay:?} at {at}"
+                );
+            }
+        }
     }
 }

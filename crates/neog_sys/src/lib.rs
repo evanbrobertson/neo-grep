@@ -10,3 +10,5 @@
 //! dependent crate that is not on its allow list all fail the gate.
 
 #![deny(unsafe_op_in_unsafe_fn)]
+
+pub mod teddy;

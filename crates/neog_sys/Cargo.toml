@@ -43,3 +43,4 @@ undocumented_unsafe_blocks = "deny"
 multiple_unsafe_ops_per_block = "deny"
 
 [dependencies]
+neog_common.workspace = true
