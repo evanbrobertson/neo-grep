@@ -490,7 +490,7 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         let text = self.st.binary_mode == BinaryMode::Text;
         let prints = self.plan.emit_lines() && !self.quit_on_first;
         let threads = usize::from(self.plan.file_threads).min(MAX_THREADS);
-        let mut direct = self.direct_format(prints);
+        let direct = self.direct_format(prints);
         let per_line = direct.as_ref().map_or(0, DirectFormat::prefix_len);
         // Output that comes as bytes can be held back until the file is clean. Output the
         // printer formats from recorded lines cannot: it would keep every chunk.
@@ -500,12 +500,10 @@ impl<E: EngineOps + Sync, P: PrinterSink, O: OutputSink, const C: bool> Core<'_,
         } else {
             None
         };
+        // A file whose output would not fit is checked for NUL before any chunk is searched, and
+        // the workers then write its lines. Replaying recorded lines through the printer puts one
+        // more copy of every line on the searching thread, which is then the slowest side.
         let fits = limit.is_some();
-        if !fits {
-            // Written by the workers, a file's lines pass through two more copies than the
-            // printer's own. That pays only when the output is small.
-            direct = None;
-        }
         let hold = !text && fits;
         let prescan = !text && prints && !hold;
         if prescan && rest_has_nul(file, len, 0, threads)? {

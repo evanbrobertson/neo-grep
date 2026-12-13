@@ -788,6 +788,49 @@ fn output_past_the_stager_limit_is_written_once_in_order() {
     assert_eq!(direct_agrees(&cfg, &path, true, plain_bare), 1);
 }
 
+/// What a search with the probe on wrote, and how many lines the printer formatted itself.
+fn probed(
+    cfg: &SearchConfig,
+    path: &std::path::Path,
+    implicit: bool,
+    threads: usize,
+) -> (Vec<u8>, usize) {
+    let (engine, mut context) = crate::support::worker(cfg);
+    let mut runner = neog_search::SearchRunner::new(cfg, &engine).expect("runner");
+    runner.set_file_threads(threads);
+    runner.set_split_probe(true);
+    let mut recorder = plain_named();
+    let mut collector = crate::support::Collector::default();
+    let target = if implicit {
+        neog_common::SearchTarget::walked(path, None)
+    } else {
+        neog_common::SearchTarget::explicit(path)
+    };
+    context
+        .search_target(&runner, target, &mut recorder, &mut collector)
+        .expect("search");
+    (collector.written, recorder.fused_calls)
+}
+
+/// A file whose output the probe expects to pass the stager is checked for NUL first, and the
+/// workers then write its lines, so the printer is not called for them.
+#[test]
+fn a_dense_file_is_checked_for_nul_and_then_written_by_the_workers() {
+    let cfg = config(&["abcdefghij"]);
+    let clean = chatty();
+    let path = write("probe-dense-clean", &clean);
+    let (one, _) = probed(&cfg, &path, true, 1);
+    let (many, fused) = probed(&cfg, &path, true, THREADS);
+    assert!(one == many, "{} and {} bytes", one.len(), many.len());
+    assert_eq!(fused, 0, "the printer is not called for lines");
+    let mut data = clean;
+    data[12 * 1024 * 1024 + 5] = 0;
+    let path = write("probe-dense-nul", &data);
+    let (one, _) = probed(&cfg, &path, true, 1);
+    let (many, _) = probed(&cfg, &path, true, THREADS);
+    assert!(one == many, "{} and {} bytes", one.len(), many.len());
+}
+
 #[test]
 fn a_nul_after_the_stager_limit_sends_the_file_to_the_sequential_loop() {
     let clean = chatty();
