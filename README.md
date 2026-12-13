@@ -4,17 +4,17 @@
 
 # neo-grep (`neog`)
 
-A TigerStyle reimplementation of `ripgrep 16.0.0` written in Rust that is safe by default (`unsafe` is confined to 4 SIMD blocks in one crate, `neog_sys`; every other crate keeps `#![forbid(unsafe_code)]`) and engineered for **byte-identical output**, **zero hot-path allocations**, and **lower wall time**.
+A TigerStyle reimplementation of `ripgrep 16.0.0` in Rust, built for **byte-identical output**, **zero hot-path allocations** and **lower wall time**.
 
 First drop from **Neon Systems** — *The future is Neon*.
 
 ## Highlights
 
-- **100% `ripgrep 16.0.0` parity:** Every case of the differential blackbox oracle & seeded CLI fuzz suite passes byte-for-byte against `rg 16.0.0` (stdout, stderr, and exit codes).
-- **`unsafe` in one crate:** `neog_sys` holds 4 `unsafe` blocks, all SIMD (two unaligned vector loads and two calls into CPU-feature kernels), each one operation behind a run-time assertion and a `// SAFETY:` comment. Every other crate keeps `#![forbid(unsafe_code)]`, and `cargo xtask tigerstyle` enforces that boundary in CI, along with zero `#[allow(...)]` suppressions and a strict 100-column limit. C code is linked for two things: `mimalloc` (the allocator) and `libzstd`'s decoder (`.zst` files up to 2 MiB in process). Third-party Rust dependencies are outside this rule.
-- **3.99× faster than `rg 16.0.0` on the 41-case suite** (piped stdout): wins **41 / 41** cases, up to **12.55×** on `--count-matches` and **10.76×** on dense `--json`, **3.39×** on `--files` over 50k files, **3.33×** on 500 MiB case-insensitive scans. The smallest win is 1.27× (`huge-sparse -l`). `bgrep 0.1.7` is faster than `neog` on 4 of the 41 cases (all in regex-stress, by 3–12%, under 1 ms each) and on four short searches of `rust-3.9k` (`fn `, `-l`, `-c` and 3-way alternation, by 1–6%); the dataset keeps those rows.
-- **Bounded single-file RSS:** **7.6 MiB** on a 500 MiB file (`rg`: 506 MiB). The 50 MiB dense log is searched in chunks on several threads, so it peaks at **7.7–15.6 MiB** (`rg`: 56 MiB).
-- **Compact binary:** **3.81 MiB** stripped Linux x86_64 (the release build, with full WHATWG/CJK encoding tables and runtime SIMD dispatch) vs `rg 16.0.0`'s **4.07 MiB** and `bgrep 0.1.7`'s **2.97 MiB**.
+- **Byte-identical to `rg 16.0.0`:** every case of the differential oracle and the seeded CLI fuzz suite matches in stdout, stderr and exit code.
+- **`unsafe` in one crate:** `neog_sys` holds 4 `unsafe` blocks, all SIMD (two unaligned vector loads and two calls into CPU-feature kernels), each one operation behind a run-time assertion and a `// SAFETY:` comment. Every other crate keeps `#![forbid(unsafe_code)]`, and `cargo xtask tigerstyle` enforces that boundary in CI, along with zero `#[allow(...)]` suppressions and a 100-column limit. C code is linked for two things: `mimalloc` (the allocator) and `libzstd`'s decoder (`.zst` files up to 2 MiB in process). Third-party Rust dependencies are outside this rule.
+- **3.99× faster than `rg 16.0.0` on the 41-case suite** (piped stdout), winning all 41 cases: up to **12.55×** on `--count-matches` and **10.76×** on dense `--json`, and 1.27× at the least (`huge-sparse -l`). `bgrep 0.1.7` is faster on 4 regex-stress cases (by 3–12%, under 1 ms each) and on four short searches of `rust-3.9k` (by 1–6%); the dataset keeps those rows.
+- **Bounded single-file RSS:** **7.6 MiB** on a 500 MiB file (`rg`: 506 MiB). The 50 MiB dense log is searched in chunks on several threads and peaks at **7.7–15.6 MiB** (`rg`: 56 MiB).
+- **Compact binary:** **3.81 MiB** stripped Linux x86_64, with the full WHATWG/CJK encoding tables and runtime SIMD dispatch (`rg 16.0.0`: **4.07 MiB**, `bgrep 0.1.7`: **2.97 MiB**).
 
 ![Speed benchmarks: neog vs bgrep vs rg](docs/assets/readme-benchmarks.jpg)
 
@@ -59,11 +59,11 @@ cargo xtask build-pgo --target x86_64-unknown-linux-musl
 cargo build --release -p neog
 ```
 
-The release archives (`x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-apple-darwin`) hold `neog`, built in CI with `cargo xtask build-pgo --no-bolt --target <triple>`. Run the **Release** workflow by hand with `dry_run` set to build and smoke-test all three targets and keep the archives as workflow artifacts, without a release.
+The release archives (`x86_64-unknown-linux-gnu`, `x86_64-unknown-linux-musl`, `aarch64-apple-darwin`) hold `neog`, built in CI with `cargo xtask build-pgo --no-bolt --target <triple>`. Run the **Release** workflow by hand with `dry_run` set to build and smoke-test all three targets without a release; the archives stay as workflow artifacts.
 
 ## Reproducing the Benchmarks & Oracle
 
-Every benchmark and correctness check is reproducible from this repository:
+Every benchmark and correctness check runs from this repository:
 
 ```sh
 # 1. Full CI gate: rustfmt, TigerStyle lints, unit tests, alloc budget, and the rg 16.0.0 oracle
@@ -76,7 +76,7 @@ cargo xtask bench --bin target/release/neog-pgo --runs 7
 python3 bench/compare_rivals.py
 ```
 
-See [bench/README.md](bench/README.md) for `compare_rivals.py` options (custom rival binaries, `--runs`, optional real-repo/compressed suites) and [docs/SPEC.txt](docs/SPEC.txt) for the full TigerStyle architecture spec.
+See [bench/README.md](bench/README.md) for the `compare_rivals.py` options and [docs/SPEC.txt](docs/SPEC.txt) for the architecture spec.
 
 ## Workspace Layout
 
