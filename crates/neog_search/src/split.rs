@@ -15,9 +15,10 @@
 //! finds (`stage`) until the last chunk is clean, and falls back before it has told the
 //! printer anything. When the held output grows past its limit, the rest of the file is read
 //! once more for NUL alone, and if it is clean the held output goes out and the remaining
-//! chunks are reported as they arrive. A counting search tells the printer nothing before
-//! the end, and `-l` and `-q` fall back at their first match, because the bytes searched they
-//! report end at a sequential window.
+//! chunks are reported as they arrive. A file whose output the probe expects to pass that limit
+//! is read for NUL alone first, and its chunks then stream with the workers writing the lines.
+//! A counting search tells the printer nothing before the end, and `-l` and `-q` fall back at
+//! their first match, because the bytes searched they report end at a sequential window.
 
 use std::fs::File;
 use std::num::NonZeroU64;
